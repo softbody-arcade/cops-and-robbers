@@ -442,6 +442,7 @@ Reads stay allowed: `getObjectByID`, `getPlayerVehicle`, `MPVehicleGE`, `castRay
 
 The fix:
 - **`endRound` first captures the Lua values it needs,** with no call that could throw: whether the player was active, and their role.
+- **It also detaches the game's AI records** (`ai.lua`'s car list) in a plain assignment. The normal cleanup deletes the cars from the detached list. If a later step throws, the game holds no AI ids, so neither `ai.tick` nor a later `ai.remove` can reach a car that reused one of those ids (`main:1074`, `ai.lua:83-93`, `ai.lua:190`). The manager finishes any deletions left from its own records.
 - **Then it clears every round flag and every piece of pending work it resets today,** with plain assignments only. That includes `active`, `spectating`, `role`, `runnerOut` and `statusActive`, `pendingAISetup`, the build tracking, the reset lock and the pending placement.
 - **The later steps use the captured values.** The own car is looked up under protection at today's light-bar point (`main:683`), not at the start. That changes the state order inside `endRound`, but no engine effect.
 - **No hook can throw before the flags are clear.** The game's mission-end and server-leave hooks run each step under its own `pcall` (#73), and `leaveServer()` starts with `endRound`, whose first statements are those assignments.
@@ -449,7 +450,8 @@ The fix:
 - **A test** makes a mission-end cleanup throw midway, then runs the first frames on the next map, and checks that no effect follows and the HUD isn't published.
 
 **Pending work when the manager itself unloads.** Unloading the manager clears its modules, so its pending lists end there. The manager logs each unresolved entry. What's left can still be found:
-- scene objects are in `MissionGroup`, so they go with the mission, and they carry their registered names, which a fresh manager's leftover sweeps remove;
+- scene objects are in `MissionGroup`, so they go with the mission, and they carry their registered names, which a fresh manager's leftover sweeps remove. The van's warm-up copy, `cnr_heli_van_warm`, isn't in `MissionGroup`, so the fresh load's sweep looks up its name too (today's sweep looks up only `cnr_heli_van`, `heliVan.lua:122-125`);
+- **an object whose create failed before it was registered** has no name to find. It's logged, and it stays until the engine tears down the mission or the game restarts. This is an accepted limitation of a developer path;
 - auto-placed apps carry the `cnrAutoPlaced` marker in the layout files, which any later `apps.leave` removes.
 
 The bookkeeping for a stock-layout reset or a hidden mod layout is lost, as it is on a reload today. Unloading the manager with a removal still failing is a developer path, and nothing more is kept across it.
@@ -615,9 +617,9 @@ Two playtest suites for the shared runner (arcade-base#44's contract, as #120's 
 - A precondition must come from what a player can do in game. A state the suite forces by command doesn't count, because it could confirm a gap players can't reach.
 
 **Two clients take part through one route,** because a normal round needs two participants (`server/CopsAndRobbers/cnr/game.lua:20`, `arcade/cycle.lua:155`), and private practice gives the other client bystander parking, not spectating:
-1. both clients join and start a normal round as participants;
-2. after vehicle selection, the second client disconnects and rejoins;
-3. as a late joiner, it watches the round as a spectator (`cnr/round.lua:556`), while the remaining player's round car survives the round's end.
+1. both clients join and start a normal round as participants, with the maintainer's client as the runner and the second client as the cop. A runner's disconnect would end the round (`cnr/round.lua:702-705`);
+2. after vehicle selection, the cop disconnects and rejoins;
+3. as a late joiner, the cop watches the round as a spectator (`cnr/round.lua:556`), while the runner's round car survives the round's end.
 
 The checks:
 1. **Light bar:**
@@ -625,15 +627,15 @@ The checks:
    - **Precondition:** the player turns the light bar on with their own input. The light-bar keys are locked for the runner (`main:325`) and the signal is forced off every two seconds (`main:879-880`), so this precondition is expected to fail. The check is then inconclusive, and the code reading says the gap can't happen.
    - **Observation:** the signal on that same car, at round end and two seconds later.
 2. **Seat (two clients):**
-   - **Setup:** the late joiner from the route above, with no own car to park, cycles to the remaining player's round car.
+   - **Setup:** the late joiner from the route above, with no own car to park, cycles to the runner's round car.
    - **Observation:** at the round's end, which car the late joiner sits in, or whether the free camera is on.
 3. **`isTraffic`.** The write is deliberate for the player's own car. A player who switched into a lobby traffic car gets that object reused as their round car, and the write keeps traffic cleanup from deleting it (`docs/DEPENDENCIES.md`, traffic). The questions are whether that protection holds, and whether the write reaches a car that isn't the player's own.
    - **3a, the protection:**
      - **Setup:** a practice with traffic, in a lobby traffic car the player switched into. Lobby switching is off by default (`trafficEnableSwitching`), and the suite asks the human to turn it on.
      - **Observation:** the round car survives traffic start and stop.
    - **3b, another player's car (two clients):**
-     - **Setup:** the late joiner from the route above, seated in the remaining player's round car when the next round's `cnr_spectate` arrives.
-     - **How it's observed:** the suite wraps `gameplay_traffic.removeTraffic` and records each target id, and whether that car is the player's own.
+     - **Setup:** the route above, in a non-evolving round. During prep the late joiner cycles into the runner's car, then the runner presses New car. The re-pick sends `cnr_spectate` to the late joiner again (`Round:reroll`, `cnr/round.lua:359-360`), and its spectator entry runs `traffic.removeOwn()` on the car it's seated in (`main:382`). A next round wouldn't work, because the late joiner would be a participant in it.
+     - **How it's observed:** on the late joiner's client, where the cleanup runs, the suite wraps `gameplay_traffic.removeTraffic` and records each target id, and whether that car is the player's own.
      - **Observation:** whether the write targets the other player's car, and whether that car is affected.
 4. **Recovery patch:**
    - **Precondition:** an own car is patched in a round, and then survives a seat change made with the player's own input.
@@ -648,7 +650,9 @@ The plan gives the exact setups. The results go on #110.
 **`cnr_110`:** the release playtest, two clients, on the reviewed head. The suite runs on the maintainer's client and asks the human what the second client shows:
 1. **The mod loads:** `arcade` has loaded the game, every event reaches one handler, and the panel and HUD work.
 2. **Traffic:** it spawns held, is released at go, has its lights on at night, and is gone at round end.
-3. **Spectating:** the second client, as the late joiner, spawns a car with a trailer after rejoining. The repeated parking parks the rig, cycling works, and the car, trailer and hitch are put back after the round, with the seat returned.
+3. **Spectating,** in two parts:
+   - **The late joiner** from the route above: cycling works, and the seat is returned after the round. A late spectator can't spawn cars in a normal round (`cnr/game.lua:521`), so this part doesn't check parking.
+   - **The parked rig,** on the maintainer's client alone. It hitches a car and trailer in the lobby, sits out, and starts "Watch the AI" practice (`cnr/round.lua:343`), so it spectates with the rig parked. After the practice the car, the trailer and the hitch are put back, and the seat is returned. Parking waits until BeamMP has registered both ends of the rig (`spectator.lua:103`), which a rig built in the lobby satisfies.
 4. **Name tags:** as runner, the cops' tags and minimap marks are hidden. As cop with the runner hidden, the runner's are hidden. All return at round end.
 5. **Locks and resets:** blocked actions stay blocked, the reset button resets through the game's rules, and everything is released at round end.
 6. **Cars:** placement, freeze, paint, a rebuild, vehicle modes kept across rounds, and the explosion on catch.
@@ -659,7 +663,7 @@ The plan gives the exact setups. The results go on #110.
 11. **Reloading mid-round:** unload `arcade` during a helicopter round with traffic. Nothing from the list under "The safety net" remains, and the reload works.
 12. **The confirmed gaps** stay fixed.
 
-Two clients are needed for checks 3 and 4, through the route above. A two-client runner is arcade-base#43's. Until it exists, the suite asks the human at the second client.
+Two clients are needed for check 4 and the first part of check 3, through the route above. A two-client runner is arcade-base#43's. Until it exists, the suite asks the human at the second client.
 
 ## Where this differs from the authority
 
@@ -740,6 +744,13 @@ Round 4 (Codex and Claude, 2026-11-28) led to these:
 - **Pending work is logged when the manager itself unloads.** What's left is found again by name or marker.
 - **Every reset row clears its timestamps,** and the manager's clock resets at attach.
 - **A layout the player edited counts as done.**
+
+Round 5 (Codex and Claude, 2026-11-28) led to these:
+- **`endRound` detaches the game's AI records first.**
+- **The two-client route names the roles:** the maintainer's client is the runner, and the second client is the cop who rejoins.
+- **Gap 3b uses the same-round New car re-pick.**
+- **The parked-rig check runs on one client** through "Watch the AI" practice.
+- **The warm-up object's name joins the fresh-load sweep,** and an unregistered failed create is an accepted limitation.
 
 ## Calls made for the maintainer to check
 
