@@ -1,5 +1,5 @@
 local hud = require("copsAndRobbers/hud")
-local sky = require("copsAndRobbers/sky")
+local sky = require("arcade/sky")
 local groundingWeather = require("copsAndRobbers/groundingWeather")
 local apps = require("copsAndRobbers/apps")
 local units = require("arcade/units")

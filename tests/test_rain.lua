@@ -6,7 +6,7 @@ local function load()
   rain = require("arcade/rain")
 end
 
-local weather = require("copsAndRobbers/sky").WEATHER
+local weather = require("arcade/sky").WEATHER
 local RAIN = weather.rain.precipitation
 local STORM = weather.storm.precipitation
 local SNOW = weather.snow.precipitation

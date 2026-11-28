@@ -2671,7 +2671,7 @@ end)
 test("a weather forecast is computed only when the HUD is pushed", function()
   local env = bootClient()
   chaseWith(env, rainToStorm())
-  local sky = require("copsAndRobbers/sky")
+  local sky = require("arcade/sky")
   local forecast = sky.forecast
   local calls = 0
   sky.forecast = function(...)
@@ -5746,7 +5746,7 @@ test("round result, leave, mission end and unload release the lightning scene", 
   for _, exit in ipairs(exits) do
     local env = bootClient()
     startCop(env)
-    local lightning = assert(package.loaded["copsAndRobbers/lightning"])
+    local lightning = assert(package.loaded["arcade/lightning"])
     local clear, calls = lightning.clear, 0
     lightning.clear = function(s) calls = calls + 1; return clear(s) end
     local ok, err = pcall(exit, env)
@@ -5754,6 +5754,24 @@ test("round result, leave, mission end and unload release the lightning scene", 
     assert(ok, err)
     assertEq(calls, 1)
   end
+end)
+
+test("the strike clock sends an encoded request and nothing when offline", function()
+  local env = bootClient()
+  local strikeClock = require("arcade/strikeClock")
+  local encode, send = jsonEncode, TriggerServerEvent
+  local before = #env.sent
+  local ok, err = pcall(function()
+    _G.jsonEncode = function(p) return "encoded:" .. p.seed .. ":" .. p.id end
+    strikeClock.frame(strikeClock.new(55))
+    assertEq(#env.sent, before + 1)
+    assertEq(env.lastSent("cnr_lightningClock"), "encoded:55:1")
+    _G.TriggerServerEvent, _G.jsonEncode = nil, nil
+    strikeClock.frame(strikeClock.new(55))
+    assertEq(#env.sent, before + 1)
+  end)
+  _G.jsonEncode, _G.TriggerServerEvent = encode, send
+  assert(ok, err)
 end)
 
 local function thunderSky(clock, seed, minimum, maximum)
@@ -5769,7 +5787,7 @@ local function thunderSky(clock, seed, minimum, maximum)
 end
 
 local function withThunder(fn)
-  local previousLightning = package.loaded["copsAndRobbers/lightning"]
+  local previousLightning = package.loaded["arcade/lightning"]
   local previousScene = package.loaded["arcade/lightningScene"]
   local previousStrikes = package.loaded["arcade/strikes"]
   local env = bootClient({files = {["settings/cnr_settings.json"] = {sound = false}}})
@@ -5778,7 +5796,7 @@ local function withThunder(fn)
   local events = strikes.between(strikes.new(55), thunderSky(), 0, 100)
   local ok, err = pcall(fn, env, events, function() return env.sky.triangles end)
   core_camera.getPosition, _G.castRayStatic = camera, cast
-  package.loaded["copsAndRobbers/lightning"] = previousLightning
+  package.loaded["arcade/lightning"] = previousLightning
   package.loaded["arcade/lightningScene"] = previousScene
   package.loaded["arcade/strikes"] = previousStrikes
   assert(ok, err)
@@ -5804,7 +5822,7 @@ test("GO and joined lightning frames use the shared sky for each role", function
   for _, role in ipairs({"runner", "cop", "spectator", "AI spectator", "missing runner"}) do
     withThunder(function(env)
       local sky = thunderSky(613.4)
-      local lightning = require("copsAndRobbers/lightning")
+      local lightning = require("arcade/lightning")
       local frame
       lightning.tick = function(_, p, lo, hi, flashes, covered, intersects)
         frame = {p = p, lo = lo, hi = hi, flashes = flashes, covered = covered, intersects = intersects}

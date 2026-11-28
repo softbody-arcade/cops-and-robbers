@@ -2,7 +2,7 @@ local wind = require("arcade/wind")
 local surfaces = require("arcade/surfaces")
 local rain = require("arcade/rain")
 local skyChanges = require("arcade/skyChanges")
-local strikeClock = require("copsAndRobbers/strikeClock")
+local strikeClock = require("arcade/strikeClock")
 local units = require("arcade/units")
 
 local M = {}

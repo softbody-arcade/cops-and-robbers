@@ -115,6 +115,15 @@ test("owned names resolve to their own side", function()
   end
 end)
 
+test("slash and dot arcade modules are each side's own", function()
+  local clientSky = require("arcade/sky")
+  local serverSky = require("arcade.sky")
+  assertEq(type(clientSky.apply), "function")
+  assertEq(type(clientSky.restore), "function")
+  assertEq(type(serverSky.pick), "function")
+  assertEq(type(serverSky.payload), "function")
+end)
+
 test("unrelated names fall through", function()
   assertEq(type(require("tests.fake_game")), "table")
 end)

@@ -1,8 +1,8 @@
 dofile("tests/env_stubs.lua")
 local function load(opts)
   local fake = fakeEnvironment(opts)
-  for _, n in ipairs({ "copsAndRobbers/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
-  return require("copsAndRobbers/sky"), fake
+  for _, n in ipairs({ "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
+  return require("arcade/sky"), fake
 end
 local RAIN_NIGHT = { time = "night", weather = "rain", driving = true, windDir = 90, windSeed = 7 }
 

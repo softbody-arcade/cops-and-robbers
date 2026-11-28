@@ -1,5 +1,5 @@
 local sightConditions = require("copsAndRobbers/sightConditions")
-local sky = require("copsAndRobbers/sky")
+local sky = require("arcade/sky")
 
 local function fixture(run)
   local env, solar, bridge, levelIdentifier, weatherBlend = core_environment, core_solarTimeOfDay,

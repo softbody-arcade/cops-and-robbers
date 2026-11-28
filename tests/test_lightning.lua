@@ -13,9 +13,9 @@ local function scene(fn)
   local saved = {}
   for _, name in ipairs(globals) do saved[name] = _G[name] end
   local draw = package.loaded["utils/debugDraw"]
-  local savedLightning = package.loaded["copsAndRobbers/lightning"]
+  local savedLightning = package.loaded["arcade/lightning"]
   local savedScene = package.loaded["arcade/lightningScene"]
-  local savedRain, savedSky = package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"]
+  local savedRain, savedSky = package.loaded["arcade/rain"], package.loaded["arcade/sky"]
   local between, bolt = strikes.between, strikes.bolt
   local ok, err = pcall(function()
     local e = fakeEnvironment()
@@ -66,9 +66,9 @@ local function scene(fn)
       return events
     end
     strikes.bolt = function(seed) e.shapes = e.shapes + 1; return bolt(seed) end
-    package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"] = nil, nil
-    package.loaded["copsAndRobbers/lightning"], package.loaded["arcade/lightningScene"] = nil, nil
-    local lightning = require("copsAndRobbers/lightning")
+    package.loaded["arcade/rain"], package.loaded["arcade/sky"] = nil, nil
+    package.loaded["arcade/lightning"], package.loaded["arcade/lightningScene"] = nil, nil
+    local lightning = require("arcade/lightning")
     local s = lightning.new()
     e.p, e.clock, e.flashes, e.cover, e.storm = {weather = "thunderstorm", lightningSeed = 7}, 0, true, false, true
     function e.tick(hi)
@@ -80,8 +80,8 @@ local function scene(fn)
   for _, name in ipairs(globals) do _G[name] = saved[name] end
   package.loaded["utils/debugDraw"] = draw
   package.loaded["arcade/lightningScene"] = savedScene
-  package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"] = savedRain, savedSky
-  package.loaded["copsAndRobbers/lightning"] = savedLightning
+  package.loaded["arcade/rain"], package.loaded["arcade/sky"] = savedRain, savedSky
+  package.loaded["arcade/lightning"] = savedLightning
   strikes.between, strikes.bolt = between, bolt
   assert(ok, err)
 end
@@ -389,7 +389,7 @@ end)
 test("crossing the end of thunderstorm easing shares roof clearance until the last visual ends", function()
   for _, mode in ipairs({"roof", "camera", "ray", "open"}) do
     scene(function(e, lightning, s)
-      local sky = require("copsAndRobbers/sky")
+      local sky = require("arcade/sky")
       local rain = require("arcade/rain")
       local p = {weather = "thunderstorm", lightningSeed = 8, changes = {{at = 100, to = "clear"}}}
       sky.apply(p)
