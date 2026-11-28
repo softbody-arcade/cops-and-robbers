@@ -235,7 +235,7 @@ Each call is one line: the call name and its arguments, numbers rounded to a fix
 - has a handler test with an unrelated source on the same event, which survives the removal;
 - reports an event that reaches more than one handler;
 - emulates BeamNG's `extensions` for these hooks:
-  - `load` returns an extension that is already registered, without running its `onExtensionLoaded`;
+  - `load` returns nothing, as the public engine function does, and does nothing for an extension that is already registered: its `onExtensionLoaded` doesn't run again. Tests check identity through `_G[name]`;
   - `unload` calls `onExtensionUnloaded` unprotected and removes the extension only after it returns;
   - `isExtensionLoaded` and `setExtensionUnloadMode` keep the manual list;
 - emulates mission teardown: the hooks run, then the fake scene deletes the `MissionGroup` objects.
@@ -278,8 +278,9 @@ The test files that require a moved module, 18 today, switch their requires to t
 
    The probe also records:
    - that a game reloaded after an unload is a fresh instance, with fresh module state and exactly one working handler per event;
-   - that setting the game's mode back to `auto` stops the engine reloading it on the next mod activation;
-   - what a mod script's `load(...)` line does (BeamNG's wrapped `extensions.load` during mod-script execution).
+   - that setting the game's mode back to `auto` stops the engine reloading it on the next mod activation.
+
+   The mod script isn't probed. It copies today's proven two-line pattern (`load(...)` and `setExtensionUnloadMode(..., "manual")`), and in-game check 5 confirms that `arcade` and the game stay loaded across a map change.
 
    **Fallback, from the authority's probe 3:** if a nested unload fails in the real engine, the game extension stays loaded but dormant. It does nothing until the manager activates it, and it reaches the world only through the manager's services. The plan adapts its unload tasks to that.
 2. **Hook order across extensions.** The order in which BeamNG calls `onClientEndMission` on two loaded extensions. The design doesn't depend on it: the sky drop is idempotent, and the manager has no `onUpdate` in 2.x. In-game check 5 confirms it.
@@ -344,7 +345,7 @@ Driven by an extension through MCP, with one client:
 2. **Rain and a weather change:** a practice round with rain and a weather change. Rain falls and sounds, and goes quiet under a roof. Grip changes, the change notice appears, and everything is restored at round end.
 3. **A thunderstorm practice:** strikes show and sound. With the flashes setting off, the visuals stop and the thunder continues.
 4. **New sky in prep** changes the sky and the HUD line.
-5. **A map change during a thunderstorm round:** leave the round and load another map. The new map's sky and grip are its own, and no lightning object remains.
+5. **A map change during a thunderstorm round:** leave the round and load another map. The new map's sky and grip are its own, no lightning object remains, and `arcade` and `copsAndRobbers` are both still loaded.
 6. **Reloading mid-round:** unload `arcade` mid-round. No rain, lightning or wet grip remains. Loading it again works, and each server event reaches one handler.
 
 They guard parity in the real engine, and confirm engine assumptions 2, 4 and 5. Assumption 1 is settled earlier, by the probe.
