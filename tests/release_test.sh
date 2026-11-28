@@ -251,6 +251,7 @@ archive="$pkg/dist/release/CopsAndRobbers.zip"
 unzip -Z1 "$archive" > "$tmp/client-files"
 check "the client zip holds the mod folders" 'grep -Fxq "mod_info/CopsAndRobbers/info.json" "$tmp/client-files"'
 check "the client zip has the arcade mod script" 'grep -Fxq "scripts/arcade/modScript.lua" "$tmp/client-files"'
+check "the arcade mod script loads the manager and keeps it loaded" '[[ "$(unzip -p "$archive" scripts/arcade/modScript.lua)" == "$(printf '"'"'load("arcade")\nsetExtensionUnloadMode("arcade", "manual")'"'"')" ]]'
 check "the client zip omits the old game mod script" '! grep -Fxq "scripts/copsAndRobbers/modScript.lua" "$tmp/client-files"'
 check "the client zip has the manager extension" 'grep -Fxq "lua/ge/extensions/arcade.lua" "$tmp/client-files"'
 check "the client zip has the game extension" 'grep -Fxq "lua/ge/extensions/copsAndRobbers.lua" "$tmp/client-files"'

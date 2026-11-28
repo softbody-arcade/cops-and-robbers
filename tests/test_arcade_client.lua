@@ -666,3 +666,41 @@ test("pin: a reset without the environment keeps a pending restore for the next 
   assertEq(sky.locked, true)
   assertSavedSky(sky.state, saved)
 end)
+
+local function stormWithBolt(env)
+  setupRound(env, { time = "night", weather = "thunderstorm", driving = true, lightningSeed = 55,
+    lightningMinSeconds = 5, lightningMaxSeconds = 5,
+    lightningPositions = { { id = 1198924488, at = 5, x = 0, y = 0, z = 0 } } })
+  env.tick(5, 0.25)
+  assert(env.sky.objects.cnr_thunder_1 and env.sky.objects.cnr_lightning_bolt_1_1)
+end
+
+test("pin: the manager's update passes its own lightning tail to the sky", function()
+  local env = bootClient()
+  local sky = require("arcade/sky")
+  local update, tails = sky.update, {}
+  sky.update = function(dt, tail, ...)
+    tails[#tails + 1] = tail
+    return update(dt, tail, ...)
+  end
+  local ok, err = pcall(function()
+    env.manager.conditions.update(0.1)
+    assertEq(tails[#tails], false)
+    stormWithBolt(env)
+    env.manager.conditions.update(0.1)
+    assertEq(tails[#tails], true)
+  end)
+  sky.update = update
+  assert(ok, err)
+end)
+
+test("pin: a reset clears live lightning while the sky is idle", function()
+  local env = bootClient()
+  stormWithBolt(env)
+  require("arcade/sky").drop()
+  assertEq(require("arcade/sky").busy(), false)
+  env.manager.conditions.reset()
+  for name in pairs(env.sky.objects) do
+    assert(not name:match("^cnr_thunder_") and not name:match("^cnr_lightning_bolt_"), name)
+  end
+end)
