@@ -704,3 +704,79 @@ test("pin: a reset clears live lightning while the sky is idle", function()
     assert(not name:match("^cnr_thunder_") and not name:match("^cnr_lightning_bolt_"), name)
   end
 end)
+
+local function recordAllErrors()
+  local errors = {}
+  _G.log = function(level, source, message)
+    if level == "E" then errors[#errors + 1] = tostring(source) .. ": " .. tostring(message) end
+  end
+  return errors
+end
+
+test("pin: neither extension logs an error unloading after BeamMP has gone", function()
+  bootClient()
+  RemoveEventHandler = nil
+  local errors = recordAllErrors()
+  unloadManager()
+  assertEq(#errors, 0, table.concat(errors, "; "))
+end)
+
+local managerUnloadSteps = {
+  { "unload mode", function() _G.setExtensionUnloadMode = failCleanup end },
+  { "still-loaded check", function() extensions.isExtensionLoaded = failCleanup end },
+  { "street lights", function() require("arcade/streetLights").clear = failCleanup end },
+  { "game hooks", function(env) env.manager.conditions.clearGameHooks = failCleanup end },
+  { "handler removal", function() RemoveEventHandler = failCleanup end, true },
+}
+
+for _, step in ipairs(managerUnloadSteps) do
+  test("pin: a throwing manager unload step is contained: " .. step[1], function()
+    local env = bootClient()
+    local isLoaded, unloadMode = extensions.isExtensionLoaded, _G.setExtensionUnloadMode
+    step[2](env)
+    local errors = recordErrors()
+    local ok, err = pcall(extensions.unload, "arcade")
+    extensions.isExtensionLoaded, _G.setExtensionUnloadMode = isLoaded, unloadMode
+    assert(ok, err)
+    assertEq(extensions.isExtensionLoaded("arcade"), false)
+    assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
+    assert(#errors >= 1, "no arcade error logged")
+    for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
+    if not step[3] then assertEq(#errors, 1) end
+    assertEq(package.loaded["arcade/sky"], nil)
+    assertEq(package.loaded["arcade/streetLights"], nil)
+  end)
+end
+
+test("pin: a throwing street-light clear at mission end still lets the mission tear down", function()
+  local env = bootClient()
+  require("arcade/streetLights").clear = failCleanup
+  local object = createObject("SimObject")
+  object:registerObject("missionCleanupStreetLights")
+  scenetree.MissionGroup:addObject(object)
+  local id = object:getID()
+  local errors = recordErrors()
+  env.endMission()
+  assertEq(scenetree.findObjectById(id), nil)
+  assertEq(#errors, 1)
+  assert(errors[1]:find("injected cleanup failure", 1, true), errors[1])
+end)
+
+local gameUnloadSteps = {
+  { "handler removal", function() RemoveEventHandler = failCleanup end },
+  { "game hooks", function(env) env.manager.conditions.clearGameHooks = failCleanup end },
+}
+
+for _, step in ipairs(gameUnloadSteps) do
+  test("pin: a throwing game unload step is contained: " .. step[1], function()
+    local env = bootClient()
+    step[2](env)
+    local errors = recordErrors("cnr")
+    local ok, err = pcall(extensions.unload, "copsAndRobbers")
+    assert(ok, err)
+    assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
+    assert(#errors >= 1, "no cnr error logged")
+    for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
+    assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  end)
+end
