@@ -58,7 +58,7 @@ local function freezeAI(ctx, entries)
   end
 end
 
-local restoredRig
+local restoredRig, trailerOf
 
 local function cleanup(ctx, continuing)
   local s = ctx.state
@@ -90,17 +90,26 @@ local function cleanup(ctx, continuing)
   end)
   if continuing then return end
   if not s.rigComplete then
+    local tracked = false
     for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
-      undo(key, function(id)
-        local vehicle = be:getObjectByID(id)
-        if vehicle and vehicle:getID() == id then vehicle:delete() end
+      local id = s[key]
+      local vehicle = id and be:getObjectByID(id)
+      if vehicle and vehicle:getID() == id then tracked = true end
+      undo(key, function(vid)
+        local car = be:getObjectByID(vid)
+        if car and car:getID() == vid then car:delete() end
       end)
     end
-    if s.truckPose and s.trailerPose then
+    if not tracked and s.truckPose and s.trailerPose then
       pcall(function()
         local truck, trailer = restoredRig(s)
-        if trailer then trailer:delete() end
-        if truck then truck:delete() end
+        if not (truck and trailer) then return end
+        local coupled = trailerOf(truck)
+        if not (coupled and coupled:getID() == trailer:getID()) then return end
+        local own = MPVehicleGE and MPVehicleGE.isOwn
+        if own and not (own(truck:getID()) and own(trailer:getID())) then return end
+        trailer:delete()
+        truck:delete()
       end)
     end
   end
@@ -215,7 +224,7 @@ local function remainingObjects(ctx, all)
   ctx.check("scene cleanup", #left == 0, #left .. " remaining " .. table.concat(left, ", "))
 end
 
-local function trailerOf(truck)
+function trailerOf(truck)
   if not truck then return end
   local entry = core_trailerRespawn.getTrailerData()[truck:getID()]
   local id = type(entry) == "table" and entry.trailerId or entry
@@ -224,7 +233,7 @@ end
 
 local function pose(car)
   local d = car:getDirectionVector()
-  return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg(math.atan2(d.x, d.y))}
+  return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg((math.atan2 or math.atan)(d.x, d.y))}
 end
 
 function restoredRig(s)
@@ -757,7 +766,10 @@ return function(helpers)
     local truck, trailer = restoredRig(ctx.state)
     if truck and trailer then ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID() end
     local coupled = trailerOf(truck)
-    if not (coupled and trailer and coupled:getID() == trailer:getID()) then return end
+    if not (coupled and trailer and coupled:getID() == trailer:getID()) then
+      ctx.state.coupledAt = nil
+      return
+    end
     ctx.state.coupledAt = ctx.state.coupledAt or ctx.t
     if ctx.t - ctx.state.coupledAt < 1 then return end
     ctx.state.coupledAt = nil

@@ -191,14 +191,46 @@ rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
 rigCtx.check = function() end
 rigCtx.pass = function() end
-rigCtx.t = 0
+local rigPoses = {truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
+  trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
+local function freshRigState()
+  return {spawnedTruckId = 51, spawnedTrailerId = 52, truckPose = rigPoses.truckPose, trailerPose = rigPoses.trailerPose}
+end
+local coupledData = function() return {[101] = {trailerId = 102}} end
+local uncoupledData = function() return {} end
 local inspect = steps[indexOf("#12 spectating with a rig / inspect restored rig")]
-assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
+rigCtx.fail = function(_, why) error("unexpected fail: " .. tostring(why)) end
+game.core_trailerRespawn.getTrailerData = uncoupledData
+rigCtx.t = 0
+assert(not inspect.poll(rigCtx), "an uncoupled first frame keeps waiting instead of failing")
 assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs")
-rigCtx.t = 1.5
+game.core_trailerRespawn.getTrailerData = coupledData
+rigCtx.t = 0.2
+assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
+game.core_trailerRespawn.getTrailerData = uncoupledData
+rigCtx.t = 0.5
+assert(not inspect.poll(rigCtx), "a lost hitch keeps waiting")
+game.core_trailerRespawn.getTrailerData = coupledData
+rigCtx.t = 1.1
+assert(not inspect.poll(rigCtx), "a lost hitch restarts the settle second")
+rigCtx.t = 1.6
+assert(not inspect.poll(rigCtx), "still settling one second after the second hitch")
+rigCtx.t = 2.2
 assert(inspect.poll(rigCtx), "inspect once the restored trailer is hitched and settled")
 steps.cleanup(rigCtx)
 assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
+
+rigDeletes = {}
+local staleCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(staleCtx)
+assert(rigDeletes[101] and rigDeletes[102], "cleanup before inspection finds the respawned, hitched rig")
+
+rigDeletes = {}
+game.core_trailerRespawn.getTrailerData = uncoupledData
+local strangerCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(strangerCtx)
+assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes an unhitched truck that only resembles the rig")
+game.core_trailerRespawn.getTrailerData = coupledData
 
 local aiCommands, teleported, released, penalties = {}, nil, {}, {}
 local runner = {getID = function() return 201 end, queueLuaCommand = function(_, cmd) aiCommands[201] = cmd end}
