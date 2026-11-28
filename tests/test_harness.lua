@@ -47,6 +47,46 @@ test("the recorder snapshots effects in call order and forwards them to the fake
   for i, line in ipairs(expected) do assertEq(lines[#lines - #expected + i], line) end
 end)
 
+test("the recorder pins the ground model, temperature and sphere wraps", function()
+  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+    be:setGroundModel("ASPHALT", { staticFrictionCoefficient = 0.5 })
+    core_environment.setTemperatureProfile(1, 2)
+    debugDrawer:drawSphere(1, 2)
+  end })
+  assertEq(lines[#lines - 2], 'be:setGroundModel "ASPHALT" {["staticFrictionCoefficient"]=0.5000}')
+  assertEq(lines[#lines - 1], "core_environment.setTemperatureProfile 1.0000 2.0000")
+  assertEq(lines[#lines], "debugDrawer:drawSphere 1.0000 2.0000")
+end)
+
+test("the recorder writes negative zero as zero and NaN as nan", function()
+  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+    be:setGroundWind(vec3(-0.00001, 0 / 0, -0.0))
+  end })
+  assertEq(lines[#lines], 'be:setGroundWind {["x"]=0.0000,["y"]=nan,["z"]=0.0000}')
+end)
+
+test("labelling a deleted object doesn't touch it", function()
+  local touches
+  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function(env)
+    local obj = createObject("TSStatic")
+    obj:registerObject("traceGone")
+    obj:delete()
+    touches = env.sky.deadTouches
+    scenetree.MissionGroup:addObject(obj)
+    touches = env.sky.deadTouches - touches
+  end })
+  assertEq(touches, 0)
+  assertEq(lines[#lines], 'MissionGroup:addObject "traceGone"')
+end)
+
+test("a recorder error surfaces even when client code swallows it", function()
+  local ok, err = pcall(clientTraceRun, { entry = "copsAndRobbers", steps = function()
+    pcall(TriggerServerEvent, "cnr_probe", function() end)
+  end })
+  assertEq(ok, false)
+  assertEq(tostring(err):find("unsupported trace argument", 1, true) ~= nil, true)
+end)
+
 test("owned names resolve to their own side", function()
   assertEq(type(require("cnr.round")), "table")
   assertEq(type(require("copsAndRobbers/game")), "table")

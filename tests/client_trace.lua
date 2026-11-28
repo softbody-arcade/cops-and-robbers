@@ -2,7 +2,12 @@ dofile("tests/client_stubs.lua")
 
 local function formatValue(value)
   local kind = type(value)
-  if kind == "number" then return string.format("%.4f", value) end
+  if kind == "number" then
+    if value ~= value then return "nan" end
+    local text = string.format("%.4f", value)
+    if text == "-0.0000" then return "0.0000" end
+    return text
+  end
   if kind == "string" then return (string.format("%q", value):gsub("\\\n", "\\n")) end
   if kind == "nil" or kind == "boolean" then return tostring(value) end
   assert(kind == "table", "unsupported trace argument: " .. kind)
@@ -19,10 +24,17 @@ local function formatValue(value)
 end
 
 function clientTraceRun(scenario)
-  local lines = {}
+  local lines, failure = {}, nil
   local function record(name, ...)
     local parts = { name }
-    for i = 1, select("#", ...) do parts[i + 1] = formatValue(select(i, ...)) end
+    for i = 1, select("#", ...) do
+      local ok, text = pcall(formatValue, (select(i, ...)))
+      if not ok then
+        failure = failure or text
+        error(text, 0)
+      end
+      parts[i + 1] = text
+    end
     lines[#lines + 1] = table.concat(parts, " ")
   end
   local function wrap(owner, key, name, firstArg)
@@ -55,7 +67,7 @@ function clientTraceRun(scenario)
       labels[obj] = class .. "#" .. count
       return obj
     end
-    local function label(obj) return obj:getName() or labels[obj] end
+    local function label(obj) return env.sky.peekName(obj) or labels[obj] end
     function scenetree.MissionGroup:addObject(obj)
       record("MissionGroup:addObject", label(obj))
       return add(self, obj)
@@ -67,6 +79,7 @@ function clientTraceRun(scenario)
 
   local env = bootClient({ entry = scenario.entry, beforeLoad = attach })
   scenario.steps(env)
+  if failure then error(failure, 0) end
   return lines
 end
 

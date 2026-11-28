@@ -23,6 +23,10 @@ local function installScene(fake)
   local getter = { getID = true, getName = true, getPosition = true, getField = true }
   fake.nextObjectId, fake.deadTouches = 1, 0
   fake.onEffect = function() end
+  fake.peekName = function(obj)
+    local data = storage[obj]
+    return data and data.name
+  end
 
   _G.createObject = function(class)
     local data = { class = class, fields = {}, writes = {} }
