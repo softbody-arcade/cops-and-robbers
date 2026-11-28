@@ -1342,20 +1342,10 @@ function M.panel(msg)
   if TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
 end
 
-local function unloadGame()
-  hiding.unload()
-  leaveServer()
-end
-
 local function clearGameModules()
   for name in pairs(package.loaded) do
     if name:find("^copsAndRobbers/") then package.loaded[name] = nil end
   end
-end
-
-local function endMission()
-  conditions.drop()
-  leaveServer()
 end
 
 local function protectedCleanup(fn, ...)
@@ -1371,10 +1361,14 @@ M.onExtensionUnloaded = function()
   end
   registeredEvents = {}
   if conditions then protectedCleanup(conditions.clearGameHooks) end
-  protectedCleanup(unloadGame)
+  protectedCleanup(hiding.unload)
+  protectedCleanup(leaveServer)
   protectedCleanup(clearGameModules)
 end
-M.onClientEndMission = function() protectedCleanup(endMission) end
+M.onClientEndMission = function()
+  if conditions then protectedCleanup(conditions.drop) end
+  protectedCleanup(leaveServer)
+end
 M.onBeamMPServerLeave = function() protectedCleanup(leaveServer) end
 M.onGameStateUpdate = function()
   apps.layoutChanged(clock)

@@ -213,6 +213,14 @@ local function failCleanup()
   error("injected cleanup failure")
 end
 
+local function countResets(env, name)
+  local count = 0
+  for _, event in ipairs(env.triggers) do
+    if event.name == name and next(event.data) == nil then count = count + 1 end
+  end
+  return count
+end
+
 test("after the manager unloads no game handler answers", function()
   local env = bootClient()
   unloadManager()
@@ -281,6 +289,47 @@ test("a game reloaded under the same manager gets fresh modules after cleanup fa
   assertEq(_G.arcade, env.manager)
   assert(require("copsAndRobbers/hiding") ~= hiding, "reload reused the failed hiding module")
   assertHandlers(env, 1, true)
+end)
+
+for _, failedStep in ipairs({ "hiding.unload", "leaveServer" }) do
+  test("a reloaded spectator starts at the server clock after a failed " .. failedStep, function()
+    local env = bootClient()
+    local conditions = env.manager.conditions
+    setupRound(env, { weather = "rain" })
+    env.tick(30, 1)
+    if failedStep == "hiding.unload" then
+      require("copsAndRobbers/hiding").unload = failCleanup
+    else
+      require("copsAndRobbers/ai").remove = failCleanup
+    end
+    extensions.unload("copsAndRobbers")
+    if failedStep == "hiding.unload" then
+      assertEq(countResets(env, "CnRPanel"), 1, "panel resets")
+      assertEq(countResets(env, "CnRBoard"), 1, "board resets")
+    end
+    extensions.load("copsAndRobbers")
+    local attachedWeather = conditions.weather()
+    env.fire("cnr_spectate", { phase = "running", sky = {
+      weather = "clear", clockSeconds = 2, changes = { { at = 10, to = "rain" } },
+    } })
+    local from, to = conditions.weatherBlend()
+    assertEq(from, "clear")
+    assertEq(to, "clear")
+    assertEq(conditions.weather(), "clear")
+    assertEq(env.sky.objects.cnr_precipitation, nil)
+    assertEq(attachedWeather, nil, "weather on attachment")
+  end)
+end
+
+test("a failed mission sky drop still resets the game panel and board", function()
+  local env = bootClient()
+  env.manager.conditions.drop = failCleanup
+  local errors = recordErrors("cnr")
+  env.M.onClientEndMission()
+  assertEq(countResets(env, "CnRPanel"), 1)
+  assertEq(countResets(env, "CnRBoard"), 1)
+  assertEq(#errors, 1)
+  assert(errors[1]:find("injected cleanup failure", 1, true))
 end)
 
 test("a game whose manager was missing during load can finish unloading", function()
@@ -378,11 +427,12 @@ for _, hook in ipairs({ "onExtensionUnloaded", "onClientEndMission", "onBeamMPSe
     local env = bootClient()
     require("copsAndRobbers/hiding").unload = failCleanup
     env.manager.conditions.drop = failCleanup
-    env.manager.conditions.clearLightning = failCleanup
+    env.manager.conditions.clearLightning = function() error("leaveServer lightning failure") end
     local errors = recordErrors("cnr")
     env.M[hook]()
-    assertEq(#errors, 1)
-    assert(errors[1]:find("injected cleanup failure", 1, true))
+    assertEq(#errors, hook == "onBeamMPServerLeave" and 1 or 2)
+    if hook ~= "onBeamMPServerLeave" then assert(errors[1]:find("injected cleanup failure", 1, true)) end
+    assert(errors[#errors]:find("leaveServer lightning failure", 1, true))
   end)
 end
 

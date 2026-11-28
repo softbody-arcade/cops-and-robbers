@@ -57,6 +57,7 @@ function conditions.roofedAt(pos)
 end
 
 function conditions.setGameHooks(hooks)
+  conditions.reset()
   gameHooks = hooks
 end
 
