@@ -76,7 +76,7 @@ grep -qx newest .localserver/Resources/Server/CopsAndRobbers/config.json
 grep -q 'cnr-localserver' "$LOG"
 [[ -p .localserver/console.in ]]
 grep -Fxq -- "--user --unit=cnr-localserver --collect --working-directory=$PWD/.localserver bash -c tail -f console.in | ./BeamMP-Server > server-run.out 2>&1" "$LOG"
-tmp_root=${TMPDIR:-/tmp}
+tmp_root=$(printf %s "${TMPDIR:-/tmp}" | tr -s /)
 [[ $(cat "$PACKAGE_MARKER") == "${tmp_root%/}"/* ]]
 mkdir -p .localserver/Resources/Server/CopsAndRobbers
 printf preserved > .localserver/Resources/Server/CopsAndRobbers/config.json
@@ -129,6 +129,10 @@ if SHA="$annotated" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'ID of a commit' "$tmp/out"
 if SHA=v99.0.0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'not a release on origin/main' "$tmp/out"
+git tag v50.0.0 v1.2.0
+if SHA=v50.0.0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'not a release tag on origin' "$tmp/out"
+git tag -d v50.0.0 >/dev/null
 scripts/server stop
 for bad in HEAD @ FETCH_HEAD origin/develop develop "$short" v2-wip; do
   if SHA="$bad" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
@@ -181,6 +185,19 @@ if scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'BeamMP-Server' "$tmp/out"
 if PLAYTEST=1 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
 grep -q ARCADE_BASE "$tmp/out"
+scripts/server stop > /dev/null
+git tag -f v1.10.0 "$(git rev-parse v99.0.0^{commit})" > /dev/null
+git config remote.origin.fetch '+refs/heads/develop:refs/remotes/origin/develop'
+git update-ref -d refs/remotes/origin/main 2> /dev/null || :
+for d in .localserver .testserver; do mkdir -p "$d"; printf binary > "$d/BeamMP-Server"; printf key > "$d/ServerConfig.toml"; chmod +x "$d/BeamMP-Server"; done
+rm -f .localserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server start
+grep -qx newest .localserver/Resources/Server/CopsAndRobbers/config.json
+rm -f .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+SHA=v1.10.0 scripts/server start-test
+grep -qx newest .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
 if [[ -z ${ISOLATION_CHILD:-} ]]; then
   mkdir -p "$tmp/sentinel"
   printf untouched > "$tmp/sentinel/marker"

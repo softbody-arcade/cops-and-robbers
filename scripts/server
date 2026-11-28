@@ -29,19 +29,23 @@ case ${1:-} in
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
     cd "$root"
+    fetch_releases() {
+      git fetch --quiet --force --prune --no-tags origin '+refs/heads/main:refs/cnr-server/main' '+refs/tags/v*:refs/cnr-server/tags/v*'
+    }
     if [[ $1 == start ]]; then
-      git fetch --tags --quiet origin main
-      ref=$(git tag -l 'v[0-9]*' --merged refs/remotes/origin/main --sort=-version:refname | sed -n '1p')
+      fetch_releases
+      ref=$(git for-each-ref --merged refs/cnr-server/main --sort=-version:refname --format='%(refname)' 'refs/cnr-server/tags/v[0-9]*' | sed -n '1p')
       [[ -n $ref ]] || { echo 'No release tag found on origin/main.' >&2; exit 1; }
     elif [[ -n ${SHA:-} ]]; then
       sha=${SHA,,}
       if [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
         [[ $(git cat-file -t "$sha" 2>/dev/null) == commit ]] || { echo 'SHA must be the ID of a commit.' >&2; exit 1; }
         ref=$sha
-      elif [[ $SHA =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] && git show-ref --verify --quiet "refs/tags/$SHA"; then
-        git fetch --quiet origin main
-        ref=$(git rev-parse --verify --end-of-options "refs/tags/$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
-        git merge-base --is-ancestor "$ref" refs/remotes/origin/main || { echo "Tag $SHA is not a release on origin/main; use the reviewed full commit ID." >&2; exit 1; }
+      elif [[ $SHA =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+        fetch_releases
+        git show-ref --verify --quiet "refs/cnr-server/tags/$SHA" || { echo "Tag $SHA is not a release tag on origin; use the reviewed full commit ID." >&2; exit 1; }
+        ref=$(git rev-parse --verify --end-of-options "refs/cnr-server/tags/$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
+        git merge-base --is-ancestor "$ref" refs/cnr-server/main || { echo "Tag $SHA is not a release on origin/main; use the reviewed full commit ID." >&2; exit 1; }
       else
         echo 'SHA must be a full 40-character commit ID or a v* release tag on origin/main.' >&2; exit 1
       fi
