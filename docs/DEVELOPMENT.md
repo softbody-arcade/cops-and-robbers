@@ -40,7 +40,7 @@ Run `python3 tools/previews/generate.py` to rebuild the app picker thumbnails fr
 extension against stubbed game functions).
 
 `make start` installs the latest release into `.localserver/` and starts it as a user systemd unit.
-`make start-test` fetches develop and installs it into `.testserver/`; use `make start-test SHA=<reviewed-sha>` for a reviewed maintainer commit. Never stage a contributor's PR. The folders need a BeamMP server binary named `BeamMP-Server` and `ServerConfig.toml` with its auth key; on first start these are copied from the other folder if available. Installed game settings and leaderboard data are preserved. Only one server runs at a time. Use `make stop` to stop it and `make server-log` to follow its output.
+`make start-test` fetches develop and installs it into `.testserver/`; use `make start-test SHA=<reviewed-sha>` with the full 40-character commit ID (or an existing `v*` tag) for a reviewed maintainer commit, from the maintainer's checkout of `develop`. Never stage a contributor's PR. The folders need a BeamMP server binary named `BeamMP-Server` and `ServerConfig.toml` with its auth key; on first start these are copied from the other folder if available. Installed game settings and leaderboard data are preserved. Only one server runs at a time. Use `make stop` to stop it and `make server-log` to follow its output.
 
 Set `PLAYTEST=1 ARCADE_BASE=<trusted-arcade-base-checkout>` on either start to install playtest tools. `BEAMNG_USER` overrides the default `~/.local/share/BeamNG/BeamNG.drive/current` user folder.
 

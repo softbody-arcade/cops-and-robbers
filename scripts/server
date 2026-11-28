@@ -34,13 +34,13 @@ case ${1:-} in
       ref=$(git tag -l 'v[0-9]*' --merged refs/remotes/origin/main --sort=-version:refname | sed -n '1p')
       [[ -n $ref ]] || { echo 'No release tag found on origin/main.' >&2; exit 1; }
     elif [[ -n ${SHA:-} ]]; then
-      if [[ ! $SHA =~ ^[0-9a-f]{7,40}$ && ! $SHA == v[0-9]* ]]; then
-        echo 'SHA must be a commit ID or version tag.' >&2; exit 1
+      if [[ $SHA =~ ^[0-9a-f]{40}$ ]]; then
+        ref=$(git rev-parse --verify --end-of-options "$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
+      elif [[ $SHA =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] && git show-ref --verify --quiet "refs/tags/$SHA"; then
+        ref=$(git rev-parse --verify --end-of-options "refs/tags/$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
+      else
+        echo 'SHA must be a full 40-character commit ID or an existing v* version tag.' >&2; exit 1
       fi
-      if [[ $SHA == v* ]] && ! git show-ref --verify --quiet "refs/tags/$SHA"; then
-        echo 'SHA must name an existing version tag.' >&2; exit 1
-      fi
-      ref=$(git rev-parse --verify --end-of-options "$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
     else
       git fetch --quiet origin develop
       ref=refs/remotes/origin/develop
@@ -51,6 +51,9 @@ case ${1:-} in
     installed="$dir/Resources/Server/CopsAndRobbers/config.json"
     if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
     make -C "$snapshot" package
+    if [[ ${PLAYTEST:-0} == 1 && ! -d $snapshot/probes/playtest/suites ]]; then
+      echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
+    fi
     if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
     fi

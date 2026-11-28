@@ -76,7 +76,7 @@ grep -qx newest .localserver/Resources/Server/CopsAndRobbers/config.json
 grep -q 'cnr-localserver' "$LOG"
 [[ -p .localserver/console.in ]]
 grep -Fxq -- "--user --unit=cnr-localserver --collect --working-directory=$PWD/.localserver bash -c tail -f console.in | ./BeamMP-Server > server-run.out 2>&1" "$LOG"
-[[ $(cat "$PACKAGE_MARKER") == /tmp/* ]]
+[[ $(cat "$PACKAGE_MARKER") == "${TMPDIR:-/tmp}"/* ]]
 mkdir -p .localserver/Resources/Server/CopsAndRobbers
 printf preserved > .localserver/Resources/Server/CopsAndRobbers/config.json
 if FAIL_PACKAGE=1 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
@@ -110,7 +110,14 @@ rm .testserver/Resources/Server/CopsAndRobbers/config.json
 SHA=v1.2.0 scripts/server start-test
 grep -qx default .testserver/Resources/Server/CopsAndRobbers/config.json
 scripts/server stop
-for bad in HEAD @ FETCH_HEAD origin/develop develop; do
+full=$(git rev-parse v1.2.0^{commit})
+short=${full:0:7}
+git tag "$short" v99.0.0
+git branch v2-wip v99.0.0
+SHA="$full" scripts/server start-test
+grep -qx default .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+for bad in HEAD @ FETCH_HEAD origin/develop develop "$short" v2-wip; do
   if SHA="$bad" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 done
 if SHA= scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
@@ -133,6 +140,16 @@ test -f "$2/fixture"
 STUB
 chmod +x "$tmp/base/probes/playtest/install.sh"
 export PLAYTEST_LOG="$tmp/playtest.log" TMPDIR="$tmp/snapshots"
+git checkout -q -b noprobes develop
+git rm -rq probes
+git commit -qm noprobes
+git tag v0.1.0
+git checkout -q develop
+scripts/server start-test
+if PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA=v0.1.0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'no probes/playtest/suites' "$tmp/out"
+[[ -f $STATE/cnr-testserver ]]
+scripts/server stop
 PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" scripts/server start-test
 grep -Fxq -- '--suites' "$PLAYTEST_LOG"
 grep -Fxq -- "$tmp/game" "$PLAYTEST_LOG"
