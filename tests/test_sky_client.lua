@@ -1,7 +1,7 @@
 dofile("tests/env_stubs.lua")
 local function load(opts)
   local fake = fakeEnvironment(opts)
-  for _, n in ipairs({ "copsAndRobbers/sky", "copsAndRobbers/rain", "copsAndRobbers/surfaces", "copsAndRobbers/wind", "copsAndRobbers/shelter" }) do package.loaded[n] = nil end
+  for _, n in ipairs({ "copsAndRobbers/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
   return require("copsAndRobbers/sky"), fake
 end
 local RAIN_NIGHT = { time = "night", weather = "rain", driving = true, windDir = 90, windSeed = 7 }
@@ -838,7 +838,7 @@ end)
 
 test("steady wind samples the current weather once before and after a change", function()
   local sky = started({ weather = "rain", driving = true, changes = { { at = 20, to = "storm" } } })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local at, samples = wind.at, {}
   wind.at = function(kind, ...)
     samples[#samples + 1] = kind
@@ -851,7 +851,7 @@ end)
 
 test("the wind cross-fades", function()
   local sky, fake = started({ weather = "rain", driving = true, changes = { { at = 20, to = "cloudy", forecastFrom = 0 } } })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local t = runFor(sky, 0, 50, 0.25)
   local g = fake.groundWinds[#fake.groundWinds]
   local x, y = wind.at("rain", 7, 90, 50)
@@ -872,7 +872,7 @@ end)
 
 test("the wind picks up over a change into a windy weather", function()
   local sky, fake = started({ driving = true })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local t = runFor(sky, 0, 19.75, 0.25)
   assertEq(#fake.groundWinds, 0)
   runFor(sky, t, 30.25, 0.25)

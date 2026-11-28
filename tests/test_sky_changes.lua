@@ -1,4 +1,4 @@
-local sc = require("copsAndRobbers/skyChanges")
+local sc = require("arcade/skyChanges")
 
 local function payload(changes, extra)
   local p = { weather = "clear", changes = changes, releaseAt = 10, driving = true }

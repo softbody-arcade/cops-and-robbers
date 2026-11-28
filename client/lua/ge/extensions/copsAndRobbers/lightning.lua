@@ -1,6 +1,6 @@
-local lightningScene = require("copsAndRobbers/lightningScene")
-local rain = require("copsAndRobbers/rain")
-local strikes = require("copsAndRobbers/strikes")
+local lightningScene = require("arcade/lightningScene")
+local rain = require("arcade/rain")
+local strikes = require("arcade/strikes")
 
 local M = {}
 local LIGHT_NAME = "cnr_lightning_flash"

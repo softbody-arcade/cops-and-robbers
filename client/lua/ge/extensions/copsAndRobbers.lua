@@ -17,7 +17,7 @@ local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local lightning = require("copsAndRobbers/lightning")
 local heliVan = require("copsAndRobbers/heliVan")
-local shelter = require("copsAndRobbers/shelter")
+local roof = require("arcade/roof")
 local traffic = require("copsAndRobbers/traffic")
 local hiding = require("copsAndRobbers/hiding")
 local playerSettings = require("copsAndRobbers/playerSettings")
@@ -992,7 +992,7 @@ local function closestRoad(p)
 end
 
 local function roofedAt(p)
-  return shelter.roofed(p, castUp)
+  return roof.roofed(p, castUp)
 end
 
 local function roadData()

@@ -248,10 +248,8 @@ TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1 make -s -C "$pkg" package >/dev/null
 check "repackaging the same source gives the same checksums" 'cmp -s "$tmp/first" "$pkg/dist/release/SHA256SUMS"'
 check "packaging leaves file times in dist/Server alone" '[[ $(stat -c %Y "$pkg/dist/Server/CopsAndRobbers/main.lua") == $(stat -c %Y "$pkg/server/CopsAndRobbers/main.lua") ]]'
 check "the client zip holds the mod folders" 'unzip -Z1 "$pkg/dist/release/CopsAndRobbers.zip" | grep -x "mod_info/CopsAndRobbers/info.json" >/dev/null'
-for path in arcade/strikeSchedule cnr/groundingWeather; do
-  module=${path#*/}
-  check "the client zip holds the shared $module module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/copsAndRobbers/$module.lua) "$pkg/server/CopsAndRobbers/$path.lua"'
-done
+check "the client zip holds the shared strikeSchedule module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/arcade/strikeSchedule.lua) "$pkg/server/CopsAndRobbers/arcade/strikeSchedule.lua"'
+check "the client zip holds the shared groundingWeather module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/copsAndRobbers/groundingWeather.lua) "$pkg/server/CopsAndRobbers/cnr/groundingWeather.lua"'
 umask_pkg="$tmp/package-umask"
 mkdir -p "$umask_pkg"
 (umask 077 && cp -r "$ROOT/Makefile" "$ROOT/client" "$ROOT/server" "$umask_pkg/" && chmod -R go-rwx "$umask_pkg" && make -s -C "$umask_pkg" package >/dev/null)

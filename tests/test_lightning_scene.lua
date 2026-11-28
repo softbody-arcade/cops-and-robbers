@@ -1,4 +1,4 @@
-local MODULE = "copsAndRobbers/lightningScene"
+local MODULE = "arcade/lightningScene"
 local MATERIAL = "cnrLightningBoltRod"
 local SHAPE = "/art/shapes/cnrLightning/cnrLightningRod.dae"
 local MATERIALS = "/art/shapes/cnrLightning/main.materials.json"

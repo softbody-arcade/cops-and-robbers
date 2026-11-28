@@ -1,4 +1,4 @@
-local schedule = require("copsAndRobbers/strikeSchedule")
+local schedule = require("arcade/strikeSchedule")
 local M = {}
 
 M.CHANGE_SECONDS = schedule.CHANGE_SECONDS

@@ -1,6 +1,6 @@
 dofile("tests/env_stubs.lua")
 
-local strikes = require("copsAndRobbers/strikes")
+local strikes = require("arcade/strikes")
 local LIGHT = "cnr_lightning_flash"
 local MATERIAL = "cnrLightningBoltRod"
 local function strike(at, range, roll)
@@ -14,8 +14,8 @@ local function scene(fn)
   for _, name in ipairs(globals) do saved[name] = _G[name] end
   local draw = package.loaded["utils/debugDraw"]
   local savedLightning = package.loaded["copsAndRobbers/lightning"]
-  local savedScene = package.loaded["copsAndRobbers/lightningScene"]
-  local savedRain, savedSky = package.loaded["copsAndRobbers/rain"], package.loaded["copsAndRobbers/sky"]
+  local savedScene = package.loaded["arcade/lightningScene"]
+  local savedRain, savedSky = package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"]
   local between, bolt = strikes.between, strikes.bolt
   local ok, err = pcall(function()
     local e = fakeEnvironment()
@@ -66,8 +66,8 @@ local function scene(fn)
       return events
     end
     strikes.bolt = function(seed) e.shapes = e.shapes + 1; return bolt(seed) end
-    package.loaded["copsAndRobbers/rain"], package.loaded["copsAndRobbers/sky"] = nil, nil
-    package.loaded["copsAndRobbers/lightning"], package.loaded["copsAndRobbers/lightningScene"] = nil, nil
+    package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"] = nil, nil
+    package.loaded["copsAndRobbers/lightning"], package.loaded["arcade/lightningScene"] = nil, nil
     local lightning = require("copsAndRobbers/lightning")
     local s = lightning.new()
     e.p, e.clock, e.flashes, e.cover, e.storm = {weather = "thunderstorm", lightningSeed = 7}, 0, true, false, true
@@ -79,8 +79,8 @@ local function scene(fn)
   end)
   for _, name in ipairs(globals) do _G[name] = saved[name] end
   package.loaded["utils/debugDraw"] = draw
-  package.loaded["copsAndRobbers/lightningScene"] = savedScene
-  package.loaded["copsAndRobbers/rain"], package.loaded["copsAndRobbers/sky"] = savedRain, savedSky
+  package.loaded["arcade/lightningScene"] = savedScene
+  package.loaded["arcade/rain"], package.loaded["copsAndRobbers/sky"] = savedRain, savedSky
   package.loaded["copsAndRobbers/lightning"] = savedLightning
   strikes.between, strikes.bolt = between, bolt
   assert(ok, err)
@@ -390,7 +390,7 @@ test("crossing the end of thunderstorm easing shares roof clearance until the la
   for _, mode in ipairs({"roof", "camera", "ray", "open"}) do
     scene(function(e, lightning, s)
       local sky = require("copsAndRobbers/sky")
-      local rain = require("copsAndRobbers/rain")
+      local rain = require("arcade/rain")
       local p = {weather = "thunderstorm", lightningSeed = 8, changes = {{at = 100, to = "clear"}}}
       sky.apply(p)
       sky.startClock(159.9)

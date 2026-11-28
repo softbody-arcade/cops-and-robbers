@@ -1,7 +1,7 @@
 dofile("tests/env_stubs.lua")
 local function load()
-  package.loaded["copsAndRobbers/surfaces"] = nil
-  return require("copsAndRobbers/surfaces")
+  package.loaded["arcade/surfaces"] = nil
+  return require("arcade/surfaces")
 end
 local function cd(fake, name) return fake.models[name].cdata end
 

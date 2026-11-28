@@ -2761,7 +2761,7 @@ end)
 
 test("a distance that rounds to 1000 m shows in km", function()
   bootClient()
-  local units = require("copsAndRobbers/units")
+  local units = require("arcade/units")
   assertEq(units.distance(999.5), "1.0 km")
   assertEq(units.distance(999.4), "999 m")
   assertEq(units.distance(1000), "1.0 km")
@@ -5770,17 +5770,17 @@ end
 
 local function withThunder(fn)
   local previousLightning = package.loaded["copsAndRobbers/lightning"]
-  local previousScene = package.loaded["copsAndRobbers/lightningScene"]
-  local previousStrikes = package.loaded["copsAndRobbers/strikes"]
+  local previousScene = package.loaded["arcade/lightningScene"]
+  local previousStrikes = package.loaded["arcade/strikes"]
   local env = bootClient({files = {["settings/cnr_settings.json"] = {sound = false}}})
   local camera, cast = core_camera.getPosition, castRayStatic
-  local strikes = require("copsAndRobbers/strikes")
+  local strikes = require("arcade/strikes")
   local events = strikes.between(strikes.new(55), thunderSky(), 0, 100)
   local ok, err = pcall(fn, env, events, function() return env.sky.triangles end)
   core_camera.getPosition, _G.castRayStatic = camera, cast
   package.loaded["copsAndRobbers/lightning"] = previousLightning
-  package.loaded["copsAndRobbers/lightningScene"] = previousScene
-  package.loaded["copsAndRobbers/strikes"] = previousStrikes
+  package.loaded["arcade/lightningScene"] = previousScene
+  package.loaded["arcade/strikes"] = previousStrikes
   assert(ok, err)
 end
 
@@ -6006,7 +6006,7 @@ end)
 
 test("same-seed sky and repeated setup keep the schedule and pending thunder", function()
   withThunder(function(env, expected)
-    local strikes = require("copsAndRobbers/strikes")
+    local strikes = require("arcade/strikes")
     local between, observed = strikes.between, {}
     strikes.between = function(...)
       local events = between(...)
@@ -6663,7 +6663,7 @@ test("Practice shares runner conditions and lighting and gives rebuilt cars new 
     local env, camera, rays = sightFixture()
     practice(env, "cop", 400)
     local conditions = require("copsAndRobbers/sightConditions")
-    local street = require("copsAndRobbers/streetLights")
+    local street = require("arcade/streetLights")
     local calls, lights = 0, 0
     local day = 1
     conditions.sample = function(runner)
@@ -6731,7 +6731,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
   for _, exit in ipairs({"onClientEndMission", "onBeamMPServerLeave", "onExtensionUnloaded"}) do
     withCamera(function()
       local env = sightFixture()
-      local street = require("copsAndRobbers/streetLights")
+      local street = require("arcade/streetLights")
       local advances, scans = 0, 0
       local advance, find = street.advance, scenetree.findClassObjects
       street.advance = function() advances = advances + 1; advance() end
