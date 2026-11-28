@@ -109,30 +109,47 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 
 ### Client
 
-**Loading and unloading.** The plan's first task is an engine probe that settles how this is built (engine assumption 1). The design below is the main path.
-- **Start-up:** `client/scripts/arcade/modScript.lua` loads `arcade` and sets its unload mode to manual. `client/scripts/copsAndRobbers/modScript.lua` is removed.
-- **Loading the game:** in its `onExtensionLoaded`, `arcade` loads `copsAndRobbers`, then sets its unload mode to manual, the order today's mod script uses. A level change doesn't unload either extension, which is today's behaviour.
-- **BeamMP event handlers have owners.** Each extension registers its BeamMP handlers with its own name as the source (`AddEventHandler(event, fn, "arcade")` or `"copsAndRobbers"`). The first thing its `onExtensionUnloaded` does is remove them with `RemoveEventHandler(event, source)`.
-  - Today the game registers 41 handlers without a source and never removes them. BeamMP keeps an old handler next to a new one under the same event, so after a reload one server event would reach both the old and the new game.
-  - Removing them is the step's one bug fix (see "Behaviour change").
-- **The manager unloads the game** in its own `onExtensionUnloaded`, through `pcall(extensions.unload, "copsAndRobbers")`. The game's `onExtensionUnloaded` runs as today, after removing its handlers: `leaveServer()` ends a running round and restores the conditions through the manager's services. Then, even if the game's cleanup threw, the manager:
-  1. resets its condition services;
-  2. drops the game's `cnr_sky` gate and listener;
-  3. removes its own handlers;
-  4. clears its `arcade/` modules from `package.loaded`.
+**Loading and unloading.** The plan's first task is an engine probe that confirms this design in the real engine (engine assumption 1). Reviewers already checked it against BeamNG's installed `extensions.lua`, `main.lua` and `modmanager.lua`.
+- **Start-up:**
+  - `client/scripts/arcade/modScript.lua` loads `arcade` and sets its unload mode to manual. `client/scripts/copsAndRobbers/modScript.lua` is removed.
+  - BeamNG runs mod scripts with a wrapped `extensions.load` that adds the extension to its list of manual extensions. It then loads every extension on that list after each mod activation (`modmanager.lua:722-762`).
+- **Loading the game:**
+  - In its `onExtensionLoaded`, `arcade` loads `copsAndRobbers`, then sets the game's unload mode to manual, the order today's mod script uses. A level change doesn't unload either extension, which is today's behaviour.
+  - A load from inside `onExtensionLoaded` is handled by the engine's loader (`extensions.lua:594-646`).
+- **BeamMP event handlers have owners.**
+  - Each extension registers its BeamMP handlers with its own name as the source: `AddEventHandler(event, fn, "arcade")` or `"copsAndRobbers"`. BeamMP's `MPGameNetwork.lua` takes the source as its third argument (`:305`), and `RemoveEventHandler(event, source)` removes that entry (`:356-383`).
+  - Today the game registers 41 handlers without a source and never removes them (`copsAndRobbers.lua:1193-1277`). BeamMP keeps the old handler of an event that has only one when it is registered again (`MPGameNetwork.lua:333`), so after a reload one server event would reach both the old and the new game. Removing them on unload is the step's one bug fix (see "Behaviour change").
+- **The game's lifecycle hooks never throw.** BeamNG calls `onExtensionUnloaded` and `onClientEndMission` unprotected.
+  - **Unload:** a throw in `onExtensionUnloaded` abandons the unload, and the extension stays registered (`extensions.lua:237-276`). A later `extensions.load` then returns the old instance without running `onExtensionLoaded` (`:511-515`).
+  - **Mission end:** a throw in `onClientEndMission` can stop the other extensions' hooks and the engine's `MissionGroup:deleteAllObjects()` that follows (`ge/server/server.lua:18`).
+  - **So the game's three hooks run the same way:** `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave` each detach the game's callbacks first: its BeamMP handlers, and its `cnr_sky` gate and listener on the manager. Then they run today's cleanup body under `pcall`, and log any error with the `cnr` tag.
+  - **Protecting the manager against other games' hooks** is step 5's (#75), which adds `pcall` around game calls.
+- **The manager unloads the game** in its own `onExtensionUnloaded`:
+  1. sets the game's unload mode back to `auto`, which takes it off the engine's manual list (`main.lua:425-446`), so the engine won't load it again behind the manager's back on the next mod activation;
+  2. calls `pcall(extensions.unload, "copsAndRobbers")`. The game's hook runs as described above. Its `leaveServer()` ends a running round and restores the conditions through the manager's services;
+  3. if `extensions.isExtensionLoaded("copsAndRobbers")` is still true, logs it;
+  4. clears `copsAndRobbers/` modules from `package.loaded`, in case the game's own clearing didn't run;
+  5. resets its condition services, which does nothing if the game's cleanup already restored them;
+  6. drops any remaining `cnr_sky` gate and listener;
+  7. removes its own handlers;
+  8. clears its `arcade/` modules.
 
-  The game stays reloadable afterwards.
-- **An outside unload of the game** (from the console, for example) runs the game's cleanup the same way, which ends the round and restores the conditions. Whether the manager is also told is engine assumption 3. If it isn't, the next round's apply resets anything left, the lightning state included, or the manager's own unload does. A missing gate means `cnr_sky` isn't applied in the meantime.
+  Loading the game again afterwards gives a fresh instance with fresh module state and exactly one handler per event.
+- **An outside unload of the game** (from the console, for example) runs the game's hook the same way, which detaches its callbacks and ends the round. Whether the manager is also told is engine assumption 3. Either way, the gate is gone, so `cnr_sky` isn't applied, and the next round's apply or the manager's own unload resets anything left.
 - **Reset without the game:** each condition service has `reset()`.
-  - It is the immediate restore that today's `endRound(true)` does: `sky.restore(true)`, then `lightning.clear`.
-  - It also finishes a restore blend still in progress, and makes no engine call when nothing is applied.
-  - A test unloads the manager with a game whose cleanup throws.
+  - In today's `endRound(true)` order, it clears lightning first, then does the immediate sky restore (`sky.restore(true)`).
+  - It finishes a restore blend still in progress, and makes no engine call when nothing is applied.
+  - A test unloads the manager while the game's cleanup body throws, and checks that the hook returned, the game is gone and the conditions are reset.
 
-**Mission end.** Today one hook runs `sky.drop()` and then `leaveServer()`. The drop forgets the old map's saved state and ground models without writing them back; the order matters, and a test checks it (`tests/test_client.lua:2117`).
-- **The game:** its `onClientEndMission` keeps calling the manager's sky drop, then `leaveServer()`, in that order. Its `endRound` clears lightning as today.
+**Mission end.** Today one hook runs `sky.drop()` and then `leaveServer()`. The drop forgets the old map's saved state and ground models without writing them back, except in one case: during a restore blend when the original sky was locked, it writes the saved environment back (`tests/test_sky_client.lua:656`). The order matters, and a test checks it (`tests/test_client.lua:2117`).
+- **The game:** its `onClientEndMission` keeps calling the manager's sky drop, then `leaveServer()`, in that order, inside the protected body described above. Its `endRound` clears lightning as today.
 - **The manager:** its own `onClientEndMission` calls the sky drop too. A second drop writes nothing; it only repeats two scene lookups. So the sky effects are the same whichever hook runs first.
-- **Lightning:** the manager's hook doesn't clear it, which keeps today's effect order. Lightning objects live in the mission's `MissionGroup` and go with the mission, which is engine assumption 5. The lightning service drops handles whose objects no longer resolve by name before it deletes anything, and its next `apply` starts from a clear state. So a game that failed at mission end leaves nothing behind on the next map.
-- **A test runs both hook orders,** with rain applied and during a restore blend, and checks the same engine effects for each. Another runs mission end with a game whose hook throws while lightning is live, then a new round on the next map.
+- **Lightning:** the manager's hook doesn't clear it, which keeps today's effect order. The lightning objects sit in the mission's `MissionGroup`, which the engine deletes after the hooks have run (engine assumption 5).
+  - **Stale handles:** when the manager's sky is applied for a new round, the lightning service drops each handle whose object no longer exists, found by object id. Bolt segments don't keep their names, so the id is the reliable key.
+  - **Live objects stay:** a mid-round re-apply, such as New sky, doesn't drop strikes and thunder in flight, because their objects still exist.
+- **Tests:**
+  - **Both hook orders,** with rain applied, during a restore blend, and during a blend of a locked sky; each order gives the same engine effects.
+  - **A game whose mission-end cleanup body throws while lightning is live.** The hook returns, the fake scene deletes `MissionGroup` as the engine does, and the next map's first round starts with no stale lightning.
 
 **Modules.** These move from `copsAndRobbers/` to `arcade/`, required as `arcade/<name>`:
 - the sky: `sky`, `skyChanges`, `rain`, `surfaces`, `wind`;
@@ -154,6 +171,7 @@ These stay with the game:
 - **`skyChanges`** keeps `M.GROUNDED` from the game's `groundingWeather`, and `forecast(p, t, heliOn)` adds "(helicopter grounded)" or "(helicopter returns)".
   - The manager's forecast returns each upcoming change with its `from` and `to` weather.
   - The game's `hudfeed` adds the helicopter text, with the same result in the HUD.
+  - The tests move with it: `from` and `to` assertions stay with the manager's forecast. The grounded, returning and helicopter-off text cases in `tests/test_sky_changes.lua` and `tests/test_sky_client.lua` move to the game's HUD tests.
   - `M.GROUNDED` leaves `skyChanges`.
 - **`skyChanges.prepForecast`** shows the player text "after release". It moves unchanged, as player text that stays the same through 2.x, and the game supplies its wording at 3.0.0.
 - **The lightning state** (`lightning.new()`, held by the game today) moves into the manager, so it outlasts a game unload and the manager's `reset` can clear it.
@@ -176,7 +194,7 @@ These stay with the game:
 - **`cnr_sky`:** the manager handles it.
   - **The gate:** it applies the sky only when the game's gate passes. The game registers that gate, today's `active or spectating`, together with its listener. That is exact parity, including a round whose setup carried no sky.
   - **No gate, or a failing one:** with no gate registered, the manager doesn't apply the sky. The gate is called under `pcall`, and if it throws, the sky isn't applied and the manager logs the error.
-  - **After applying:** the manager calls the game's listener under `pcall`. The listener updates traffic weather, the prep sky line and the "New sky" HUD line, as `onSky` does today.
+  - **After applying:** the manager calls the game's listener under `pcall`, passing the decoded payload. The listener updates traffic weather, the prep sky line and the "New sky" HUD line, as `onSky` does today.
   - **On game unload:** both the gate and the listener are dropped.
 - **`cnr_lightningPositions` and `cnr_lightningClock`:** the manager handles both, as `copsAndRobbers.lua` does today.
 
@@ -203,10 +221,19 @@ Each call is one line: the call name and its arguments, numbers rounded to a fix
 **The harness:**
 - loads `arcade`, which loads `copsAndRobbers`, and ticks every loaded extension's `onUpdate` in a fixed order;
 - clears both `arcade/` and `copsAndRobbers/` modules between scenarios, so module state such as `strikeClock`'s serial starts fresh;
-- emulates BeamMP's handler list: `AddEventHandler(event, fn, source)` appends, `RemoveEventHandler(event, source)` removes, and one dispatch calls every registered handler, as BeamMP's `MPGameNetwork.lua` does. That replaces today's stub, which keeps one handler per event;
-- reports an event that reaches more than one handler.
+- emulates BeamMP's handler list as installed (`MPGameNetwork.lua:305-383`). That replaces today's stub, which keeps one handler per event:
+  - `AddEventHandler(event, fn, source)` replaces a matching source's entry, except for an event with only one entry, where it appends;
+  - `RemoveEventHandler(event, source)` removes the first match;
+  - one dispatch calls every registered handler;
+- has a handler test with an unrelated source on the same event, which survives the removal;
+- reports an event that reaches more than one handler;
+- emulates BeamNG's `extensions` for these hooks:
+  - `load` returns an extension that is already registered, without running its `onExtensionLoaded`;
+  - `unload` calls `onExtensionUnloaded` unprotected and removes the extension only after it returns;
+  - `isExtensionLoaded` and `setExtensionUnloadMode` keep the manual list;
+- emulates mission teardown: the hooks run, then the fake scene deletes the `MissionGroup` objects.
 
-**Scenarios.** Each is a scripted sequence of server events fired into the loaded extensions, with time advanced through `onUpdate`. Each is recorded today, through the single extension:
+**Scenarios.** Each is a scripted sequence of server events fired into the loaded extensions, with time advanced through `onUpdate`. Each is recorded today, by loading `copsAndRobbers` directly, today's entry point. Once `arcade` exists, the harness loads it instead, and the files stay unchanged.
 1. A clear day round, from setup to its end.
 2. A night round with rain, under a roof and in the open, and a change from rain to clear.
 3. A thunderstorm with lightning positions, the clock sync round trip, and strikes, with the flashes setting on and off.
@@ -221,7 +248,10 @@ Each call is one line: the call name and its arguments, numbers rounded to a fix
 ### Tests: one module name, two sides
 
 `tests/run.lua` puts the server folder on `package.path` before the client folder. After the move, `require("arcade/sky")` and `require("arcade.sky")` both look for `arcade/sky.lua`, so a client test would load the server's module. Three test files run both sides in one Lua state: `test_main.lua`'s integration test boots a server and several clients and passes their messages back and forth, `test_traffic.lua` has server and client cases, and `test_client.lua` requires `cnr.strikeSchedule`. #110 hits the same problem with `traffic`. In game there is no collision, since the two sides are separate Lua states.
-- **The fix: resolve by the form of the name.** Every client require uses a slash (`arcade/sky`), and every server require uses a dot (`arcade.sky`); the reviewers found no exception in `client/lua`, `server/CopsAndRobbers` or `tests/`. The test runner installs a searcher that looks up slash names only in the client folder and dot names only in the server folder. The `package.loaded` keys already differ, so the caches don't collide.
+- **The fix: resolve by the form of the name.** Every project client require uses a slash (`arcade/sky`), and every project server require uses a dot (`arcade.sky`); the reviewers found no exception.
+  - **The searcher:** the test runner installs one that owns only the project's prefixes, `arcade`, `cnr` and `copsAndRobbers`. It looks up slash names only in the client folder and dot names only in the server folder. Every other name, such as the test fixture `tests.fake_game`, falls through to the stock search.
+  - **It runs first,** before the stock path searcher. `tests/test_nearby.lua` and `tests/test_roads.lua` change `package.path` mid-run, and `server/CopsAndRobbers/main.lua` re-adds the server folder to it. `tests/test_reload.lua` asserts that path stays unchanged, which a searcher doesn't affect.
+  - **Caches:** the `package.loaded` keys already differ, so they don't collide.
 - **Tests prove it:**
   - `require("arcade/sky")` returns the client module, with `apply` and `restore`.
   - `require("arcade.sky")` returns the server module, with `pick` and `payload`.
@@ -229,7 +259,7 @@ Each call is one line: the call name and its arguments, numbers rounded to a fix
   - The West Coast integration test in `test_main.lua` keeps passing.
 - **How the runner installs the searcher** is the builder's.
 
-The test files that require a moved module, 17 today, switch their requires to the new names. Two of them are `test_rain` and `test_lightning`.
+The test files that require a moved module, 18 today, switch their requires to the new names. That includes `test_shelter.lua`, `test_sight_conditions.lua` and `test_heli_client.lua`. Two of them are `test_rain` and `test_lightning`.
 
 ## Engine assumptions
 
@@ -239,15 +269,21 @@ The test files that require a moved module, 17 today, switch their requires to t
    - that a second extension whose `onExtensionUnloaded` throws inside `pcall(extensions.unload, ...)` is still unloaded and can be loaded again;
    - that BeamMP's `RemoveEventHandler(event, source)` removes the handlers registered under that source.
 
-   If any part fails, the plan stops and the maintainer decides the shape. There is no pre-written fallback.
+   The probe also records:
+   - that a game reloaded after an unload is a fresh instance, with fresh module state and exactly one working handler per event;
+   - that setting the game's mode back to `auto` stops the engine reloading it on the next mod activation;
+   - what a mod script's `load(...)` line does (BeamNG's wrapped `extensions.load` during mod-script execution).
+
+   **Fallback, from the authority's probe 3:** if a nested unload fails in the real engine, the game extension stays loaded but dormant. It does nothing until the manager activates it, and it reaches the world only through the manager's services. The plan adapts its unload tasks to that.
 2. **Hook order across extensions.** The order in which BeamNG calls `onClientEndMission` on two loaded extensions. The design doesn't depend on it: the sky drop is idempotent, and the manager has no `onUpdate` in 2.x. In-game check 5 confirms it.
 3. **An outside unload of the game.** Whether the manager can learn that the game was unloaded from outside, for example by checking `extensions.isExtensionLoaded`. If it can't, the conditions stay until the next round's apply or the manager's own unload, which reset them. Unloading the game from the console is a developer action.
 4. **Handlers after a reload.** BeamMP keeps an old handler next to a new one under the same event. A reviewer confirmed this in BeamMP's installed `MPGameNetwork.lua`. Handlers with owners, removed on unload, cover it. The probe and in-game check 6 confirm it.
-5. **Scene objects in `MissionGroup` go with the mission** on a map change. In-game check 5 confirms it.
+5. **Scene objects in `MissionGroup` go with the mission** on a map change. BeamNG calls `clientEndMission` before `MissionGroup:deleteAllObjects()` (`ge/server/server.lua:18`). Object handles that no longer exist are detected by object id. In-game check 5 confirms both.
 
 ## Behaviour change
 
 - **The game's BeamMP handlers are removed when it unloads.** Before, they stayed registered, so reloading the client mod mid-session made each server event reach the old and the new handlers. This goes in the release notes, as a fix that matters only when the mod is reloaded.
+- **The game's unload, mission-end and server-leave hooks catch and log their own errors.** Before, an error there left the mod half unloaded, or could stop the engine's mission teardown. Players see nothing unless that error happens.
 - **The order of ground-model writes becomes sorted.** Players don't notice it; it makes the traces deterministic.
 - **Any obvious bug this step touches** is fixed, tested, and listed here and in the release notes, as the maintainer allows.
 
@@ -269,15 +305,20 @@ There is no other player-facing change.
 - **Names in the moved condition modules** (server `arcade/sky`, `weather`, `climate`, `strikeSchedule`, the conditions service, and the client's condition modules under `arcade/`). The only `cnr_` names allowed are:
   - the events `cnr_sky`, `cnr_lightningPositions` and `cnr_lightningClock`;
   - the scene objects `cnr_precipitation`, `cnr_rain_sound`, `cnr_lightning_flash`, `cnr_lightning_bolt_*` and `cnr_thunder_*`;
-  - the material `cnrLightningBoltRod`, and the art paths under `/art/shapes/cnrLightning/`;
+  - the material `cnrLightningBoltRod`, the art paths under `/art/shapes/cnrLightning/`, and the thunder clips under `/art/sound/cnr/`;
   - the log tags `cnr_sky` and `cnr_lightning`;
   - the player text "after release" in the prep forecast.
 
   These are renamed at 3.0.0. Other `arcade/` modules from earlier steps, such as `arcade/cars.lua` with `cnr_roundSetup`, aren't part of this check.
 - **The safety net:**
-  - a test unloads the manager, through its real `onExtensionUnloaded`, while a thunderstorm round runs and the game's unload hook throws. Afterwards the environment matches the saved state, grip is dry, and none of the condition objects listed above remains. The helicopter's objects aren't in scope; they are #110's;
-  - the game can then be loaded again.
-- **Handlers:** after the game unloads, a server event reaches no game handler. After a reload it reaches exactly one, using the harness's BeamMP handler list.
+  - a test unloads the manager, through its real `onExtensionUnloaded` and the fake `extensions` described above, while a thunderstorm round runs and the game's cleanup body throws.
+  - Afterwards:
+    - the game is no longer registered;
+    - the environment matches the saved state;
+    - grip is dry;
+    - none of the condition objects listed above remains. The helicopter's objects aren't in scope; they are #110's.
+  - Loading the manager again gives a fresh game instance with one handler per event.
+- **Handlers:** after the game unloads, a server event reaches no game handler, and a `cnr_sky` sent before the reload isn't applied. After a reload each event reaches exactly one, using the harness's BeamMP handler list.
 - **Mission end:** both hook orders give the same engine effects. A game that throws at mission end with live lightning leaves no lightning on the next map's first round.
 - **The `cnr_sky` gate:** a sky with no gate registered isn't applied, and neither is one whose gate throws.
 - **Two-sided module names:** the tests under "Tests: one module name, two sides" pass.
@@ -307,7 +348,9 @@ The spec reviews (Codex and Claude, 2026-11-28) raised these points, and the bui
 - **No manager `onUpdate` in 2.x.** The game calls the manager's update at today's points, which keeps the frame order. Nothing needs a frame while no game is loaded, because unloading resets the conditions at once.
 - **The game supplies the runner and grid positions and the audience,** and the service applies today's fallback order. So the service doesn't learn about runners or practice.
 - **Each extension owns and removes its BeamMP handlers,** which fixes old handlers firing after a reload.
-- **Nested load and unload are probed first,** with no pre-written fallback.
+- **Nested load and unload are probed first.** Reviewers checked the engine code, and the authority's dormant-game fallback applies if the real engine disagrees.
+- **The game's own lifecycle hooks catch their errors,** after detaching its callbacks first, so BeamNG always finishes unloading and tearing down the mission. Protecting the manager against other games is #75's.
+- **The manager sets the game's unload mode back to `auto` before unloading it,** so the engine doesn't reload it on its own.
 - **`units` moves to the manager.** It is a display preference with no game rule in it, and `sky` needs it.
 - **The `cnr_sky` gate stays the game's,** registered with its listener, for exact parity.
 - **Ground-model writes are sorted** to make the traces deterministic.
@@ -316,7 +359,7 @@ The spec reviews (Codex and Claude, 2026-11-28) raised these points, and the bui
 ## Where this differs from the authority
 
 - **Who drives the conditions in a round:** the spec has the manager set the conditions for a round and restore them after. In 2.x the game drives pick, apply and restore through the manager's services (decision 2). The manager takes them over when the round cycle moves fully into the base.
-- **When the manager resets without the game:** the spec has the manager reset the services when a round ends or the game fails. Here the manager resets on its own unload, when it unloads the game, and at mission end. Round end stays in the game's `endRound`. A failing game in mid-round is step 5's (#75), which adds the `pcall` around game calls and the cleanup without the game.
+- **When the manager resets without the game:** the spec has the manager reset the services when a round ends or the game fails. Here the manager resets on its own unload, when it unloads the game, and at mission end. Round end stays in the game's `endRound`. A failing game in mid-round is step 5's (#75), which adds the `pcall` around game calls and the cleanup without the game. In 2.x the game protects its own lifecycle hooks instead.
 - **The world-change registry** comes in #110 (decision 6).
 - **The lightning flashes setting** stays a game player setting until #110.
 
