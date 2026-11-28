@@ -886,21 +886,23 @@ local function lightningLeft(objects)
   return left
 end
 
-test("a failing lookup for one lightning object still clears every lightning object", function()
-  local env = bootClient()
-  stormWithBolt(env)
-  local flash = assert(env.sky.objects.cnr_lightning_flash)
-  local flashId = flash:getID()
-  local lookup = scenetree.findObjectById
-  scenetree.findObjectById = function(id, ...)
-    if id == flashId then error("injected lookup failure") end
-    return lookup(id, ...)
-  end
-  unloadManager()
-  scenetree.findObjectById = lookup
-  local left = lightningLeft(env.sky.objects)
-  assertEq(#left, 0, table.concat(left, ","))
-  extensions.load("arcade")
-  stormWithBolt(env)
-  assert(env.sky.objects.cnr_lightning_flash, "the next storm has no flash")
-end)
+for _, target in ipairs({ "cnr_lightning_flash", "cnr_lightning_bolt_1_1", "cnr_thunder_1" }) do
+  test("a failing lookup for one lightning object still clears every lightning object: " .. target, function()
+    local env = bootClient()
+    stormWithBolt(env)
+    local flash = assert(env.sky.objects[target])
+    local flashId = flash:getID()
+    local lookup = scenetree.findObjectById
+    scenetree.findObjectById = function(id, ...)
+      if id == flashId then error("injected lookup failure") end
+      return lookup(id, ...)
+    end
+    unloadManager()
+    scenetree.findObjectById = lookup
+    local left = lightningLeft(env.sky.objects)
+    assertEq(#left, 0, table.concat(left, ","))
+    extensions.load("arcade")
+    stormWithBolt(env)
+    assert(env.sky.objects.cnr_lightning_flash, "the next storm has no flash")
+  end)
+end

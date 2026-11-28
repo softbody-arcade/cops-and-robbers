@@ -254,7 +254,7 @@ The manager owns three BeamMP handlers. It applies `cnr_sky` only when the game'
 
 **On update, check:**
 - Every global we read directly still exists. This lists the direct reads:
-  `for f in client/lua/ge/extensions/arcade.lua client/lua/ge/extensions/arcade/*.lua client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/*.lua; do luajit -bl "$f" | grep -o 'GGET.*"[a-zA-Z_][a-zA-Z0-9_]*"' | grep -o '"[a-zA-Z_][a-zA-Z0-9_]*"'; done | sort -u`
+  `for f in client/scripts/arcade/modScript.lua client/lua/ge/extensions/arcade.lua client/lua/ge/extensions/arcade/*.lua client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/*.lua; do luajit -bl "$f" | grep -o 'GGET.*"[a-zA-Z_][a-zA-Z0-9_]*"' | grep -o '"[a-zA-Z_][a-zA-Z0-9_]*"'; done | sort -u`
   Indirect reads such as `rawget(_G, "MPHelpers")` don't show up, so also grep the client folder for `rawget(_G`. Then grep the game's `lua/` folder for any name you're unsure about.
 - **Reset buttons:** every bound reset or recover button is caught during a round, including recover, recover to road, load home and the big-map teleport.
   - If one suddenly works freely, an action was renamed or added.
