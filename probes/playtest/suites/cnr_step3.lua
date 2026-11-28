@@ -200,7 +200,9 @@ return function(helpers)
 
   local function add(step, question)
     local section = group
+    step.description = step.description or (question and step.question or "Waiting for " .. step.name .. ".")
     local enter, poll, timedOut = step.enter, step.poll, step.onTimeout
+    local nextStatus = 0
     local function guarded(ctx, fn)
       local ok, value = pcall(fn, ctx)
       if ok then return value end
@@ -210,8 +212,13 @@ return function(helpers)
       return true
     end
     step.enter = function(ctx)
+      nextStatus = 0
       if ctx.state.failedGroup == section then
         ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed")
+      elseif ctx.state.round and ctx.state.unexpectedRoundEnd then
+        cleanup(ctx, true)
+        ctx.fail(step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd))
+        ctx.state.failedGroup, ctx.state.failedStep = section, step.name
       elseif enter then
         return guarded(ctx, enter)
       end
@@ -219,8 +226,25 @@ return function(helpers)
     step.poll = function(ctx)
       if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
       if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
+      if ctx.state.round and ctx.state.unexpectedRoundEnd then
+        cleanup(ctx, true)
+        ctx.fail(step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd))
+        ctx.state.failedGroup, ctx.state.failedStep = section, step.name
+        return step.fatal and "abort" or true
+      end
       if not poll then return true end
-      local result = guarded(ctx, poll)
+      local result = guarded(ctx, function(c)
+        local say = c.say
+        if say then
+          c.say = function(text)
+            if c.t >= nextStatus then nextStatus = c.t + 5 say(text) end
+          end
+        end
+        local ok, value = pcall(poll, c)
+        c.say = say
+        if not ok then error(value) end
+        return value
+      end)
       if step.fatal and ctx.state.failedGroup == section then return "abort" end
       return result
     end
@@ -234,10 +258,14 @@ return function(helpers)
   end
 
   local function run(label, fn)
-    add(helpers.action(group .. " / " .. label, fn))
+    local step = helpers.action(group .. " / " .. label, fn)
+    step.description = "Checking " .. label .. "."
+    add(step)
   end
   local function wait(seconds, label)
-    add(helpers.wait(group .. " / " .. (label or "wait " .. seconds .. " s"), seconds))
+    local step = helpers.wait(group .. " / " .. (label or "wait " .. seconds .. " s"), seconds)
+    step.description = "Waiting " .. seconds .. " seconds" .. (label and " for " .. label or "") .. "."
+    add(step)
   end
   local function ask(label, question, timeout)
     add(helpers.ask(group .. " / " .. label, question, timeout or 300), true)
@@ -284,6 +312,7 @@ return function(helpers)
         s.sittingOut = spectator
         sitOut(spectator)
         s.round = true
+        s.expectedRoundEnd, s.unexpectedRoundEnd = nil, nil
         command(ctx, "test " .. role)
         sent = true
       end
@@ -304,7 +333,7 @@ return function(helpers)
     end)
   end
   local function finishRound(how, seconds)
-    run(how .. " round", function(ctx) command(ctx, how) end)
+    run(how .. " round", function(ctx) ctx.state.expectedRoundEnd = true command(ctx, how) end)
     if seconds then wait(seconds) end
     poll("back to idle after " .. how, 30, function(ctx)
       if idle(ctx) then
@@ -341,12 +370,15 @@ return function(helpers)
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
     ctx.listen("cnr_release", function() end)
+    ctx.listen("cnr_roundEnd", function(data)
+      if s.round and not s.expectedRoundEnd then s.unexpectedRoundEnd = tostring(data and data.reason) end
+    end)
     s.panelOpen = true
     ctx.send("cnr_panel", {action = "open"})
   end, true)
 
   settings(function(s)
-    if s.saved.carMode == "evolving" then return {carMode = "random"} end
+    return {catchHoldSeconds = 3600, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end, false, true)
 
   group = "#73 load"
@@ -375,6 +407,7 @@ return function(helpers)
   ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?")
   poll("weather changes from rain", 330, function(ctx)
     local weather = arcade.conditions.weather()
+    if ctx.say then ctx.say("Weather: " .. tostring(weather) .. "; phase: " .. tostring(ctx.state.panel.phase)) end
     if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
       ctx.pass("weather change", "rain -> " .. weather)
       return true
@@ -424,6 +457,7 @@ return function(helpers)
       recordNew(bolts, b, baseBolts)
       recordNew(thunder, t, baseThunder)
       requireStorm(ctx)
+      if ctx.say then ctx.say("Bolts: " .. names(bolts) .. "; thunder: " .. names(thunder)) end
       if off and ctx.elapsed() >= 60 or not off and next(bolts) and next(thunder) then
         local detail = "bolts=[" .. names(bolts) .. "], thunder=[" .. names(thunder) .. "]"
         ctx.check(label, (not off or not next(bolts)) and next(thunder) ~= nil, detail)
@@ -578,6 +612,7 @@ return function(helpers)
   end)
   poll("hold from go", 30, function(ctx)
     local s = ctx.state
+    if ctx.say then ctx.say("Sampling throttle: " .. math.max(0, math.ceil(25 - (ctx.t - s.goAt))) .. " seconds left") end
     local car = assert(be:getObjectByID(s.throttleId), "held vehicle disappeared")
     car:queueLuaCommand(hold)
     local pos = car:getPosition()
@@ -660,7 +695,7 @@ return function(helpers)
 
   group = "#73 map change"
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", carMode = s.saved.carMode == "evolving" and "random" or nil}
+    return {weather = "thunderstorm", timeOfDay = "night", catchHoldSeconds = 3600, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end)
   practice("cop", true)
   go()
@@ -679,6 +714,7 @@ return function(helpers)
   end)
   local readySince
   poll("Gridmap loaded", 180, function(ctx)
+    if ctx.say then ctx.say("Waiting for Gridmap to load and settle.") end
     local mission = getMissionFilename()
     local path = mission and mission:lower():gsub("^/+", ""):gsub("^levels/", "")
     if not (path and path:match("^gridmap_v2/") and scenetree.MissionGroup and be:getPlayerVehicle(0)) then

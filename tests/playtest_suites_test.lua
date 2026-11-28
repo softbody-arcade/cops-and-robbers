@@ -49,6 +49,7 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   local seen = {}
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
+    assert(nonempty(step.description), step.name .. " needs a description")
     seen[step.name] = true
     assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
     for _, field in ipairs({"enter", "poll", "onTimeout"}) do
@@ -88,6 +89,25 @@ assert(storm.poll(ctx) and checks["flashes disabled for 60 s"] == false, "an exi
 storm.enter(ctx)
 emitterId, ctx.t = 2, 120
 assert(storm.poll(ctx) and checks["flashes disabled for 60 s"], "reused emitter name with a new ID must count as new thunder")
+
+local roundListeners, failures = {}, {}
+local roundCtx = {
+  state = {}, t = 0,
+  listen = function(event, fn) roundListeners[event] = fn end,
+  send = function() end,
+  fail = function(name, why) failures[name] = why end,
+  skip = function() end,
+}
+game.AddEventHandler, game.TriggerServerEvent = true, true
+game.extensions = {isExtensionLoaded = function() return true end}
+steps[indexOf("preflight / connected and idle")].enter(roundCtx)
+roundCtx.state.round = true
+local weatherStep = steps[indexOf("#73 rain / weather changes from rain")]
+weatherStep.enter(roundCtx)
+roundListeners.cnr_roundEnd({reason = "caught"})
+assert(weatherStep.poll(roundCtx), "round end should finish the weather step immediately")
+assert(failures[weatherStep.name] == "round ended: caught", "round end should report its reason")
+assert(roundCtx.state.failedGroup == "#73 rain", "round end should skip the rest of the group")
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")

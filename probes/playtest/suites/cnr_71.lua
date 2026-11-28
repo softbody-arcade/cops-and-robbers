@@ -62,7 +62,7 @@ return function(helpers)
       return true
     end
     steps[#steps + 1] = {
-      name = name, timeout = timeout, fatal = fatal,
+      name = name, description = "Waiting for " .. name .. ".", timeout = timeout, fatal = fatal,
       enter = function(ctx)
         ctx.state.since = ctx.t
         if enter then return guarded(ctx, enter) end
@@ -196,6 +196,7 @@ return function(helpers)
   start("check 1: round starts", false)
   chase("check 1")
   local drive = helpers.wait("check 1: drive a while", 8)
+  drive.description = "Waiting eight seconds during the chase."
   drive.onTimeout = function(ctx) cleanup(ctx, true) end
   steps[#steps + 1] = drive
   add("check 1: end the round", 20, function(ctx) command(ctx, "end") end, function(ctx)
