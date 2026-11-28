@@ -247,9 +247,21 @@ find "$pkg/client" "$pkg/server" -exec touch -h -d '2001-02-03 04:05:06' {} +
 TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1 make -s -C "$pkg" package >/dev/null
 check "repackaging the same source gives the same checksums" 'cmp -s "$tmp/first" "$pkg/dist/release/SHA256SUMS"'
 check "packaging leaves file times in dist/Server alone" '[[ $(stat -c %Y "$pkg/dist/Server/CopsAndRobbers/main.lua") == $(stat -c %Y "$pkg/server/CopsAndRobbers/main.lua") ]]'
-check "the client zip holds the mod folders" 'unzip -Z1 "$pkg/dist/release/CopsAndRobbers.zip" | grep -x "mod_info/CopsAndRobbers/info.json" >/dev/null'
-check "the client zip holds the shared strikeSchedule module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/arcade/strikeSchedule.lua) "$pkg/server/CopsAndRobbers/arcade/strikeSchedule.lua"'
-check "the client zip holds the shared groundingWeather module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/copsAndRobbers/groundingWeather.lua) "$pkg/server/CopsAndRobbers/cnr/groundingWeather.lua"'
+archive="$pkg/dist/release/CopsAndRobbers.zip"
+unzip -Z1 "$archive" > "$tmp/client-files"
+check "the client zip holds the mod folders" 'grep -Fxq "mod_info/CopsAndRobbers/info.json" "$tmp/client-files"'
+check "the client zip has the arcade mod script" 'grep -Fxq "scripts/arcade/modScript.lua" "$tmp/client-files"'
+check "the client zip omits the old game mod script" '! grep -Fxq "scripts/copsAndRobbers/modScript.lua" "$tmp/client-files"'
+check "the client zip has the manager extension" 'grep -Fxq "lua/ge/extensions/arcade.lua" "$tmp/client-files"'
+check "the client zip has the game extension" 'grep -Fxq "lua/ge/extensions/copsAndRobbers.lua" "$tmp/client-files"'
+
+shared_module_matches() {
+  local entry="lua/ge/extensions/$1"
+  unzip -Z -l "$archive" "$entry" | grep -q '^-' &&
+    cmp -s <(unzip -p "$archive" "$entry") "$pkg/server/CopsAndRobbers/$2"
+}
+check "the client zip holds the shared strikeSchedule module as a regular file" 'shared_module_matches arcade/strikeSchedule.lua arcade/strikeSchedule.lua'
+check "the client zip holds the shared groundingWeather module as a regular file" 'shared_module_matches copsAndRobbers/groundingWeather.lua cnr/groundingWeather.lua'
 umask_pkg="$tmp/package-umask"
 mkdir -p "$umask_pkg"
 (umask 077 && cp -r "$ROOT/Makefile" "$ROOT/client" "$ROOT/server" "$umask_pkg/" && chmod -R go-rwx "$umask_pkg" && make -s -C "$umask_pkg" package >/dev/null)

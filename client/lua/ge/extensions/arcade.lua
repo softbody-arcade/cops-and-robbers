@@ -99,7 +99,7 @@ function M.onExtensionUnloaded()
   setExtensionUnloadMode("copsAndRobbers", "auto")
   pcall(extensions.unload, "copsAndRobbers")
   if extensions.isExtensionLoaded("copsAndRobbers") then
-    log("E", "arcade", "copsAndRobbers is still loaded after unload")
+    log("E", "arcade", "game extension is still loaded after unload")
   end
   for name in pairs(package.loaded) do
     if name:find("^copsAndRobbers") then package.loaded[name] = nil end

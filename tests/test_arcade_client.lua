@@ -392,7 +392,7 @@ test("manager reports when the engine leaves the game registered", function()
   assertEq(extensions.isExtensionLoaded("arcade"), false)
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
   assertEq(#errors, 1)
-  assert(errors[1]:find("copsAndRobbers", 1, true))
+  assert(errors[1]:find("game extension is still loaded after unload", 1, true))
 end)
 
 local function missionEndEffects(fixture, managerFirst)

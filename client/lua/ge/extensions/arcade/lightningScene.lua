@@ -1,8 +1,7 @@
 local M = {}
 
-local ASSET_DIR = "/art/shapes/cnrLightning"
-local SHAPE = ASSET_DIR .. "/cnrLightningRod.dae"
-local MATERIALS = ASSET_DIR .. "/main.materials.json"
+local SHAPE = "/art/shapes/cnrLightning/cnrLightningRod.dae"
+local MATERIALS = "/art/shapes/cnrLightning/main.materials.json"
 local MATERIAL = "cnrLightningBoltRod"
 local OBJECT_PREFIX = "cnr_lightning_bolt_"
 local MAIN_WIDTH, BRANCH_WIDTH, BRANCH_FADE = 4, 2, 45
