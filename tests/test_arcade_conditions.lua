@@ -90,6 +90,7 @@ test("the clock reply needs each check", function()
   rejected(1, '{"seed":7,"id":1e999}', "finite id")
   rejected(1, '{"seed":7,"id":"3"}', "numeric id")
   rejected(1, "{", "invalid packet")
+  rejected(1, "5", "non-table packet")
   c:onClockRequest(1, request)
   assertEq(#f.sent, 1)
   local reply = f.sent[1]
@@ -158,6 +159,26 @@ test("a round without a start grid falls back to the world origin", function()
   withStrikes(function()
     game:tick(elapsed)
     assertStrike(f.sent[1], -1, 1, 100, 0)
+  end)
+end)
+
+test("pin: in practice the game's tick sends strike positions only to the issuer", function()
+  local f, c = fixture()
+  local ctx = f.ctx
+  ctx.dataDir = ""
+  ctx.settings = { effective = function() return require("cnr.config").merge({}) end }
+  ctx.traffic = { cars = function() return {} end }
+  ctx.cars = { vidFor = function() end, position = function() end }
+  local game = require("cnr.game").new(ctx)
+  local round = game.current
+  round.state, round.countdownStartedAt = "countdown", elapsed
+  round.runnerId, round.players[1] = 1, {}
+  round.test, round.issuerId = true, 1
+  round.sky = storm()
+  c:startLightning(round.sky, 1)
+  withStrikes(function()
+    game:tick(elapsed)
+    assertStrike(f.sent[1], 1, 1, 100, 0)
   end)
 end)
 
