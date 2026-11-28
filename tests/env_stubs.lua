@@ -159,6 +159,7 @@ function fakeEnvironment(opts)
   local models = {}
   models.ASPHALT = model(0.98, 0.70, 0)
   models.CONCRETE = alias(models.ASPHALT, "ASPHALT")
+  models.ASPHALT_SMOOTH = alias(models.ASPHALT, "ASPHALT")
   models.ASPHALT_WET = model(0.92, 0.55, 0.2)
   models.RUMBLE_STRIP = model(0.98, 0.70, 0.5)
   models.GRAVEL = model(0.69, 0.74, 0.44)

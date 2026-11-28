@@ -1,4 +1,51 @@
-dofile("tests/client_stubs.lua")
+dofile("tests/client_trace.lua")
+
+test("the recorder writes two numDrops writes as two lines", function()
+  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+    local rain = createObject("Precipitation")
+    rain:registerObject("traceRain")
+    rain.numDrops = 120
+    assertEq(rain:getField("numDrops", 0), "120")
+    rain.numDrops = 300
+  end })
+  assertEq(lines[#lines - 1], 'field "traceRain" "numDrops" 120.0000')
+  assertEq(lines[#lines], 'field "traceRain" "numDrops" 300.0000')
+end)
+
+test("the recorder snapshots effects in call order and forwards them to the fakes", function()
+  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function(env)
+    local wind = vec3(0, 1.5, -2)
+    core_environment.setState({ groundWind = wind })
+    be:setGroundWind(wind)
+    be:queueAllObjectLua("test")
+    core_environment.enableChanges(false)
+    wind.y = 20
+    local obj = createObject("SFXEmitter")
+    obj:registerObject("traceSound")
+    scenetree.MissionGroup:addObject(obj)
+    obj:play()
+    require("utils/debugDraw").drawTriSolid(1, 2, 3)
+    TriggerServerEvent("cnr_probe", {2, 1})
+    guihooks.trigger("test", nil, true)
+    ui_message("end")
+    env.sky.endMission({})
+    assertEq(env.sky.locked, true)
+    assertEq(env.sky.triangles, 1)
+    assertEq(env.sky.played[1], obj)
+    assertEq(env.sky.deleted[1], "traceSound")
+  end })
+  local expected = {
+    'core_environment.setState {["groundWind"]={["x"]=0.0000,["y"]=1.5000,["z"]=-2.0000}}',
+    'be:setGroundWind {["x"]=0.0000,["y"]=1.5000,["z"]=-2.0000}',
+    'be:queueAllObjectLua "test"', 'core_environment.enableChanges false',
+    'createObject "SFXEmitter"', 'call "SFXEmitter#1" "registerObject" "traceSound"',
+    'MissionGroup:addObject "traceSound"', 'call "traceSound" "play"',
+    'debugDrawer:drawTriSolid 1.0000 2.0000 3.0000',
+    'TriggerServerEvent "cnr_probe" {[1.0000]=2.0000,[2.0000]=1.0000}',
+    'guihooks.trigger "test" nil true', 'ui_message "end"', 'call "traceSound" "delete"',
+  }
+  for i, line in ipairs(expected) do assertEq(lines[#lines - #expected + i], line) end
+end)
 
 test("owned names resolve to their own side", function()
   assertEq(type(require("cnr.round")), "table")
