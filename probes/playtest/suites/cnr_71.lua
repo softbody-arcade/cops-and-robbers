@@ -2,6 +2,10 @@ local function command(ctx, text)
   ctx.send("cnr_panel", {action = "command", text = text})
 end
 
+local function originalSettings(s)
+  return {autoNextDelaySeconds = s.origDelay, carMode = s.originalCarMode}
+end
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -12,9 +16,9 @@ local function cleanup(ctx, continuing)
   undo("auto", function() command(ctx, "auto off") end)
   undo("round", function() command(ctx, "stop") end)
   if continuing then return end
-  undo("changedDelay", function()
-    ctx.send("cnr_panel", {action = "settings", values = {autoNextDelaySeconds = s.origDelay}, id = "pt-cleanup"})
-    ctx.note("Requested original autoNextDelaySeconds " .. s.origDelay)
+  undo("changedSettings", function()
+    ctx.send("cnr_panel", {action = "settings", values = originalSettings(s), id = "pt-cleanup"})
+    ctx.note("Requested original autoNextDelaySeconds " .. s.origDelay .. (s.originalCarMode and ", carMode evolving" or ""))
   end)
   undo("restoreAuto", function()
     command(ctx, "auto on")
@@ -28,18 +32,22 @@ local function phase(ctx)
   return ctx.state.panel and ctx.state.panel.phase
 end
 
-local function recent(ctx, event, key, pattern)
-  local rows = ctx.events(event)
-  for i = #rows, 1, -1 do
-    local row = rows[i]
-    if row.at < ctx.state.since then break end
-    local d = row.data
-    if type(d) == "table" and (not key or type(d[key]) == "string" and d[key]:find(pattern, 1, true)) then return d end
+local function roundEnd(ctx)
+  for _, row in ipairs(ctx.events("cnr_roundEnd")) do
+    if row.at >= ctx.state.since then return row.data end
   end
 end
 
 local function reply(ctx, pattern)
-  return recent(ctx, "cnr_panelReply", "text", pattern) or recent(ctx, "cnr_notice", "msg", pattern)
+  for _, row in ipairs(ctx.state.messages) do
+    if row.at >= ctx.state.since and type(row.text) == "string" and row.text:find(pattern, 1, true) then return row end
+  end
+end
+
+local function settingsReply(ctx, id)
+  for _, row in ipairs(ctx.events("cnr_panelReply")) do
+    if row.data.id == id then return row.data end
+  end
 end
 
 return function(helpers)
@@ -76,8 +84,17 @@ return function(helpers)
     assert(s.nick and s.nick ~= "", "no nickname")
     ctx.listen("cnr_panelState", function(d) s.panel = d end)
     ctx.listen("cnr_boardState", function(d) s.board = d end)
-    ctx.listen("cnr_panelReply", function() end)
-    ctx.listen("cnr_notice", function() end)
+    s.messages = {}
+    local function listenMessage(event, field)
+      ctx.listen(event, function(data)
+        if type(data) == "table" then
+          local rows = ctx.events(event)
+          s.messages[#s.messages + 1] = {at = rows[#rows].at, text = data[field], tone = data.tone}
+        end
+      end)
+    end
+    listenMessage("cnr_panelReply", "text")
+    listenMessage("cnr_notice", "msg")
     ctx.listen("cnr_roundEnd", function() end)
     s.panelOpen = true
     ctx.send("cnr_panel", {action = "open"})
@@ -93,20 +110,26 @@ return function(helpers)
       ctx.fail("panel opens", "missing original autoNextDelaySeconds")
       return "abort"
     end
+    if p.settings.carMode == "evolving" and not ctx.state.originalCarMode then
+      ctx.state.originalCarMode = "evolving"
+      ctx.state.changedSettings = true
+      ctx.send("cnr_panel", {action = "settings", id = "pt-mode", values = {carMode = "random"}})
+    end
+    if ctx.state.originalCarMode then
+      local r = settingsReply(ctx, "pt-mode")
+      if not r then return end
+      assert(r.ok == true, tostring(r.text))
+      if p.settings.carMode ~= "random" then return end
+    end
     ctx.pass("panel opens", "version " .. tostring(p.version) .. " on " .. tostring(p.map) .. ", carMode " .. tostring(p.settings.carMode) .. ", autoNextDelaySeconds " .. ctx.state.origDelay)
     return true
   end, true)
 
-  local function delayReply(ctx, id)
-    for _, row in ipairs(ctx.events("cnr_panelReply")) do
-      if row.data.id == id then return row.data end
-    end
-  end
   add("check 4: save a setting", 10, function(ctx)
-    ctx.state.changedDelay = true
+    ctx.state.changedSettings = true
     ctx.send("cnr_panel", {action = "settings", values = {autoNextDelaySeconds = 10}, id = "pt1"})
   end, function(ctx)
-    local r = delayReply(ctx, "pt1")
+    local r = settingsReply(ctx, "pt1")
     if not r then return end
     if r.ok ~= true then ctx.fail("check 4: save a setting", tostring(r.text)) return true end
     if ctx.state.panel.settings.autoNextDelaySeconds == 10 then
@@ -121,8 +144,8 @@ return function(helpers)
   end, function(ctx)
     local b = ctx.state.board
     if b then
-      ctx.state.roundsBefore = #b.rounds
-      ctx.pass("check 5: leaderboard opens", "rounds " .. #b.rounds .. ", runners " .. #b.runners)
+      ctx.state.roundsBefore = #(b.rounds or {})
+      ctx.pass("check 5: leaderboard opens", "rounds " .. ctx.state.roundsBefore .. ", runners " .. #(b.runners or {}))
       cleanup(ctx, true)
       return true
     end
@@ -162,15 +185,11 @@ return function(helpers)
       local p = ctx.state.panel
       if p.can and p.can.go and not p.goBlocked then
         command(ctx, "go")
-        ctx.pass(prefix .. ": GO", "go sent")
         return true
       end
     end)
     add(prefix .. ": chase running", 60, nil, function(ctx)
-      if phase(ctx) == "running" then
-        ctx.pass(prefix .. ": chase running", "phase running")
-        return true
-      end
+      return phase(ctx) == "running"
     end)
   end
 
@@ -180,7 +199,7 @@ return function(helpers)
   drive.onTimeout = function(ctx) cleanup(ctx, true) end
   steps[#steps + 1] = drive
   add("check 1: end the round", 20, function(ctx) command(ctx, "end") end, function(ctx)
-    local e = recent(ctx, "cnr_roundEnd")
+    local e = roundEnd(ctx)
     if not e then return end
     if e.reason == "called" and e.autoNextSeconds == 10 then
       ctx.pass("check 1: end the round", "reason called, survived " .. tostring(e.survivedSeconds) .. ", next round in 10 s")
@@ -191,7 +210,7 @@ return function(helpers)
   end)
   add("check 5: rounds tab gets the round", 20, nil, function(ctx)
     local s = ctx.state
-    if s.board and #s.board.rounds > s.roundsBefore then
+    if s.board and s.roundsBefore and #(s.board.rounds or {}) > s.roundsBefore then
       local top = s.board.rounds[1] or {}
       ctx.pass("check 5: rounds tab gets the round", "rounds " .. s.roundsBefore .. " -> " .. #s.board.rounds .. ", newest " .. tostring(top.player) .. " " .. tostring(top.endReason or top.reason))
       return true
@@ -213,7 +232,6 @@ return function(helpers)
   add("check 6: cancel it", 20, function(ctx) command(ctx, "stop") end, function(ctx)
     if phase(ctx) == "idle" then
       ctx.state.round = nil
-      ctx.pass("check 6: cancel it", "phase idle")
       return true
     end
   end)
@@ -229,7 +247,7 @@ return function(helpers)
   start("check 2: practice as runner starts", true)
   chase("check 2")
   add("check 2: AI cops catch the runner", 240, nil, function(ctx)
-    local e = recent(ctx, "cnr_roundEnd")
+    local e = roundEnd(ctx)
     if not e then return end
     if e.reason == "caught" then
       ctx.pass("check 2: AI cops catch the runner", "caught after " .. tostring(e.survivedSeconds) .. " s by " .. table.concat(type(e.catchers) == "table" and e.catchers or {}, ", "))
@@ -241,16 +259,16 @@ return function(helpers)
     return true
   end)
   add("back to idle", 30, nil, function(ctx)
-    if phase(ctx) == "idle" then ctx.pass("back to idle", "phase idle") return true end
+    return phase(ctx) == "idle"
   end)
   add("restore the setting", 10, function(ctx)
-    ctx.send("cnr_panel", {action = "settings", values = {autoNextDelaySeconds = ctx.state.origDelay}, id = "pt2"})
+    ctx.send("cnr_panel", {action = "settings", values = originalSettings(ctx.state), id = "pt2"})
   end, function(ctx)
-    local r = delayReply(ctx, "pt2")
+    local r = settingsReply(ctx, "pt2")
     if not r then return end
     if r.ok == true then
       ctx.pass("restore the setting", "autoNextDelaySeconds back to " .. ctx.state.origDelay)
-      ctx.state.changedDelay = nil
+      ctx.state.changedSettings = nil
     else
       ctx.fail("restore the setting", tostring(r.text))
     end

@@ -6,13 +6,15 @@ Use an arcade-base checkout containing the shared playtest runner from arcade-ba
 "<arcade-base>/probes/playtest/install.sh" --suites "<cops-and-robbers>/probes/playtest/suites" "<BeamNG user folder>/current"
 ```
 
-Join the local test server on West Coast USA as host, stop any running round, and add the Arcade Playtest app to the HUD. Run one of these lines in the GE console.
+The local test server must run a build with the `arcade` extension (`feature/client-split` or later). Each suite switches `carMode` from `evolving` to `random` when needed and restores the original setting with the other host settings.
+
+Join the server on West Coast USA as host, stop any running round, and add the Arcade Playtest app to the HUD. Run one of these lines in the GE console.
 
 ```lua
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_step3")
 ```
 
-`cnr_step3` covers #73's extension loading, rain, weather changes, lightning, prep sky, mid-round reload and mission cleanup. It also covers #12's solo rig, traffic, throttle, helicopter, HUD and sight checks. Follow the app prompts to drive, park a hitched rig or judge sights and sounds. The optional `cnrCopSightProbe` adds sight range readings. The last check leaves multiplayer for Gridmap. After rejoining, restore the two host settings listed in the map-change NOTE.
+`cnr_step3` covers #73's extension loading, rain, weather changes, lightning, prep sky, mid-round reload and mission cleanup. It also covers #12's solo rig, traffic, throttle, helicopter, HUD and sight checks. Follow the app prompts to drive, park a hitched rig or judge sights and sounds. The optional `cnrCopSightProbe` adds sight range readings. The last check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. These are weather, time of day and, if the host used evolving cars, `carMode`.
 
 ```lua
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")

@@ -42,9 +42,9 @@ local function cleanup(ctx, continuing)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
   undo("sittingOut", function() sitOut(false) end)
-  undo("spare", function(spare)
-    local vehicle = be:getObjectByID(s.spareId)
-    if vehicle and vehicle == spare then vehicle:delete() end
+  undo("spareId", function(id)
+    local vehicle = be:getObjectByID(id)
+    if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
   if s.changed and next(s.changed) then
@@ -113,18 +113,21 @@ local function checkHandlers(ctx, active)
   ctx.check("cnr handler ownership", #wrong == 0, count .. " handlers " .. table.concat(wrong, " "))
 end
 
-local function stormNames()
+local function stormObjects()
   local bolts, thunder = {}, {}
   for _, name in ipairs(scenetree.getAllObjects()) do
     if name:match("^cnr_lightning_bolt_") then bolts[name] = true end
-    if name:match("^cnr_thunder_") then thunder[name] = true end
+    if name:match("^cnr_thunder_") then
+      local emitter = scenetree.findObject(name)
+      if emitter then thunder[emitter:getID()] = true end
+    end
   end
   return bolts, thunder
 end
 
-local function newNames(seen, current, baseline)
-  for name in pairs(current) do
-    if not baseline or not baseline[name] then seen[name] = true end
+local function recordNew(seen, current, baseline)
+  for key in pairs(current) do
+    if not baseline or not baseline[key] then seen[key] = true end
   end
 end
 
@@ -169,19 +172,21 @@ local function captureSight(ctx)
   local s = ctx.state
   s.originalLog = _G.log
   local original = s.originalLog
-  s.lastRangeAt, s.sightRows = nil, {}
+  local note = ctx.note
+  s.sightTime, s.lastRangeAt, s.sightRows = ctx.t, nil, {}
   _G.log = function(level, tag, message, ...)
     original(level, tag, message, ...)
-    if tag == "cnr_sight" or tag == "cnrCopSightProbe" and (not s.lastRangeAt or ctx.t - s.lastRangeAt >= 2) then
-      if tag == "cnrCopSightProbe" then s.lastRangeAt = ctx.t end
+    if tag == "cnr_sight" or tag == "cnrCopSightProbe" and (not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2) then
+      if tag == "cnrCopSightProbe" then s.lastRangeAt = s.sightTime end
       local line = tag .. " " .. tostring(message)
       s.sightRows[#s.sightRows + 1] = line
-      ctx.note(line)
+      note(line)
     end
   end
   local alreadyLoaded = loaded("cnrCopSightProbe")
   if not alreadyLoaded then pcall(extensions.load, "cnrCopSightProbe") end
-  if cnrCopSightProbe then
+  s.hasSightProbe = cnrCopSightProbe ~= nil
+  if s.hasSightProbe then
     s.probeLoaded = not alreadyLoaded
     cnrCopSightProbe.trace()
   else
@@ -193,7 +198,7 @@ return function(helpers)
   local steps = {cleanup = cleanup}
   local group = "preflight"
 
-  local function add(step)
+  local function add(step, question)
     local section = group
     local enter, poll, timedOut = step.enter, step.poll, step.onTimeout
     local function guarded(ctx, fn)
@@ -201,13 +206,18 @@ return function(helpers)
       if ok then return value end
       cleanup(ctx, true)
       ctx.fail(step.name, tostring(value))
-      ctx.state.failedGroup = section
+      ctx.state.failedGroup, ctx.state.failedStep = section, step.name
       return true
     end
     step.enter = function(ctx)
-      if ctx.state.failedGroup ~= section and enter then return guarded(ctx, enter) end
+      if ctx.state.failedGroup == section then
+        ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed")
+      elseif enter then
+        return guarded(ctx, enter)
+      end
     end
     step.poll = function(ctx)
+      if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
       if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
       if not poll then return true end
       local result = guarded(ctx, poll)
@@ -215,8 +225,9 @@ return function(helpers)
       return result
     end
     step.onTimeout = function(ctx)
+      if question then return timedOut(ctx) end
       cleanup(ctx, true)
-      ctx.state.failedGroup = section
+      ctx.state.failedGroup, ctx.state.failedStep = section, step.name
       if timedOut then timedOut(ctx) end
     end
     steps[#steps + 1] = step
@@ -225,11 +236,11 @@ return function(helpers)
   local function run(label, fn)
     add(helpers.action(group .. " / " .. label, fn))
   end
-  local function wait(seconds)
-    add(helpers.wait(group .. " / wait " .. seconds .. " s", seconds))
+  local function wait(seconds, label)
+    add(helpers.wait(group .. " / " .. (label or "wait " .. seconds .. " s"), seconds))
   end
   local function ask(label, question, timeout)
-    add(helpers.ask(group .. " / " .. label, question, timeout or 300))
+    add(helpers.ask(group .. " / " .. label, question, timeout or 300), true)
   end
   local function poll(label, timeout, fn, enter, fatal)
     add({name = group .. " / " .. label, timeout = timeout, enter = enter, poll = fn, fatal = fatal})
@@ -238,7 +249,7 @@ return function(helpers)
   local function awaitIdle(label)
     poll(label, 30, function(ctx) if idle(ctx) then return true end end)
   end
-  local function settings(values, restoring)
+  local function settings(values, restoring, fatal)
     local name = restoring and "restore host settings" or group .. " settings"
     local id = "step3-" .. name
     local sent = false
@@ -247,6 +258,8 @@ return function(helpers)
       if not sent then
         if not idle(ctx) then return end
         if restoring then values = originals(ctx) end
+        if type(values) == "function" then values = values(s) end
+        if not values then return true end
         for key in pairs(values) do
           assert(s.saved[key] ~= nil, "missing original " .. key)
           s.changed[key] = true
@@ -260,7 +273,7 @@ return function(helpers)
       ctx.pass(name, tostring(r.text or "accepted"))
       if restoring then s.changed = {} end
       return true
-    end, nil, restoring)
+    end, nil, restoring or fatal)
   end
   local function practice(role, spectator, label)
     local sent = false
@@ -327,10 +340,14 @@ return function(helpers)
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
-    ctx.listen("cnr_release", function() s.releaseAt = ctx.t end)
+    ctx.listen("cnr_release", function() end)
     s.panelOpen = true
     ctx.send("cnr_panel", {action = "open"})
   end, true)
+
+  settings(function(s)
+    if s.saved.carMode == "evolving" then return {carMode = "random"} end
+  end, false, true)
 
   group = "#73 load"
   run("extensions and handlers", function(ctx)
@@ -340,7 +357,8 @@ return function(helpers)
   ask("HUD and panel", "Are the Cops and Robbers HUD and host panel showing?")
 
   group = "#73 rain"
-  settings({weather = "rain", timeOfDay = "noon", weatherChanges = true})
+  settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
+    weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1, badWeatherChancePercent = 0})
   practice("cop", false)
   local nextRainCheck = 0
   poll("wet asphalt and rain objects", 20, function(ctx)
@@ -354,7 +372,7 @@ return function(helpers)
   end)
   go()
   ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?")
-  poll("weather changes from rain", 660, function(ctx)
+  poll("weather changes from rain", 150, function(ctx)
     local weather = arcade.conditions.weather()
     if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
       ctx.pass("weather change", "rain -> " .. weather)
@@ -362,7 +380,9 @@ return function(helpers)
     end
   end)
   ask("weather notice", "Did a weather-change notice show on the HUD?")
-  finishRound("end", 4)
+  finishRound("end")
+  group = "#73 rain restoration"
+  wait(4)
   run("dry environment", function(ctx)
     checkDry(ctx, "grip after rain")
     remainingObjects(ctx, false)
@@ -394,9 +414,9 @@ return function(helpers)
     poll(label, off and 62 or 120, function(ctx)
       if ctx.t < nextScan then return end
       nextScan = ctx.t + 0.25
-      local b, t = stormNames()
-      newNames(bolts, b, baseBolts)
-      newNames(thunder, t, baseThunder)
+      local b, t = stormObjects()
+      recordNew(bolts, b, baseBolts)
+      recordNew(thunder, t, baseThunder)
       requireStorm(ctx)
       if off and ctx.elapsed() >= 60 or not off and next(bolts) and next(thunder) then
         local detail = "bolts=[" .. names(bolts) .. "], thunder=[" .. names(thunder) .. "]"
@@ -406,7 +426,7 @@ return function(helpers)
     end, function(ctx)
       bolts, thunder, nextScan = {}, {}, ctx.t
       if off then
-        baseBolts, baseThunder = stormNames()
+        baseBolts, baseThunder = stormObjects()
         nextScan = ctx.t + 0.25
         ctx.state.flashesOff = true
         flashes(false)
@@ -423,11 +443,12 @@ return function(helpers)
   group = "#73 prep sky"
   settings({weather = "random", timeOfDay = "random", dayLength = "off"})
   practice("cop", false)
+  wait(4, "wait for prep sky to settle")
+  ask("observe original sky", "Note the sky and the HUD weather line, then press Pass.")
   run("record sky", function(ctx)
     ctx.state.weather, ctx.state.time = arcade.conditions.weather(), core_environment.getTimeOfDay().time
     assert(ctx.state.weather and ctx.state.time, "missing prep sky")
   end)
-  ask("observe original sky", "Note the sky and the HUD weather line, then press Pass.")
   run("request new sky", function(ctx) command(ctx, "sky") end)
   wait(4)
   run("compare sky", function(ctx)
@@ -509,7 +530,6 @@ return function(helpers)
     })
     local s = ctx.state
     s.truckId, s.trailerId, s.spareId = truck:getID(), trailer:getID(), spare:getID()
-    s.spare = spare
     ctx.note(string.format("lobby truck %d, trailer %d, spare %d", s.truckId, s.trailerId, s.spareId))
   end)
   settings({trafficPerPlayer = 3})
@@ -543,9 +563,11 @@ return function(helpers)
   go(function(ctx)
     local s = ctx.state
     local car = assert(be:getPlayerVehicle(0), "no player vehicle at go")
-    s.throttleId, s.goAt, s.releaseAt = car:getID(), ctx.t, nil
+    s.throttleId, s.goAt, s.lastFrameAt = car:getID(), ctx.t, ctx.t
+    s.releaseIndex = #ctx.events("cnr_release") + 1
     s.startPos = car:getPosition()
     s.lastPos, s.maxFrame, s.beforeRelease, s.firstMove = s.startPos, 0, 0, nil
+    s.jump = nil
     car:queueLuaCommand(hold)
   end)
   poll("hold from go", 30, function(ctx)
@@ -554,16 +576,23 @@ return function(helpers)
     car:queueLuaCommand(hold)
     local pos = car:getPosition()
     local distance = pos:distance(s.startPos)
-    if not s.releaseAt then s.beforeRelease = math.max(s.beforeRelease, distance) end
+    local released = ctx.events("cnr_release")[s.releaseIndex]
+    if not released then s.beforeRelease = math.max(s.beforeRelease, distance) end
     if distance > 0.1 and not s.firstMove then s.firstMove = ctx.t - s.goAt end
-    s.maxFrame = math.max(s.maxFrame, pos:distance(s.lastPos))
-    s.lastPos = pos
+    local moved = pos:distance(s.lastPos)
+    local dt = ctx.t - s.lastFrameAt
+    local limit = math.max(3, car:getVelocity():length() * dt * 1.5 + 1)
+    if moved > limit and not s.jump then
+      s.jump = string.format("%.3f m in %.3f s, limit %.3f m", moved, dt, limit)
+    end
+    s.maxFrame = math.max(s.maxFrame, moved)
+    s.lastPos, s.lastFrameAt = pos, ctx.t
     if ctx.t - s.goAt < 25 then return end
-    local release = s.releaseAt and s.releaseAt - s.goAt
+    local release = released and released.at - s.goAt
     ctx.check("held in slot until cop release", release and s.beforeRelease <= 0.1,
       string.format("maximum displacement %.3f m before release at %s s", s.beforeRelease, tostring(release)))
     ctx.check("drives after release", release and s.firstMove and s.firstMove >= release, "first movement at " .. tostring(s.firstMove) .. " s")
-    ctx.check("no second teleport", s.maxFrame <= 3, string.format("largest frame %.3f m", s.maxFrame))
+    ctx.check("no second teleport", not s.jump, s.jump or string.format("largest frame %.3f m", s.maxFrame))
     ctx.note("First movement over 0.1 m after go: " .. tostring(s.firstMove) .. " s")
     cleanup(ctx, true)
     return true
@@ -599,11 +628,18 @@ return function(helpers)
   go()
   run("record night sight lines", captureSight)
   ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.")
+  local nightPrompt = helpers.ask(group .. " / night ranges",
+    "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
   run("show captured lines", function(ctx)
     local rows = ctx.state.sightRows
-    ctx.note("Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received"))
+    local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
+    ctx.note(text)
+    ctx.toast(text, 30)
+    if not ctx.state.hasSightProbe then
+      nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
+    end
   end)
-  ask("night ranges", "As the runner, cross from a working streetlight into darkness and toggle low beam: do the logged ranges get shorter outside the light and longer with headlights on?")
+  add(nightPrompt, true)
   finishRound("stop")
 
   group = "restore"
@@ -614,15 +650,17 @@ return function(helpers)
   settings(nil, true)
 
   group = "#73 map change"
-  settings({weather = "thunderstorm", timeOfDay = "night"})
+  settings(function(s)
+    return {weather = "thunderstorm", timeOfDay = "night", carMode = s.saved.carMode == "evolving" and "random" or nil}
+  end)
   practice("cop", true)
   go()
   wait(20)
   run("leave server for Gridmap", function(ctx)
     requireStorm(ctx)
     local s = ctx.state
-    ctx.note("The weather and timeOfDay settings stay thunderstorm/night on the server until restored: " ..
-      "weather=" .. tostring(s.saved.weather) .. ", timeOfDay=" .. tostring(s.saved.timeOfDay))
+    local _, detail = originals(ctx)
+    ctx.note("The server stays on thunderstorm/night after leaving. Restore these original host settings: " .. detail)
     sitOut(false)
     s.sittingOut = nil
     ctx.send("cnr_panel", {action = "close"})
@@ -630,9 +668,16 @@ return function(helpers)
     freeroam_freeroam.startFreeroam("/levels/gridmap_v2/info.json")
     s.leftServer = true
   end)
+  local readySince
   poll("Gridmap loaded", 180, function(ctx)
     local mission = getMissionFilename()
-    if not mission or not mission:lower():find("/levels/gridmap_v2/", 1, true) then return end
+    local path = mission and mission:lower():gsub("^/+", ""):gsub("^levels/", "")
+    if not (path and path:match("^gridmap_v2/") and scenetree.MissionGroup and be:getPlayerVehicle(0)) then
+      readySince = nil
+      return
+    end
+    readySince = readySince or ctx.t
+    if ctx.t - readySince < 3 then return end
     local a, c = loaded("arcade"), loaded("copsAndRobbers")
     ctx.check("extensions after map change", a and c, "arcade=" .. tostring(a) .. ", copsAndRobbers=" .. tostring(c))
     remainingObjects(ctx, true)
