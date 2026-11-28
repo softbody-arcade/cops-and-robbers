@@ -1,5 +1,5 @@
-local strikes = require("copsAndRobbers/strikes")
-local clips = require("copsAndRobbers/thunderClips")
+local strikes = require("arcade/strikes")
+local clips = require("arcade/thunderClips")
 
 local function storm(seed, minimum, maximum)
   return {weather = "thunderstorm", lightningSeed = seed,

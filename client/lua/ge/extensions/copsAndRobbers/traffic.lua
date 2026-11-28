@@ -1,5 +1,5 @@
 local game = require("copsAndRobbers/game")
-local sky = require("copsAndRobbers/sky")
+local sky = require("arcade/sky")
 
 local M = {}
 

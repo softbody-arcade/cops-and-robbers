@@ -50,11 +50,14 @@ local pushed = nil
 local function pushModels(name)
   local models = core_environment.groundModels
   be:setGroundModel(name, models[name].cdata)
+  local aliases = {}
   for alias, model in pairs(models) do
     if model.isAlias and model.parent == name then
-      be:setGroundModel(alias, model.cdata)
+      aliases[#aliases + 1] = alias
     end
   end
+  table.sort(aliases)
+  for _, alias in ipairs(aliases) do be:setGroundModel(alias, models[alias].cdata) end
 end
 
 local function save(name, cdata)
@@ -76,6 +79,7 @@ function M.restore()
   end
   saved, pushed = {}, nil
   local firstErr
+  table.sort(restored)
   for _, name in ipairs(restored) do
     local ok, err = pcall(pushModels, name)
     if not ok and not firstErr then firstErr = err end
