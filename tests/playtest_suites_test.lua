@@ -2,7 +2,7 @@ local function nonempty(text)
   return type(text) == "string" and text:match("%S")
 end
 
-local helperSteps = {}
+local helperSteps, waitDurations = {}, {}
 local function helper(name, fields)
   assert(nonempty(name), "helper needs a step name")
   fields.name = name
@@ -17,7 +17,9 @@ function helpers.action(name, fn)
 end
 function helpers.wait(name, seconds)
   assert(type(seconds) == "number" and seconds > 0, "wait needs a positive duration")
-  return helper(name, {poll = function(ctx) return ctx.elapsed() >= seconds end})
+  local step = helper(name, {poll = function(ctx) return ctx.elapsed() >= seconds end})
+  waitDurations[step] = seconds
+  return step
 end
 function helpers.ask(name, question, timeout)
   assert(nonempty(question), "ask needs a question")
@@ -50,6 +52,7 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
     assert(nonempty(step.description), step.name .. " needs a description")
+    assert(not step.generic or not (step.ask or step.timeout and step.timeout > 20 or (waitDurations[step] or 0) > 20), step.name .. " needs a specific description")
     seen[step.name] = true
     assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
     for _, field in ipairs({"enter", "poll", "onTimeout"}) do

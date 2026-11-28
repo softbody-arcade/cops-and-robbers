@@ -52,7 +52,7 @@ end
 
 return function(helpers)
   local steps = {cleanup = cleanup}
-  local function add(name, timeout, enter, poll, fatal)
+  local function add(name, timeout, description, enter, poll, fatal)
     local function guarded(ctx, fn)
       local ok, result = pcall(fn, ctx)
       if ok then return result end
@@ -62,7 +62,7 @@ return function(helpers)
       return true
     end
     steps[#steps + 1] = {
-      name = name, description = "Waiting for " .. name .. ".", timeout = timeout, fatal = fatal,
+      name = name, description = description or "Waiting for " .. name .. ".", generic = not description, timeout = timeout, fatal = fatal,
       enter = function(ctx)
         ctx.state.since = ctx.t
         if enter then return guarded(ctx, enter) end
@@ -77,7 +77,7 @@ return function(helpers)
     }
   end
 
-  add("panel opens", 10, function(ctx)
+  add("panel opens", 10, "Opening the host panel and checking the idle server within ten seconds.", function(ctx)
     assert(AddEventHandler and TriggerServerEvent, "not connected to a BeamMP server")
     local s = ctx.state
     s.nick = MPConfig.getNickname()
@@ -125,7 +125,7 @@ return function(helpers)
     return true
   end, true)
 
-  add("check 4: save a setting", 10, function(ctx)
+  add("check 4: save a setting", 10, "Saving the automatic-round delay and waiting up to ten seconds for confirmation.", function(ctx)
     ctx.state.changedSettings = true
     ctx.send("cnr_panel", {action = "settings", values = {autoNextDelaySeconds = 10}, id = "pt1"})
   end, function(ctx)
@@ -138,7 +138,7 @@ return function(helpers)
       return true
     end
   end)
-  add("check 5: leaderboard opens", 10, function(ctx)
+  add("check 5: leaderboard opens", 10, "Opening the leaderboard and waiting up to ten seconds for its rounds.", function(ctx)
     ctx.state.boardOpen = true
     ctx.send("cnr_board", {action = "open"})
   end, function(ctx)
@@ -150,7 +150,7 @@ return function(helpers)
       return true
     end
   end)
-  add("check 6: automatic rounds on", 10, function(ctx)
+  add("check 6: automatic rounds on", 10, "Enabling automatic rounds and waiting up to ten seconds for confirmation.", function(ctx)
     ctx.state.restoreAuto = ctx.state.panel.auto == true
     ctx.state.auto = true
     command(ctx, "auto on")
@@ -162,7 +162,7 @@ return function(helpers)
   end)
 
   local function start(name, practice)
-    add(name, 90, function(ctx)
+    add(name, 90, practice and "Starting runner practice and waiting up to 90 seconds for preparation; stay still." or "Starting a round and waiting up to 90 seconds for preparation; do not touch the panel.", function(ctx)
       ctx.toast(practice and "Practice round: stay still, the AI cops should catch you" or "Playtest running: don't drive or touch the panel until it says done", 20)
       ctx.state.round = true
       command(ctx, practice and "test runner" or "start " .. ctx.state.nick)
@@ -181,14 +181,14 @@ return function(helpers)
     end)
   end
   local function chase(prefix)
-    add(prefix .. ": GO", 60, nil, function(ctx)
+    add(prefix .. ": GO", 60, "Waiting up to one minute to press GO and start the chase.", nil, function(ctx)
       local p = ctx.state.panel
       if p.can and p.can.go and not p.goBlocked then
         command(ctx, "go")
         return true
       end
     end)
-    add(prefix .. ": chase running", 60, nil, function(ctx)
+    add(prefix .. ": chase running", 60, "Waiting up to one minute for the chase to start; stay still.", nil, function(ctx)
       return phase(ctx) == "running"
     end)
   end
@@ -196,10 +196,10 @@ return function(helpers)
   start("check 1: round starts", false)
   chase("check 1")
   local drive = helpers.wait("check 1: drive a while", 8)
-  drive.description = "Waiting eight seconds during the chase."
+  drive.description = "Waiting eight seconds during the chase; stay still and leave the panel alone."
   drive.onTimeout = function(ctx) cleanup(ctx, true) end
   steps[#steps + 1] = drive
-  add("check 1: end the round", 20, function(ctx) command(ctx, "end") end, function(ctx)
+  add("check 1: end the round", 20, "Ending the round and waiting up to 20 seconds for the result.", function(ctx) command(ctx, "end") end, function(ctx)
     local e = roundEnd(ctx)
     if not e then return end
     if e.reason == "called" and e.autoNextSeconds == 10 then
@@ -209,7 +209,7 @@ return function(helpers)
     end
     return true
   end)
-  add("check 5: rounds tab gets the round", 20, nil, function(ctx)
+  add("check 5: rounds tab gets the round", 20, "Waiting up to 20 seconds for the finished round to appear on the leaderboard.", nil, function(ctx)
     local s = ctx.state
     if s.board and s.roundsBefore and #(s.board.rounds or {}) > s.roundsBefore then
       local top = s.board.rounds[1] or {}
@@ -217,26 +217,26 @@ return function(helpers)
       return true
     end
   end)
-  add("check 6: next round is scheduled", 10, nil, function(ctx)
+  add("check 6: next round is scheduled", 10, "Waiting up to ten seconds for the next automatic round to be scheduled.", nil, function(ctx)
     local nextRound = ctx.state.panel.autoNext
     if nextRound then
       ctx.pass("check 6: next round is scheduled", "in " .. tostring(nextRound.seconds) .. " s, runner " .. tostring(nextRound.runner))
       return true
     end
   end)
-  add("check 6: automatic round starts", 30, nil, function(ctx)
+  add("check 6: automatic round starts", 30, "Waiting up to 30 seconds for the scheduled round to start.", nil, function(ctx)
     if phase(ctx) and phase(ctx) ~= "idle" then
       ctx.pass("check 6: automatic round starts", "phase " .. phase(ctx))
       return true
     end
   end)
-  add("check 6: cancel it", 20, function(ctx) command(ctx, "stop") end, function(ctx)
+  add("check 6: cancel it", 20, "Stopping the automatic round and waiting up to 20 seconds for idle.", function(ctx) command(ctx, "stop") end, function(ctx)
     if phase(ctx) == "idle" then
       ctx.state.round = nil
       return true
     end
   end)
-  add("check 6: automatic rounds off", 10, function(ctx) command(ctx, "auto off") end, function(ctx)
+  add("check 6: automatic rounds off", 10, "Disabling automatic rounds and waiting up to ten seconds for confirmation.", function(ctx) command(ctx, "auto off") end, function(ctx)
     local p = ctx.state.panel
     if reply(ctx, "Automatic next round: off") and p.auto == false and not p.autoNext then
       ctx.state.auto = nil
@@ -247,7 +247,7 @@ return function(helpers)
   end)
   start("check 2: practice as runner starts", true)
   chase("check 2")
-  add("check 2: AI cops catch the runner", 240, nil, function(ctx)
+  add("check 2: AI cops catch the runner", 240, "Stay still while the AI cops catch you; this can take up to four minutes.", nil, function(ctx)
     local e = roundEnd(ctx)
     if not e then return end
     if e.reason == "caught" then
@@ -259,10 +259,10 @@ return function(helpers)
     cleanup(ctx, true)
     return true
   end)
-  add("back to idle", 30, nil, function(ctx)
+  add("back to idle", 30, "Waiting up to 30 seconds for the server to return to idle after the practice.", nil, function(ctx)
     return phase(ctx) == "idle"
   end)
-  add("restore the setting", 10, function(ctx)
+  add("restore the setting", 10, "Restoring the original host settings and waiting up to ten seconds for confirmation.", function(ctx)
     ctx.send("cnr_panel", {action = "settings", values = originalSettings(ctx.state), id = "pt2"})
   end, function(ctx)
     local r = settingsReply(ctx, "pt2")
