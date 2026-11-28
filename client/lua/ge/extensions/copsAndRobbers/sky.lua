@@ -452,9 +452,9 @@ function M.weatherBlend()
   return weatherFrom, weatherTo, weatherProgress and skyChanges.smooth(weatherProgress)
 end
 
-function M.forecast(heliOn)
+function M.forecast()
   if not (round and started) then return nil end
-  return skyChanges.forecast(round, roundTime, heliOn)
+  return skyChanges.forecast(round, roundTime)
 end
 
 function M.restore(immediate)

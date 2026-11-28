@@ -2621,6 +2621,31 @@ test("a mid-chase joiner starts with the weather in effect and no notice for a c
   assertEq(notices.n, 0)
 end)
 
+test("hudfeed adds the helicopter text to the forecast (pin)", function()
+  local function line(from, to, on)
+    local env = bootClient()
+    env.fire("cnr_rules", { helicopter = on })
+    local sky = rainToStorm()
+    sky.weather, sky.changes[1].to = from, to
+    chaseWith(env, sky)
+    env.tick(1)
+    local forecast = env.hud().status.forecast
+    assertEq(forecast.from, nil); assertEq(forecast.to, nil)
+    return forecast.heli
+  end
+  assertEq(line("rain", "storm", true), "(helicopter grounded)")
+  assertEq(line("rain", "thunderstorm", true), "(helicopter grounded)")
+  assertEq(line("cloudy", "fog", true), "(helicopter grounded)")
+  assertEq(line("cloudy", "snow", true), "(helicopter grounded)")
+  assertEq(line("fog", "clear", true), "(helicopter returns)")
+  assertEq(line("storm", "rain", true), "(helicopter returns)")
+  assertEq(line("thunderstorm", "rain", true), "(helicopter returns)")
+  assertEq(line("thunderstorm", "cloudy", true), "(helicopter returns)")
+  assertEq(line("clear", "cloudy", true), nil)
+  assertEq(line("rain", "storm", false), nil)
+  assertEq(line("fog", "clear", false), nil)
+end)
+
 test("the forecast reaches the HUD under the timer, with the helicopter hint when it is on", function()
   local env = bootClient()
   env.fire("cnr_rules", { helicopter = true })
