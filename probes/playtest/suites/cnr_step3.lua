@@ -103,11 +103,7 @@ local function cleanup(ctx, continuing)
     if not tracked and s.truckPose and s.trailerPose then
       pcall(function()
         local truck, trailer = restoredRig(s)
-        if not (truck and trailer) then return end
-        local coupled = trailerOf(truck)
-        if not (coupled and coupled:getID() == trailer:getID()) then return end
-        local own = MPVehicleGE and MPVehicleGE.isOwn
-        if own and not (own(truck:getID()) and own(trailer:getID())) then return end
+        if not truck then return end
         trailer:delete()
         truck:delete()
       end)
@@ -240,13 +236,17 @@ function restoredRig(s)
   local function matches(car, saved)
     return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 5
   end
-  local truck, trailer = nil, nil
-  for i = 0, be:getObjectCount() - 1 do
-    local car = be:getObject(i)
-    if matches(car, s.truckPose) then truck = car end
-    if matches(car, s.trailerPose) then trailer = car end
+  local own = MPVehicleGE and MPVehicleGE.isOwn
+  local function owned(car)
+    return not own or own(car:getID()) == true
   end
-  return truck, trailer
+  for i = 0, be:getObjectCount() - 1 do
+    local truck = be:getObject(i)
+    if matches(truck, s.truckPose) and owned(truck) then
+      local trailer = trailerOf(truck)
+      if trailer and matches(trailer, s.trailerPose) and owned(trailer) then return truck, trailer end
+    end
+  end
 end
 
 local function checkPose(ctx, name, car, saved)
@@ -764,16 +764,15 @@ return function(helpers)
   end)
   poll("inspect restored rig", 15, "Waiting up to 15 seconds for the game to hitch the restored trailer again, then checking the rig's position and angle.", function(ctx)
     local truck, trailer = restoredRig(ctx.state)
-    if truck and trailer then ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID() end
-    local coupled = trailerOf(truck)
-    if not (coupled and trailer and coupled:getID() == trailer:getID()) then
+    if not truck then
       ctx.state.coupledAt = nil
       return
     end
+    ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID()
     ctx.state.coupledAt = ctx.state.coupledAt or ctx.t
     if ctx.t - ctx.state.coupledAt < 1 then return end
     ctx.state.coupledAt = nil
-    ctx.pass("restored coupling", truck:getID() .. " -> " .. coupled:getID())
+    ctx.pass("restored coupling", truck:getID() .. " -> " .. trailer:getID())
     checkPose(ctx, "restored truck", truck, ctx.state.truckPose)
     checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
     return true

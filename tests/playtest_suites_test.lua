@@ -203,10 +203,11 @@ rigCtx.fail = function(_, why) error("unexpected fail: " .. tostring(why)) end
 game.core_trailerRespawn.getTrailerData = uncoupledData
 rigCtx.t = 0
 assert(not inspect.poll(rigCtx), "an uncoupled first frame keeps waiting instead of failing")
-assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs")
+assert(rigCtx.state.spawnedTruckId == 51 and rigCtx.state.spawnedTrailerId == 52, "no IDs are taken from an unverified pair")
 game.core_trailerRespawn.getTrailerData = coupledData
 rigCtx.t = 0.2
 assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
+assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs once the pair is verified")
 game.core_trailerRespawn.getTrailerData = uncoupledData
 rigCtx.t = 0.5
 assert(not inspect.poll(rigCtx), "a lost hitch keeps waiting")
@@ -225,6 +226,35 @@ local staleCtx = {state = freshRigState(), t = 0, note = function() end, send = 
 steps.cleanup(staleCtx)
 assert(rigDeletes[101] and rigDeletes[102], "cleanup before inspection finds the respawned, hitched rig")
 
+local stranger = {getID = function() return 301 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(truck:getPosition().x + 4, truck:getPosition().y, truck:getPosition().z) end,
+  getDirectionVector = function() return direction end, delete = function() rigDeletes[301] = true end}
+game.be.getObjectCount = function() return 3 end
+game.be.getObject = function(_, index) return index == 0 and truck or index == 1 and trailer or stranger end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 301 and stranger end
+rigDeletes = {}
+local hiddenCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(hiddenCtx)
+assert(rigDeletes[101] and rigDeletes[102] and not rigDeletes[301], "a nearby semi neither hides the rig nor gets deleted")
+local remoteCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+game.MPVehicleGE = {isOwn = function(id) return id ~= 101 end}
+rigDeletes = {}
+inspect.poll(remoteCtx)
+assert(remoteCtx.state.spawnedTruckId == 51, "a pair with a remote truck is never tracked")
+steps.cleanup(remoteCtx)
+assert(not rigDeletes[101] and not rigDeletes[102] and not rigDeletes[301], "cleanup never deletes another player's vehicles")
+game.MPVehicleGE = nil
+local farTrailer = {getID = function() return 303 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(500, 500, 3) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[303] = true end}
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 301 and stranger or id == 303 and farTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 303}} end
+rigDeletes = {}
+local wrongTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+inspect.poll(wrongTrailerCtx)
+assert(wrongTrailerCtx.state.spawnedTruckId == 51, "a truck pulling another trailer is not the restored rig")
+steps.cleanup(wrongTrailerCtx)
+assert(not rigDeletes[101] and not rigDeletes[303], "cleanup leaves a truck pulling another trailer alone")
 rigDeletes = {}
 game.core_trailerRespawn.getTrailerData = uncoupledData
 local strangerCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
