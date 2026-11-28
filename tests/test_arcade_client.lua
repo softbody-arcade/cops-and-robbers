@@ -675,6 +675,28 @@ local function stormWithBolt(env)
   assert(env.sky.objects.cnr_thunder_1 and env.sky.objects.cnr_lightning_bolt_1_1)
 end
 
+test("manager unload restores the sky and grip when lightning cleanup fails", function()
+  local env = bootClient()
+  local sky = env.sky
+  local saved = core_environment.getState()
+  saved.groundWind = vec3(saved.groundWind.x, saved.groundWind.y, saved.groundWind.z)
+  stormWithBolt(env)
+  local asphalt = sky.models.ASPHALT.cdata
+  assert(sky.locked and asphalt.staticFrictionCoefficient < 0.98)
+  assert(sky.objects.cnr_precipitation and sky.objects.cnr_rain_sound)
+  scenetree.findObjectById = failCleanup
+  local errors = recordErrors()
+  unloadManager()
+  assertEq(sky.locked, false)
+  assertSavedSky(sky.state, saved)
+  assertEq(asphalt.staticFrictionCoefficient, 0.98)
+  assertEq(asphalt.slidingFrictionCoefficient, 0.70)
+  assertEq(sky.objects.cnr_precipitation, nil)
+  assertEq(sky.objects.cnr_rain_sound, nil)
+  assertEq(#errors, 1)
+  assert(errors[1]:find("injected cleanup failure", 1, true))
+end)
+
 test("pin: the manager's update passes its own lightning tail to the sky", function()
   local env = bootClient()
   local sky = require("arcade/sky")

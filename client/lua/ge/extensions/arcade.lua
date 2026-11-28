@@ -37,10 +37,15 @@ function conditions.clearLightning()
   lightning.clear(lightningState)
 end
 
+local function protectedCleanup(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then log("E", "arcade", tostring(err)) end
+end
+
 function conditions.reset()
   if not (sky.busy() or lightningState.seed) then return end
-  conditions.clearLightning()
-  conditions.restore(true)
+  protectedCleanup(conditions.clearLightning)
+  protectedCleanup(conditions.restore, true)
 end
 
 local function castUp(pos, range)
@@ -90,11 +95,6 @@ function M.onExtensionLoaded()
   end
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
-end
-
-local function protectedCleanup(fn, ...)
-  local ok, err = pcall(fn, ...)
-  if not ok then log("E", "arcade", tostring(err)) end
 end
 
 local function clearModules(root, includeRoot)
