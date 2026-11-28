@@ -94,13 +94,19 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 |---|---|
 | `sky.pick(snapshot, math.random)` in `game:start` | `ctx.conditions:pick(snapshot, window)`. It returns the sky state, which the game stores as `current.sky` |
 | `sky.payload(current.sky, cfg, clock)` in the setup and spectate effects | `ctx.conditions:payload(current.sky, cfg, clock)` |
-| The `countdown` effect: if `sky.hasThunderstorm`, start the lightning timer and strike cursor, then `announceLightning`, all before `cnr_countdown` is sent | `ctx.conditions:startLightning(current.sky, audience)`, then `ctx.conditions:tickLightning(current.sky, runnerPos, gridPos, audience)`, at the same point |
-| `game:announceLightning(positions[current.runnerId])` in `game:tick` | `ctx.conditions:tickLightning(current.sky, runnerPos, gridPos, audience)` at the same point |
+| The `countdown` effect: if `sky.hasThunderstorm`, start the lightning timer and strike cursor, then `announceLightning`, all before `cnr_countdown` is sent | `ctx.conditions:startLightning(current.sky, audience)`, then `ctx.conditions:tickLightning(current.sky, focusPos, startPos, audience)`, at the same point |
+| `game:announceLightning(positions[current.runnerId])` in `game:tick` | `ctx.conditions:tickLightning(current.sky, focusPos, startPos, audience)` at the same point |
 | `gameCommands.sky` (New sky): phase check, reroll, `current.sky = picked`, send `cnr_sky` | The game keeps the command, its phase check and its refusal texts. `ctx.conditions:reroll(current.sky, cfg, window)` returns the new sky: one draw plus up to ten retries for a different time or weather, as today. The game stores it as `current.sky`, then sends `cnr_sky` with `ctx.conditions:payload(...)` to its targets |
 | `clientEvents.cnr_lightningClock`: authorizes the request, then replies `{ seed, id, elapsed }` | The manager handles it (decision 7). `main.lua` registers it as a manager event, as it does `cnr_panel`, and the game's manifest drops it. The same checks, in the same order: a running timer on the current round's sky, the cycle in its round state, the sender in the roster, the sender equal to the audience when the audience is one player (practice), a matching seed and a finite id. The reply is `{ seed, id, elapsed }`, as today. The service holds the current round's sky and audience from `startLightning`, and drops them when the round finishes, through `ctx.round:finish` |
 | `sky.record(...)` in `round.lua`, and `sky.hasRandom(cfg)` in the panel | The same functions, from `arcade.sky` |
 
-- **The strike origin, in today's order:** `runnerPos` is the runner's reported position this tick, or `nil`. Then the last runner position the service saw (today's `lastRunnerPos`, renamed `lastOrigin`, which only a non-nil `runnerPos` updates). Then `gridPos`, the first start-grid position. Then the world origin. The game supplies `runnerPos` and `gridPos`; the service applies the order, so a runner car that goes missing keeps strikes at its last position, as today (`game.lua:247`, `:256`).
+- **The strike origin, in today's order:**
+  1. `focusPos`: the position strikes centre on this tick, or `nil`. Cops and Robbers passes its runner's reported position.
+  2. The last `focusPos` the service saw (today's `lastRunnerPos`, renamed `lastOrigin`). Only a non-nil `focusPos` updates it.
+  3. `startPos`: Cops and Robbers passes its first start-grid position.
+  4. The world origin.
+
+  The game supplies `focusPos` and `startPos`, and the service applies the order. So a runner car that goes missing keeps strikes at its last position, as today (`game.lua:247`, `:256`).
 - **`audience`** is the issuer in practice, otherwise everyone (`-1`), as today.
 - **The lightning fields** stay on the sky state: `lightningTimer`, `strikeCursor`, `lightningHorizon`, `lightningPositions` and `lastOrigin`.
 - **Method names** are the builder's.
@@ -122,7 +128,8 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 - **The game's lifecycle hooks never throw.** BeamNG calls `onExtensionUnloaded` and `onClientEndMission` unprotected.
   - **Unload:** a throw in `onExtensionUnloaded` abandons the unload, and the extension stays registered (`extensions.lua:237-276`). A later `extensions.load` then returns the old instance without running `onExtensionLoaded` (`:511-515`).
   - **Mission end:** a throw in `onClientEndMission` can stop the other extensions' hooks and the engine's `MissionGroup:deleteAllObjects()` that follows (`ge/server/server.lua:18`).
-  - **So the game's three hooks run the same way:** `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave` each detach the game's callbacks first: its BeamMP handlers, and its `cnr_sky` gate and listener on the manager. Then they run today's cleanup body under `pcall`, and log any error with the `cnr` tag.
+  - **So the game's three hooks are protected:** `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave` each run today's cleanup body under `pcall`, and log any error with the `cnr` tag.
+  - **Only `onExtensionUnloaded` detaches the game's callbacks,** and it does so first: its BeamMP handlers, and its `cnr_sky` gate and listener on the manager. After a mission end or a server leave the game stays loaded and keeps listening, as today; existing tests fire events on the same client after both. (In game, BeamMP also reloads Lua on every server leave.)
   - **Protecting the manager against other games' hooks** is step 5's (#75), which adds `pcall` around game calls.
 - **The manager unloads the game** in its own `onExtensionUnloaded`:
   1. sets the game's unload mode back to `auto`, which takes it off the engine's manual list (`main.lua:425-446`), so the engine won't load it again behind the manager's back on the next mod activation;
@@ -146,7 +153,7 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 - **The manager:** its own `onClientEndMission` calls the sky drop too. A second drop writes nothing; it only repeats two scene lookups. So the sky effects are the same whichever hook runs first.
 - **Lightning:** the manager's hook doesn't clear it, which keeps today's effect order. The lightning objects sit in the mission's `MissionGroup`, which the engine deletes after the hooks have run (engine assumption 5).
   - **Stale handles:** when the manager's sky is applied for a new round, the lightning service drops each handle whose object no longer exists, found by object id. Bolt segments don't keep their names, so the id is the reliable key.
-  - **Live objects stay:** a mid-round re-apply, such as New sky, doesn't drop strikes and thunder in flight, because their objects still exist.
+  - **Only on a new round:** New sky is allowed only before GO, and lightning starts at the countdown, so no strike is in flight when the sky is re-applied mid-round. A re-apply doesn't drop handles.
 - **Tests:**
   - **Both hook orders,** with rain applied, during a restore blend, and during a blend of a locked sky; each order gives the same engine effects.
   - **A game whose mission-end cleanup body throws while lightning is live.** The hook returns, the fake scene deletes `MissionGroup` as the engine does, and the next map's first round starts with no stale lightning.
@@ -169,9 +176,9 @@ These stay with the game:
 **Game coupling to cut.**
 - **`strikeClock`** sends `cnr_lightningClock` through the game's `game.sendServer`. It uses the manager's own sender (`TriggerServerEvent`).
 - **`skyChanges`** keeps `M.GROUNDED` from the game's `groundingWeather`, and `forecast(p, t, heliOn)` adds "(helicopter grounded)" or "(helicopter returns)".
-  - The manager's forecast returns each upcoming change with its `from` and `to` weather.
-  - The game's `hudfeed` adds the helicopter text, with the same result in the HUD.
-  - The tests move with it: `from` and `to` assertions stay with the manager's forecast. The grounded, returning and helicopter-off text cases in `tests/test_sky_changes.lua` and `tests/test_sky_client.lua` move to the game's HUD tests.
+  - The manager's forecast keeps today's shape and selection rules: one `{ text, from, to }` for the next visible change, or `nil`. It drops `heli`.
+  - The game's `hudfeed` adds the helicopter text from `from` and `to`, with the same result in the HUD.
+  - The tests move with it. The text and `nil` cases stay with the manager's forecast, with `from` and `to` added. The grounded, returning and helicopter-off cases in `tests/test_sky_changes.lua` and `tests/test_sky_client.lua` move to the game's HUD tests.
   - `M.GROUNDED` leaves `skyChanges`.
 - **`skyChanges.prepForecast`** shows the player text "after release". It moves unchanged, as player text that stays the same through 2.x, and the game supplies its wording at 3.0.0.
 - **The lightning state** (`lightning.new()`, held by the game today) moves into the manager, so it outlasts a game unload and the manager's `reset` can clear it.

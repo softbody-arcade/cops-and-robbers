@@ -5,369 +5,538 @@
 **Goal:** Round conditions (sky, weather, climate, wind, rain, grip, lightning, street lights, units, the roof check) become manager services on the server (`arcade.*`) and the client (`arcade/*`, in a new `arcade` extension that loads `copsAndRobbers`), with no change players can see, hear or feel.
 
 **Architecture:**
-- **Pinned first:** client traces pin every engine effect before anything moves. The test runner learns to tell client and server modules apart by the form of the name.
-- **The server goes first:**
-  - the four condition modules move with the round's timeline as an input;
-  - helicopter grounding stays in the game;
-  - a `ctx.conditions` service takes over the sky's lifecycle and the lightning clock.
-- **Then the client:**
-  - the condition modules move under `arcade/`;
-  - a manager extension owns them and loads the game;
-  - the game calls the manager at today's points;
-  - each extension owns its BeamMP handlers;
-  - the game's lifecycle hooks never throw.
+- **Pin first:** test fakes behave like the installed BeamMP and BeamNG code, and client traces pin every engine effect before anything moves.
+- **Then the server:**
+  - the four condition modules move, with the round's timeline as an input;
+  - grounding stays in the game;
+  - `ctx.conditions` takes the round's sky and the lightning clock.
+- **Then the client, in small moves:**
+  - the forecast's helicopter text moves to the HUD;
+  - modules without state move to `arcade/`;
+  - then sky, lightning and the strike clock;
+  - then the `arcade` extension, which loads the game;
+  - then handler ownership, protected hooks and the unload sequence;
+  - then mission end.
 
-**Tech Stack:** BeamMP server Lua 5.3 (`server/CopsAndRobbers/`), BeamNG GE Lua / LuaJIT (`client/lua/ge/extensions/`), the repo's Lua test runner (`tests/run.lua`, `make test`), bash release tests.
+**Tech Stack:** BeamMP server Lua 5.3 (`server/CopsAndRobbers/`), BeamNG GE Lua / LuaJIT (`client/lua/ge/extensions/`), the repo's Lua test runner (`tests/run.lua`, `make test`), bash tests listed in the `Makefile`'s `test` target.
 
-**Spec:** [docs/superpowers/specs/2026-11-28-client-split-round-conditions-design.md](../specs/2026-11-28-client-split-round-conditions-design.md) (approved at 453f64b; decisions on #73). Read it before any task: its tables are the source for every call this plan moves.
+**Spec:** [docs/superpowers/specs/2026-11-28-client-split-round-conditions-design.md](../specs/2026-11-28-client-split-round-conditions-design.md), approved; decisions on #73. Read it before any task: its tables are the source for every call this plan moves.
 
 ## Global Constraints
 
-- **Golden traces:**
-  - The server golden traces in `tests/traces/*.txt` stay byte-identical. Gate after every change: `git diff --exit-code <task BASE> -- tests/traces`.
-  - The client traces recorded in Task 3 (`tests/client_traces/*.txt`) stay byte-identical from Task 4 on. A mismatch is a bug in the task, never a reason to re-record.
-- **Events and payloads keep their `cnr_` names.** Settings files, player settings and data files keep their paths and formats.
+- **Server golden traces:** `tests/traces/*.txt` stay byte-identical. Gate after every change: `git diff --exit-code <task BASE> -- tests/traces`.
+- **Client traces:** recorded in Task 5 as `tests/client_traces/*.txt`, they stay byte-identical from Task 6 on. A mismatch is a bug in the task, never a reason to re-record.
+- **Names, files and settings:** events and payloads keep their `cnr_` names. Settings files, player settings and data files keep their paths and formats.
 - **Dependency direction:**
   - `server/CopsAndRobbers/arcade/` never requires a `cnr.*` module.
-  - `client/lua/ge/extensions/arcade/` and `arcade.lua` never require a `copsAndRobbers/*` module.
+  - `client/lua/ge/extensions/arcade/` and `arcade.lua` never require a `copsAndRobbers/*` module. Task 14 checks both automatically.
   - Game code may require manager modules.
 - **Module names:** client requires use a slash (`arcade/sky`), server requires a dot (`arcade.sky`).
-- **Lua versions:** server Lua stays within 5.3. Game-side Lua is checked with `luajit -bl <file> >/dev/null`.
-- **Style:** no source comments. Version numbers stay out of commits.
-- **Behaviour changes:** only those the spec lists: sorted ground-model writes, handler removal on unload, and the game's lifecycle hooks catching their own errors. Any other obvious bug a task touches is fixed, tested, and reported in that task's report for the release notes.
-- **Local checks** before each commit: `make test`. Tasks that touch packaging or the UI also run `make package` and `make vuecheck`.
+- **Code:**
+  - Server Lua stays within 5.3.
+  - Game-side Lua passes `luajit -bl <file> >/dev/null`.
+  - No source comments.
+  - No game words (runner, cop, helicopter) in new names under `arcade`.
+- **Behaviour changes:** only those the spec lists. Those are sorted ground-model writes, handler removal on unload, and the game's lifecycle hooks catching their own errors. Any other obvious bug a task touches is fixed, tested, and named in its report for the spec's "Behaviour change" section and the release notes.
+- **Tests:**
+  - A step marked **pin** is a test of behaviour that already holds. It is expected to pass before the change, and the report says so.
+  - Every other test step is expected to fail first.
+  - Never weaken an existing test. A test whose ownership moves is moved, not deleted.
+- **Local checks** before each commit: `make test`. Packaging tasks also run `make package`.
 
 ## Review Focus
 
-1. **A New sky during a thunderstorm.** Strikes and thunder already in flight keep going after the re-apply, and only handles to objects that no longer exist are dropped. Pinned in Task 9 by `a mid-round new sky keeps lightning in flight`.
-2. **A game reloaded in the same session.** Each server event reaches exactly one handler, and the game's module state is fresh: `strikeClock` serial, sky state and lightning state. Pinned in Task 9 by `a reloaded game is fresh and has one handler per event`.
-3. **A practice with a thunderstorm.** Only the practising player gets `cnr_lightningPositions` and a clock reply, and a second player's clock request gets no answer. Pinned in Task 6 by the existing `test_main.lua` clock tests, plus `a spectator's clock request during practice gets no reply`.
-4. **Mission end during a locked-sky restore blend.** The saved environment is written back exactly once, whichever extension's hook runs first. Pinned in Task 9 by `mission end during a locked blend writes the saved environment once in both hook orders`.
-5. **A round with weather changes off and a time limit of 0.** The temperature curve and window equal today's (`endAt` = `releaseAt` + 10800). Pinned in Task 5 by `window: zero limit means the horizon`.
+1. **A player who leaves the server or the map and plays again with the same extension instances** gets every server event, once. Pinned in Task 12 by `leave and rejoin keeps one handler per event` and `map change then round setup keeps one handler per event`.
+2. **A game reloaded in the same session** gets fresh module state, and each event reaches exactly one handler. Pinned in Task 12 by `a reloaded game is fresh and has one handler per event`.
+3. **A practice with a thunderstorm:** only the practising player gets `cnr_lightningPositions` and a clock reply. Pinned in Task 7 by the existing `tests/test_main.lua:807` practice clock test, kept unchanged.
+4. **Mission end during a restore blend**, locked or unlocked, writes the saved environment the expected number of times, whichever hook runs first. Pinned in Task 13.
+5. **A round with weather changes off and a time limit of 0:** the temperature curve and window equal today's. Pinned in Task 6 by `window: zero limit means the horizon` and the literal capture case.
 
 ---
 
 ### Task 1: Engine probe for loading and unloading (maintainer-run)
 
-The spec's engine assumption 1 has to hold before any code depends on it. The controller runs this task with the maintainer; it produces no repo commit.
+The controller runs this with the maintainer before any code. It produces no repo commit.
 
 **Files:**
-- Create (game user folder, not the repo):
-  - `~/.local/share/BeamNG/BeamNG.drive/current/lua/ge/extensions/cnrProbeMgr.lua`
-  - `~/.local/share/BeamNG/BeamNG.drive/current/lua/ge/extensions/cnrProbeGame.lua`
+- Create in the game user folder, not the repo: `~/.local/share/BeamNG/BeamNG.drive/current/lua/ge/extensions/cnrProbeMgr.lua` and `cnrProbeGame.lua`.
 
 **Interfaces:**
-- Produces: a probe result comment on #73, which decides between the main path (Tasks 7 to 9 as written) and the authority's dormant-game fallback.
+- **Produces:** a probe result comment on #73, which decides between the main path and the authority's dormant-game fallback.
 
-- [ ] **Step 1:** Write the two probe extensions. `cnrProbeMgr`:
-  - `onExtensionLoaded`: `extensions.load("cnrProbeGame")`, then `setExtensionUnloadMode("cnrProbeGame", "manual")`;
-  - `onExtensionUnloaded`: `setExtensionUnloadMode("cnrProbeGame", "auto")`, then `pcall(extensions.unload, "cnrProbeGame")`, then log `isExtensionLoaded("cnrProbeGame")`.
+- [ ] **Step 1: Write the probe extensions.**
+  - **`cnrProbeMgr`:**
+    - `onExtensionLoaded`: `extensions.load("cnrProbeGame")`, then `setExtensionUnloadMode("cnrProbeGame", "manual")`.
+    - `M.unloadGame()`: `setExtensionUnloadMode("cnrProbeGame", "auto")`, then `pcall(extensions.unload, "cnrProbeGame")`, then log `extensions.isExtensionLoaded("cnrProbeGame")`.
+    - `onExtensionUnloaded`: calls `M.unloadGame()`.
+    - `onExtensionUnloaded` hook of any other module: none exists. The probe instead logs from `onUpdate`, once a second, whether `extensions.isExtensionLoaded("cnrProbeGame")` changed.
+  - **`cnrProbeGame`:**
+    - `onExtensionLoaded`: logs `[cnr-probe] game loaded instance=<math.random(1e9)>`, and registers `AddEventHandler("cnrProbePing", fn, "cnrProbeGame")`. `fn` logs `[cnr-probe] ping instance=<id>`.
+    - `onExtensionUnloaded`: `RemoveEventHandler("cnrProbePing", "cnrProbeGame")` first, then `error("probe")` if the global `CNR_PROBE_THROW` is true.
+- [ ] **Step 2: Run these in order through MCP `run_lua`, reading `get_logs`.** The maintainer is in game on the local test server with `cnrMcpPump` loaded. Each numbered case expects the result after the arrow.
+  1. `extensions.load("cnrProbeMgr")` → one `game loaded`.
+  2. `TriggerClientEvent("cnrProbePing", "")` → one ping.
+  3. `extensions.unload("cnrProbeMgr")` → the log shows `isExtensionLoaded=false`.
+  4. Ping → none.
+  5. `loadManualUnloadExtensions()` → `cnrProbeGame` is still not loaded.
+  6. Load the manager again, then ping → a new instance id and exactly one ping.
+  7. Outside unload, from the console: `extensions.unload("cnrProbeGame")` while the manager stays loaded. Record whether the manager's `onUpdate` log sees the change, and that a ping gives none.
+  8. Load the manager again (fresh), set `CNR_PROBE_THROW = true`, and unload the manager. Record whether `cnrProbeGame` is still registered. Then set `CNR_PROBE_THROW = false`, call `extensions.unload("cnrProbeGame")` once more, and record the result.
+  9. `return tostring(load), load == extensions.load` → recorded. Today's mod script calls bare `load(...)`; the reviewers read it as Lua's `load`, with the extension actually loading through the manual list.
+- [ ] **Step 3: Record the results on #73 with `scripts/board decide`.**
+  - **Main path:** cases 1 to 6 behave as expected. Cases 7 to 9 only inform. The design makes game hooks non-throwing, and Task 11 copies today's mod script pattern.
+  - **Any of cases 1 to 6 failing:** stop. Bring the maintainer the result, together with the authority's dormant-game fallback.
+- [ ] **Step 4: Ask the maintainer to delete the two probe files.**
 
-  `cnrProbeGame`:
-  - registers `AddEventHandler("cnrProbePing", fn, "cnrProbeGame")`, where `fn` logs `[cnr-probe] ping n=<instance counter>`;
-  - removes it with `RemoveEventHandler` in `onExtensionUnloaded`;
-  - throws in `onExtensionUnloaded` when the global `CNR_PROBE_THROW` is true;
-  - logs `[cnr-probe] game loaded instance=<random id>` in `onExtensionLoaded`.
-- [ ] **Step 2:** With the maintainer in game on the local test server and `cnrMcpPump` loaded, drive these through MCP `run_lua` and `get_logs`:
-  1. Load the manager. Expect `game loaded` once.
-  2. Fire the BeamMP dispatch for `cnrProbePing` once. Expect one ping.
-  3. Unload the manager. Expect `isExtensionLoaded=false`.
-  4. Fire the ping. Expect none.
-  5. Load the manager again. Expect a new instance id and one ping per fire.
-  6. Set `CNR_PROBE_THROW = true` and unload the manager. Record whether `cnrProbeGame` is still registered.
-  7. Load again. Record whether a new instance appears.
-  8. Activate any mod (or call `loadManualUnloadExtensions()`) after the manager is unloaded. Expect `cnrProbeGame` not loaded.
-  9. Record what a mod script's `load(...)` resolves to: `tostring(load)` while a mod script runs, read from the `modmanager` wrapper.
-- [ ] **Step 3:** Record the results on #73 with `scripts/board decide`.
-  - **Main path:** steps 1 to 5 and 8 behave as expected. Steps 6 and 7 only inform; the design makes game hooks non-throwing.
-  - **Any of steps 1 to 5 or 8 failing:** stop, and bring the maintainer the result and the authority's dormant-game fallback.
-- [ ] **Step 4:** Ask the maintainer to delete the two probe files, per the AGENTS.md rule.
-
-### Task 2: Test infrastructure: module searcher, BeamMP handler list, extensions fake, mission teardown
+### Task 2: Test runner and client fakes behave like the installed engine
 
 **Files:**
-- Modify: `tests/run.lua`, `tests/client_stubs.lua`, `tests/env_stubs.lua`
+- Modify: `tests/run.lua`, `tests/client_stubs.lua`, `tests/test_client.lua:16-20` (the handler assertion)
 - Create: `tests/test_harness.lua`
-- Modify: the thunder fixture in `tests/test_client.lua:5746-5902`, moving its fakes into `tests/env_stubs.lua`
 
 **Interfaces:**
-- **Produces, in `tests/run.lua`:** a searcher inserted at `package.searchers[2]` (before the path searcher). It routes names whose first segment is `arcade`, `cnr` or `copsAndRobbers`: slash names to `client/lua/ge/extensions/<name>.lua`, dot names to `server/CopsAndRobbers/<name with . as />.lua`. Other names fall through.
-- **Produces, in `tests/client_stubs.lua`, on `env`:**
-  - `env.dispatch(event, data)` calls every handler registered for the event, in order, and returns the count;
-  - `env.handlerCount(event)`.
-- **Produces, as fakes in `tests/client_stubs.lua`:**
-  - BeamMP: `AddEventHandler(event, fn, source)` and `RemoveEventHandler(event, source)`, modelled on BeamMP's `MPGameNetwork.lua:305-383`. A matching source's entry is replaced, except for an event with only one entry, where the new one is appended. Removal takes the first match.
-  - BeamNG's `extensions`: `load(name)` loads `client/lua/ge/extensions/<name>.lua` once and calls its `onExtensionLoaded`; an already registered name is returned without the hook. `unload(name)` calls `onExtensionUnloaded` unprotected, then removes the extension. `isExtensionLoaded(name)` and `setExtensionUnloadMode(name, mode)` keep a manual list.
-- **Produces, in `tests/env_stubs.lua`:**
-  - `fake.endMission(hooks)` calls each `onClientEndMission` in `hooks` (a list), then deletes every object added to `MissionGroup`;
-  - scene objects as proxies whose field writes go through `__newindex` to a separate store;
-  - `fake.findObjectById(id)` returns nil after an object is deleted.
-- **Kept:** `env.fire(ev, data)` stays as a wrapper over `env.dispatch` that asserts exactly one handler ran.
+- **Produces, in `tests/run.lua`:** a searcher inserted at `package.searchers[2]`.
+  - It owns names whose first segment is `arcade`, `cnr` or `copsAndRobbers`.
+  - Slash names resolve to `client/lua/ge/extensions/<name>.lua`, and dot names to `server/CopsAndRobbers/<name with . → />.lua`.
+  - When an owned name's file is missing, it raises `error("module '<name>' not found on its side", 2)`. Other names return nothing, so the stock searchers run.
+- **Produces, in `tests/client_stubs.lua`, the BeamMP handler list,** copied from the installed `MPGameNetwork.lua:305-383`:
+  - **Adding:** `AddEventHandler(event, fn, source)`. A missing `source` defaults to `"default"`. A matching source's entry is replaced by swapping it with the last entry, removing the last and appending the new one. When the event has only one entry, the new one is appended and the old one kept.
+  - **Removing:** `RemoveEventHandler(event, source)` swaps the first match with the last entry and removes the last.
+  - **`env.dispatch(event, data) -> count`** calls the handlers in list order.
+  - **`env.handlerCount(event)`** and **`env.handlerSources(event) -> {source...}`**.
+  - **`env.fire(event, data)`** is `env.dispatch`, asserting a count of exactly 1.
+- **Produces, in `tests/client_stubs.lua`, BeamNG's `extensions`:**
+  - **`extensions.load(name)`:** returns the registered module when `name` is already loaded, without calling its hook. Otherwise it loads `env.extensionFiles[name]` (a factory, for test-only extensions) or `client/lua/ge/extensions/<name>.lua` if that file exists. It sets `_G[name]`, then calls `onExtensionLoaded`. A name with neither is a no-op, which keeps `freeroam_facilities` and similar names working.
+  - **`extensions.unload(name)`:** marks the name as unloading, then calls `onExtensionUnloaded` unprotected, then clears `_G[name]` and the registration. If the name is already marked, it skips the hook and only clears, which is the engine's second-unload path (`common/extensions.lua:237-247`).
+  - **`extensions.isExtensionLoaded(name)`**, **`extensions.hook`** (unchanged) and **`setExtensionUnloadMode(name, mode)`**, which keeps the manual list in `env.manualExtensions`.
+- **Produces, in `bootClient`:** it clears `^copsAndRobbers` and `^arcade` names from `package.loaded`.
 
-- [ ] **Step 1: Write the failing tests in `tests/test_harness.lua`:**
-  - `slash and dot names resolve to their own side`: requiring `"cnr/round"` errors with "module not found", `require("cnr.round")` returns a table, and `require("copsAndRobbers/game")` returns a table. All in one test. These modules stay where they are through this plan. Task 4 adds the `arcade` pair.
-  - `unrelated names fall through`: `require("tests.fake_game")` returns a table.
-  - `beammp keeps an old single handler when re-added`: add A under source s, add B under s, dispatch → count 2.
-  - `beammp remove then add leaves one handler`: add A, remove s, add B, dispatch → count 1, and B ran.
-  - `removing one source keeps another`: add A under s1 and B under s2 on the same event, remove s1 → count 1.
-  - `extensions unload leaves a throwing extension registered`: a fake extension whose `onExtensionUnloaded` errors; `pcall(extensions.unload, name)` returns false, and `isExtensionLoaded` is true.
-  - `field writes are recorded`: an object with `numDrops` written twice shows both writes in `fake.fieldWrites`.
-  - `end mission deletes mission objects after the hooks`.
-- [ ] **Step 2:** Run `lua tests/run.lua tests/test_harness.lua`. Expect FAIL for each new test.
-- [ ] **Step 3:** Implement the searcher, the fakes and the proxies, and move the thunder fixture's material, draw and runtime fakes (`loadJsonMaterialsFile`, `debugDrawer`/`utils/debugDraw`, `Engine.Platform.getRuntime`) into `tests/env_stubs.lua`. `getRuntime` returns a value advanced only by the harness.
-- [ ] **Step 4:** Run `make test`. Expect all pass, including every existing client test (`env.fire` keeps its meaning), and the server traces unchanged.
-- [ ] **Step 5:** Commit: `Tests: per-side module searcher, BeamMP handler list, extensions and mission fakes`.
+- [ ] **Step 1: Write the tests in `tests/test_harness.lua`.**
+  - **`owned names resolve to their own side`:** in one test, `require("cnr.round")` and `require("copsAndRobbers/game")` return tables, and `require("cnr/round")` raises an error containing "not found on its side".
+  - **`unrelated names fall through` (pin):** `require("tests.fake_game")` returns a table.
+  - **`beammp keeps an old single handler when re-added`:** add A under source `s`, then add B under `s`. Dispatch gives a count of 2, in the order A, B.
+  - **`beammp replace and remove keep its order`:** add A under `s1`, B under `s2` and C under `s3`, then add D under `s1`. The sources dispatch in the order `s3`, `s2`, `s1`. Then remove `s3`: the order is `s1`, `s2`.
+  - **`remove then add leaves one handler`.**
+  - **`a throwing unload leaves the extension registered, and a second unload removes it`:** use a factory in `env.extensionFiles`. The first `pcall(extensions.unload, name)` returns false and `isExtensionLoaded` stays true. The second removes it without calling the hook.
+  - **`load returns the registered instance without its hook`.**
+- [ ] **Step 2:** Run `lua tests/run.lua tests/test_harness.lua`. Expect FAIL for each new test, except the pin.
+- [ ] **Step 3:** Implement the searcher and the fakes. Change the assertion at `tests/test_client.lua:16-20` to `env.handlerCount(ev) == 1`.
+- [ ] **Step 4:** Run `make test`. Expect all tests to pass and the traces to be unchanged.
+- [ ] **Step 5: Commit** `Tests: per-side module searcher, BeamMP handler list and BeamNG extensions as installed`.
 
-### Task 3: Client traces recorded against today's code
+### Task 3: Scene objects as recorded proxies, and mission teardown
 
 **Files:**
-- Modify: `client/lua/ge/extensions/copsAndRobbers/surfaces.lua` (sorting only)
-- Create: `tests/client_trace.lua`, `tests/test_client_traces.lua`, `tests/client_traces/*.txt` (8 files)
-- Test: `tests/test_surfaces.lua`
+- Modify: `tests/env_stubs.lua`, `tests/test_client.lua:5746-5902` (the thunder fixture's fakes move out)
+- Test: `tests/test_harness.lua`
 
 **Interfaces:**
-- Consumes: Task 2's stubs.
+- **Produces, in `tests/env_stubs.lua`:**
+  - **Proxies:** `createObject(class)` returns a proxy with a stable id from `fake.nextObjectId` and `getID()`. It keeps its fields in separate storage. Every field write goes through `__newindex` to `fake.onEffect("field", obj, key, value)`. Every method call except getters goes through `fake.onEffect("call", obj, method, ...)`. Getters are `getID`, `getName`, `getPosition` and `getField`, and they are never reported.
+  - **Deletion:** after `delete()` or `deleteAllObjects()`, an object is marked deleted. Any later field write or method call on it increments `fake.deadTouches` and does nothing else. `scenetree.findObjectById(id)` and `scenetree.findObject(name)` return nil for it.
+  - **`fake.endMission(hooks)`** calls each function in `hooks`, then deletes every object added to `MissionGroup`.
+  - **`fake.onEffect`** defaults to a no-op; Task 4's recorder sets it.
+  - **The thunder fixture's fakes move here:** `loadJsonMaterialsFile`, the debug draw (`utils/debugDraw` / `debugDrawer`) and `Engine.Platform.getRuntime`, which returns `fake.runtime` and is advanced only by the harness.
+
+- [ ] **Step 1: Write the tests.**
+  - **`field writes reach the effect hook in order`:** write `numDrops` twice on one proxy. `fake.onEffect` sees two calls in order.
+  - **`deleted objects count touches`:** delete an object, write a field and call a method. `fake.deadTouches` is 2, and `findObjectById` returns nil.
+  - **`end mission runs the hooks before deleting the mission objects`.**
+- [ ] **Step 2:** Run them. Expect FAIL.
+- [ ] **Step 3:** Implement the proxies, deletion and `endMission`, and move the thunder fakes. Existing tests that read fields from fake objects keep working, because reads go to the separate storage.
+- [ ] **Step 4:** Run `make test`. Expect all tests to pass.
+- [ ] **Step 5: Commit** `Tests: scene objects as proxies with stable ids, dead-object touches and mission teardown`.
+
+### Task 4: Sorted ground-model writes and the client trace recorder
+
+**Files:**
+- Modify: `client/lua/ge/extensions/copsAndRobbers/surfaces.lua:50-58` and `:67-84`, `tests/env_stubs.lua` (a second alias)
+- Create: `tests/client_trace.lua`
+- Test: `tests/test_surfaces.lua`, `tests/test_harness.lua`
+
+**Interfaces:**
 - **Produces, in `tests/client_trace.lua`:**
-  - `clientTraceRun(scenario) -> string[]`, which boots through `scenario.entry`: `"copsAndRobbers"` today, `"arcade"` from Task 8;
-  - `clientTraceCheck(name, scenario)`, which compares with `tests/client_traces/<name>.txt` and writes the file only when `RECORD_CLIENT_TRACES=1`.
-- **What's recorded,** one line per effect, numbers to 4 decimals, in call order:
-  - every effect listed under the spec's "What's recorded";
-  - proxy field writes;
-  - method calls on created objects, including `play`, `setVolumePitchCT`, emitter fields and debug draws.
-- **Scenario names:** `clear_day`, `rain_night`, `thunderstorm`, `new_sky`, `spectator`, `mission_end`, `server_leave`, `unload`, matching the spec's eight.
+  - **`clientTraceRun(scenario) -> string[]`.** It sets `fake.onEffect` and wraps the global fakes *before* booting.
+  - **Booting:** it boots `scenario.entry`, which is `"copsAndRobbers"` until Task 11, through `extensions.load`.
+  - **Ticking:** `env.tick` calls `onUpdate` on each loaded extension, in the order they were loaded.
+  - **Lines:** one per effect, in call order, with numbers formatted `%.4f`. The effects are:
+    - `core_environment` setters and `enableChanges`;
+    - `be:setGroundModel`, `be:setGroundWind` and `be:queueAllObjectLua`;
+    - `createObject`, `MissionGroup:addObject`, `registerObject` and deletes;
+    - proxy field writes and calls;
+    - debug draws;
+    - `TriggerServerEvent`, `guihooks.trigger` and `ui_message`.
+- **Produces `clientTraceCheck(name, scenario)`:** it compares against `tests/client_traces/<name>.txt`, and writes the file only when `RECORD_CLIENT_TRACES=1`.
 
-- [ ] **Step 1: Write the failing test** `surfaces restore writes parents and aliases in sorted order` in `tests/test_surfaces.lua`:
-  - models `b`, `a` and `c`, where `a` has aliases `a2` and `a1`;
-  - blend wet, then `restore()`;
-  - assert the `be:setGroundModel` names in order: `a`, `a1`, `a2`, `b`, `c`.
-- [ ] **Step 2:** Run it three times in fresh processes. Expect at least one FAIL (the order varies between processes).
-- [ ] **Step 3:** Sort the names in `surfaces.restore` and in `pushModels`'s alias loop (`surfaces.lua:50-58`, `:67-84`). `drop` stays discard-only.
-- [ ] **Step 4:** Run `make test`. Expect PASS.
-- [ ] **Step 5:** Write `tests/client_trace.lua` and the eight scenarios in `tests/test_client_traces.lua`, each per the spec's list:
-  - `new_sky` includes a setup with no sky, followed by `cnr_sky`;
-  - `unload` covers mid-round and during the round-end blend;
-  - `thunderstorm` covers flashes on, then off through the settings action.
-- [ ] **Step 6:** Check the traces are deterministic: run `RECORD_CLIENT_TRACES=1 lua tests/run.lua tests/test_client_traces.lua` three times in fresh processes, and diff the files between runs. Expect no difference. A difference is an ordering bug to fix with the same sorting approach before recording; report each one.
-- [ ] **Step 7:** Record once, then run `make test`. Expect PASS, with `test_client_traces` comparing against the files.
-- [ ] **Step 8:** Commit: `Client traces: eight condition scenarios recorded before the split`.
+- [ ] **Step 1: Write the tests.**
+  - **`surfaces restore writes parents and aliases in sorted order`:**
+    - add a second alias `ASPHALT_SMOOTH` of `ASPHALT` to the fake models;
+    - blend rain, then clear the recorded writes;
+    - call `restore()`;
+    - assert the `setGroundModel` names come in this order: each parent in ascending name order, and each parent followed by its aliases in ascending name order;
+    - in particular, `ASPHALT` comes directly before `ASPHALT_SMOOTH`, then `CONCRETE`;
+    - the list is non-empty and contains `ASPHALT`.
 
-### Task 4: Server condition modules move to `arcade/`, grounding stays in the game
+    It may pass by chance before the change. Run it in three fresh processes and report each result.
+  - **`the recorder writes two numDrops writes as two lines`:** with a proxy, through `clientTraceRun`.
+- [ ] **Step 2:** Run them. Expect the recorder test to fail. Report the sorted test's results.
+- [ ] **Step 3:** Sort the parent names in `restore`, and each parent's alias names in `pushModels`. `drop` stays discard-only.
+- [ ] **Step 4:** Run `make test`. Expect all tests to pass.
+- [ ] **Step 5: Commit** `Sorted ground-model writes; a client trace recorder over the engine fakes`.
+
+### Task 5: The eight client traces, recorded against today's code
+
+**Files:**
+- Create: `tests/test_client_traces.lua`, `tests/client_traces/{clear_day,rain_night,thunderstorm,new_sky,spectator,mission_end,server_leave,unload}.txt`
+
+**Interfaces:**
+- **Consumes:** Task 4's recorder.
+- **Scenarios:** as in the spec's list. In `mission_end` and `server_leave`, nothing is dispatched after the hook.
+
+- [ ] **Step 1: Write the eight scenarios.** Each scenario also asserts that its trace contains its key effects, so an empty recording fails:
+  - **`thunderstorm`:**
+    - a `cnr_lightningClock` request and reply round trip;
+    - a bolt object (`cnr_lightning_bolt_`);
+    - a glow draw;
+    - after the `lightning` setting is turned off, a `play` call on a `cnr_thunder_` emitter.
+  - **`rain_night`:** two `numDrops` writes with different values, and a roof-covered volume change.
+  - **`new_sky`:** a setup with no sky, then `cnr_sky` snow, applied.
+  - **`unload`:** effects from `leaveServer()` (an environment write and rain deletes), both mid-round and during the round-end blend.
+- [ ] **Step 2:** Record: run `RECORD_CLIENT_TRACES=1 lua tests/run.lua tests/test_client_traces.lua` three times in fresh processes, and diff the files between runs.
+  - **Expected:** no difference.
+  - **A difference** is an ordering bug. Fix it with the same sorting approach, report it as a fix, and record again.
+- [ ] **Step 3:** Run `make test`. Expect all tests to pass, with the traces compared.
+- [ ] **Step 4: Commit** `Client traces: eight condition scenarios recorded before the split`.
+
+### Task 6: Server condition modules move to `arcade/`; grounding stays in the game
 
 **Files:**
 - Move: `server/CopsAndRobbers/cnr/{sky,weather,climate,strikeSchedule}.lua` → `server/CopsAndRobbers/arcade/`
 - Create: `server/CopsAndRobbers/cnr/grounding.lua`
-- Modify: `cnr/round.lua`, `cnr/game.lua`, `cnr/helicopter.lua`
-- Modify the client symlink `client/lua/ge/extensions/copsAndRobbers/strikeSchedule.lua`: its target becomes `../../../../../server/CopsAndRobbers/arcade/strikeSchedule.lua`
+- Modify: `cnr/round.lua:430` and `:466`, `cnr/game.lua`
+- Modify the symlink `client/lua/ge/extensions/copsAndRobbers/strikeSchedule.lua`: its target becomes `../../../../../server/CopsAndRobbers/arcade/strikeSchedule.lua`
 - Modify: `tests/test_sky.lua`, `test_weather.lua`, `test_climate.lua`, `test_client.lua:5737`, `test_harness.lua`, `tests/release_test.sh:251-253`
 
 **Interfaces:**
-- **Produces:**
-  - `arcade.sky.pick(cfg, random, window, year) -> s`
-  - `arcade.weather.build(s, cfg, random, window)`
-  - `arcade.weather.climate(s, cfg, random, window)`
-  - `arcade.weather.endAt(window) -> seconds`
-  - `arcade.weather.releaseAt(window) -> window.releaseAt`
-- **Window:** `window = { releaseAt = number, limit = number|nil }`.
-- **`cnr.grounding.at(s, t) -> weatherKey|nil`:** today's `weather.groundedAt` body, using `arcade.weather.at` and `arcade.weather.CHANGE_SECONDS`.
-- **`cnr.game` builds the window** as `{ releaseAt = cfg.runnerCountdownSeconds + cfg.headStartSeconds, limit = cfg.roundTimeLimitSeconds }`.
+- **Produces, in `arcade.sky` and `arcade.weather`:**
+  - `arcade.sky.pick(cfg, random, window, year) -> s`;
+  - `arcade.weather.build(s, cfg, random, window)`;
+  - `arcade.weather.climate(s, cfg, random, window)`;
+  - `arcade.weather.releaseAt(window) -> window.releaseAt`;
+  - `arcade.weather.endAt(window) -> releaseAt + min((limit and limit > 0) and limit or HORIZON_SECONDS, HORIZON_SECONDS)`.
+- **The window:** `window = { releaseAt = number, limit = number|nil }`. `weather.build` keeps seeding its own source from `s.weatherSeed`.
+- **Produces `cnr.grounding.at(s, t) -> weatherKey|nil`:** today's `weather.groundedAt`, using `arcade.weather.at` and `CHANGE_SECONDS`.
+- **The game's window:** `cnr.game` builds it as `{ releaseAt = cfg.runnerCountdownSeconds + cfg.headStartSeconds, limit = cfg.roundTimeLimitSeconds }`.
 
-- [ ] **Step 1: Write the failing tests:**
-  - `window: zero limit means the horizon` (`test_weather.lua`):
-    - `endAt({releaseAt = 10, limit = 0}) == 10810`;
-    - `nil` → `10810`;
-    - `600` → `610`;
-    - `604800` → `10810`;
-    - `-5` → `10810`.
-  - `grounding moved to the game keeps today's cases` (`test_weather.lua`): today's `groundedAt` cases, run against `require("cnr.grounding").at`. Fog to snow grounds at once; storm to rain keeps `storm` for 60 s.
-  - `arcade sky and weather pick the same sky as before` (`test_sky.lua`):
-    - before moving anything, run today's `cnr.sky.pick(cfg, weather.seeded(42), 2026)` once, with a weather-changes config and a 600 s limit;
-    - paste its result (time, weather, date, changes, temps, gameStart, releaseAt, seeds) into the test as literal expectations;
-    - the test asserts that `require("arcade.sky").pick(cfg, weather.seeded(42), window, 2026)` equals them;
-    - add a second case with weather changes off and a limit of 0 (Review Focus 5).
-  - In `test_harness.lua`: `require("arcade.sky").pick` is a function; requiring `"arcade/sky"` errors with "module not found" until Task 7.
-- [ ] **Step 2:** Run them. Expect FAIL.
-- [ ] **Step 3:** Move the modules with `git mv`, then:
-  - thread `window` through `pick`, `build`, `climate`, `releaseAt` and `endAt`, keeping the `(limit and limit > 0)` check;
-  - take the lightning defaults from `require("arcade.settings").GLOBAL.DEFAULTS`;
-  - move `groundedAt` to `cnr/grounding.lua`, and point `round.lua:430` and `:466` at it.
-- [ ] **Step 4:** Update `tests/release_test.sh` into two pairs:
-  - `copsAndRobbers/strikeSchedule.lua` ↔ `server/.../arcade/strikeSchedule.lua`;
-  - `copsAndRobbers/groundingWeather.lua` ↔ `server/.../cnr/groundingWeather.lua`.
-- [ ] **Step 5:** Run `make test`, `make package`, `grep -rn 'require("cnr' server/CopsAndRobbers/arcade/`, and the golden gate. Expect all pass, the grep empty, and the traces identical, server and client.
-- [ ] **Step 6:** Commit: `Server round conditions move to arcade with the timeline as input; grounding stays in the game`.
+- [ ] **Step 1: Before moving anything, capture today's results.**
+  - **Source of randomness:** use `rng` from `tests/test_sky.lua:5-11`, which honours `random(m, n)`.
+  - **Config A:** merged defaults with `timeOfDay = "day"`, `weather = "rain"`, `weatherChanges = true` and `roundTimeLimitSeconds = 600`.
+  - **Config B:** merged defaults with `timeOfDay = "night"`, `weather = "clear"`, `weatherChanges = false` and `roundTimeLimitSeconds = 0`.
+  - **Capture:** run today's `cnr.sky.pick(cfg, rng(0.5, 2), 2026)` for each, and paste each result into the test as a literal table.
+  - **Sanity check:** for A, the captured `weather` is `"rain"`, `#changes > 0` and `temps` isn't nil.
+- [ ] **Step 2: Write the failing tests.**
+  - **`arcade sky picks the same sky as before`:** a deep equality of `require("arcade.sky").pick(cfg, rng(0.5, 2), window, 2026)` with each literal.
+  - **`window: zero limit means the horizon`:** for `releaseAt = 10`, the limits `0`, `nil`, `600`, `604800` and `-5` give `10810`, `10810`, `610`, `10810` and `10810`.
+  - **`grounding moved to the game keeps today's cases`:** today's `groundedAt` cases from `test_weather.lua`, run against `require("cnr.grounding").at`.
+  - **In `test_harness.lua`:** `require("arcade.sky").pick` is a function.
+- [ ] **Step 3:** Run them. Expect FAIL.
+- [ ] **Step 4: Make the move.**
+  - `git mv` the four modules.
+  - Thread `window` through `pick`, `build`, `climate`, `releaseAt` and `endAt`.
+  - Take the lightning defaults from `require("arcade.settings").GLOBAL.DEFAULTS`.
+  - Create `cnr/grounding.lua`, and point `round.lua:430` and `:466` at it.
+  - Retarget the symlink.
+  - Turn `tests/release_test.sh` into two pairs: the ZIP's `copsAndRobbers/strikeSchedule.lua` against `server/CopsAndRobbers/arcade/strikeSchedule.lua`, and the ZIP's `copsAndRobbers/groundingWeather.lua` against `server/CopsAndRobbers/cnr/groundingWeather.lua`.
+- [ ] **Step 5:** Run `make test` and `make package`, and the golden gate. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 6: Commit** `Server round conditions move to arcade with the timeline as input; grounding stays in the game`.
 
-### Task 5: `ctx.conditions`, the server conditions service
+### Task 7: `ctx.conditions`: the round's sky and the lightning clock on the server
 
 **Files:**
 - Create: `server/CopsAndRobbers/arcade/conditions.lua`
-- Modify: `server/CopsAndRobbers/main.lua` (construction and the `cnr_lightningClock` registration), `arcade/cycle.lua` (`ctx.round:finish` drops the round's sky), `cnr/game.lua`
-- Test: `tests/test_arcade_conditions.lua`, plus the existing clock tests in `tests/test_main.lua:782-841`
+- Modify: `server/CopsAndRobbers/main.lua`, `arcade/cycle.lua` (`ctx.round:finish`), `cnr/game.lua`, `tests/test_arcade_cycle.lua` (its fixture), `tests/test_contract.lua` (its cycle construction)
+- Test: `tests/test_arcade_conditions.lua`, `tests/test_main.lua:782-841` (unchanged)
 
 **Interfaces:**
-- Consumes: `arcade.sky`, `arcade.strikeSchedule`, `ctx.roster`, `ctx.messages`, `ctx.clock`, and the cycle's state.
-- **Produces, in `arcade/conditions.lua`:** `conditions.new(services) -> c`, where `services = { messages, roster, clock, state = function() -> "lobby"|"round"|"results" }`, with:
-  - `c:pick(cfg, window, year?) -> s`
-  - `c:payload(s, cfg, clock) -> table`
-  - `c:reroll(s, cfg, window) -> s2`: one draw plus up to 10 retries for a different time or weather
-  - `c:startLightning(s, audience)`: sets the timer and cursor, and stores `s` and `audience` as the current round's
-  - `c:tickLightning(s, runnerPos, gridPos, audience)`: the origin order is `runnerPos`, `s.lastOrigin`, `gridPos`, `{0,0,0}`, and only a non-nil `runnerPos` updates `lastOrigin`; it sends `cnr_lightningPositions` to `audience`
-  - `c:onClockRequest(pid, data)`: today's checks, in order; the active-round check is `services.state() == "round"`, and the practice check is `audience ~= -1 and pid ~= audience`
-  - `c:finish()`: drops the stored sky and audience
-- **`main.lua`:** `MP.RegisterEvent("cnr_lightningClock", "cnrOnLightningClock")`, calling `ctx.conditions:onClockRequest`. `cnr.game`'s manifest drops `cnr_lightningClock`.
-- **`ctx.round:finish`** calls `ctx.conditions:finish()` before `roundFinished`.
+- **Produces `conditions.new(services) -> c`.** `services = { messages, roster, clock, state = function() -> "lobby"|"round"|"results" }`. It has these methods:
+  - `c:pick(cfg, window, year?) -> s`;
+  - `c:payload(s, cfg, clock) -> table`;
+  - `c:reroll(s, cfg, window, random?) -> s2`: one draw plus up to 10 retries while time and weather both equal `s`'s. It returns the last draw;
+  - `c:startLightning(s, audience)`: sets `s.lightningTimer` and `s.strikeCursor`, and stores `s` and `audience` as the current round's;
+  - `c:tickLightning(s, focusPos, startPos, audience)`: today's `announceLightning`. The origin order is `focusPos`, `s.lastOrigin`, `startPos`, `{x=0,y=0,z=0}`; only a non-nil `focusPos` updates `s.lastOrigin`. It sends `cnr_lightningPositions` to `audience`;
+  - `c:onClockRequest(pid, data)`: today's checks, in this order:
+    1. the stored sky has a timer;
+    2. `services.state() == "round"`;
+    3. `roster:players()[pid]`;
+    4. `audience == -1` or `pid == audience`;
+    5. the seed matches;
+    6. the id is finite.
 
-- [ ] **Step 1: Write the failing tests in `tests/test_arcade_conditions.lua`:**
-  - `tick uses the runner, then the last origin, then the grid`:
-    - runner at (100, 0, 0) → strikes around (100, 0, 0);
-    - next tick with a nil runner → still (100, 0, 0);
-    - fresh state with a nil runner and grid (5, 5, 0) → (5, 5, 0).
-  - `the clock reply needs the round state, roster, audience, seed and finite id`: one case each for state results, a pid not in the roster, the practice audience 3 with pid 4, a wrong seed, and an id of `math.huge`. Each gets no send. A valid request gets `{seed, id, elapsed}`.
-  - `finish drops the round so a late request gets no reply`.
-  - `reroll returns a different sky within eleven draws`.
-  - `a spectator's clock request during practice gets no reply` (`test_main.lua`, Review Focus 3).
-- [ ] **Step 2:** Run them. Expect FAIL.
-- [ ] **Step 3:** Implement the service. Then switch `cnr/game.lua` to it at the spec's table points:
-  - `game:start`;
-  - the setup and spectate effects;
-  - the countdown effect;
-  - `game:tick`;
-  - `gameCommands.sky`, which stores `current.sky = ctx.conditions:reroll(...)` before sending `cnr_sky`.
+    The reply is `cnr_lightningClock {seed, id, elapsed}`;
+  - `c:finish()`: drops the stored sky and audience.
+- **`main.lua`:**
+  1. `local cycle`;
+  2. `local conditions = require("arcade.conditions").new({ messages = messages, roster = roster, clock = clock, state = function() return cycle:state() end })`;
+  3. `conditions` is added to the cycle's services;
+  4. `cycle = ...`;
+  5. `MP.RegisterEvent("cnr_lightningClock", "cnrOnLightningClock")`, calling `ctx.conditions:onClockRequest`.
+
+  `cnr.game`'s manifest drops `cnr_lightningClock`.
+- **`ctx.round:finish`** calls `ctx.conditions:finish()` before `roundFinished`. The cycle test fixture and `test_contract.lua` pass a conditions service built the same way.
+
+- [ ] **Step 1: Write the failing tests in `tests/test_arcade_conditions.lua`.** They use a fixed timer (`elapsed = 10`), `lightningSeed = 7`, and a controlled `strikeSchedule.between` stub that returns one strike, `{id = 1, at = 10.5, bearing = 90, range = 100}`.
+  - **`tick uses the focus, then the last origin, then the start, then the origin`:**
+    - focus (1000, 0, 0) → the strike is at (1100, 0, 0);
+    - the next tick with a nil focus → (1100, 0, 0);
+    - a fresh sky with a nil focus and start (500, 500, 0) → (600, 500, 0);
+    - with neither → (100, 0, 0).
+  - **`the clock reply needs each check`:** one rejected case per check, plus a valid request that gets `{seed = 7, id = 3, elapsed = 10}`.
+  - **`finish drops the round so a late request gets no reply`.**
+  - **`reroll stops at the first different sky` and `reroll returns the eleventh draw when all match`:** with a controlled `random` sequence.
+  - **Pin:** the existing practice clock tests at `tests/test_main.lua:782-841` keep passing unchanged.
+- [ ] **Step 2:** Run them. Expect FAIL, except the pins.
+- [ ] **Step 3: Implement the service.** Move `announceLightning`'s body into `tickLightning`, and the clock handler's checks into `onClockRequest`. Then switch `cnr/game.lua` at the spec's server table points:
+  - `game:start`: `ctx.conditions:pick`;
+  - the setup and spectate effects: `payload`;
+  - the countdown effect: `startLightning` and `tickLightning`, before `cnr_countdown` is sent;
+  - `game:tick`: `tickLightning`, with `focusPos` = the runner's position and `startPos` = `current.startGrid[1].pos`;
+  - `gameCommands.sky`: `current.sky = ctx.conditions:reroll(...)`, then send `cnr_sky`.
 
   Delete `game:announceLightning` and `clientEvents.cnr_lightningClock`.
-- [ ] **Step 4:** Run `make test` and the golden gate. Expect all pass, the clock tests in `test_main.lua:782-841` unchanged, and the traces identical.
-- [ ] **Step 5:** Commit: `The manager runs the round's sky and answers the lightning clock`.
+- [ ] **Step 4:** Run `make test` and the golden gate. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 5: Commit** `The manager runs the round's sky and answers the lightning clock`.
 
-### Task 6: Pure client condition modules move to `arcade/`
+### Task 8: The forecast's helicopter text moves to the HUD
 
 **Files:**
-- Move to `client/lua/ge/extensions/arcade/`: `skyChanges`, `wind`, `surfaces`, `rain`, `strikes`, `thunderClips`, `lightningScene`, `streetLights` and `units`, plus the `strikeSchedule` symlink. Its target becomes `../../../../../server/CopsAndRobbers/arcade/strikeSchedule.lua`, at the same depth.
+- Modify: `client/lua/ge/extensions/copsAndRobbers/skyChanges.lua:56-83`, `copsAndRobbers/sky.lua` (`forecast`), `copsAndRobbers/hudfeed.lua:209`
+- Test: `tests/test_sky_changes.lua`, `tests/test_sky_client.lua:1159`, `tests/test_client.lua`
+
+**Interfaces:**
+- **Produces:** `skyChanges.forecast(p, t) -> { text, from, to } | nil`, with today's selection and suppression rules. There is no `heli` field and no `heliOn` parameter. `M.GROUNDED` leaves `skyChanges`.
+- **`hudfeed`** builds `heli` from `copsAndRobbers/groundingWeather`, using `from` and `to`, when the helicopter is on. The result is today's text.
+
+- [ ] **Step 1: Write the failing test** `the forecast gives from and to without helicopter text` in `tests/test_sky_changes.lua`. For today's rain-to-storm fixture it returns `text`, `from == "rain"`, `to == "storm"` and no `heli`. Today's `nil` cases are kept.
+- [ ] **Step 2: Move the helicopter cases.** Take the grounded, returning and helicopter-off cases from `test_sky_changes.lua` (around `:105`) and `test_sky_client.lua:1159`. They become `hudfeed adds the helicopter text to the forecast` in `tests/test_client.lua` (pin: the HUD text is today's).
+- [ ] **Step 3:** Run them. Expect the new forecast test to fail and the pins to pass.
+- [ ] **Step 4:** Implement.
+- [ ] **Step 5:** Run `make test`. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 6: Commit** `The forecast gives from and to; the HUD adds the helicopter text`.
+
+### Task 9: Client modules without state move to `arcade/`
+
+**Files:**
+- Move to `client/lua/ge/extensions/arcade/`: `skyChanges`, `wind`, `surfaces`, `rain`, `strikes`, `thunderClips`, `lightningScene`, `streetLights`, `units`, and the `strikeSchedule` symlink. The symlink's target becomes `../../../../../server/CopsAndRobbers/arcade/strikeSchedule.lua`.
 - Create: `client/lua/ge/extensions/arcade/roof.lua`, holding `roofed`, `new`, `step`, `RANGE`, `SPREAD` and `CHECKS_TO_SWITCH`, moved from `copsAndRobbers/shelter.lua`
-- Modify: `copsAndRobbers/shelter.lua` (keeps `inSight`; requires `arcade/roof` for `new` and `step`), `copsAndRobbers/hudfeed.lua` (the helicopter forecast text), `hud.lua`, `copsAndRobbers/sky.lua` and `lightning.lua` (their requires only), and `copsAndRobbers.lua` (its requires)
-- Modify: the 18 test files under the spec's "Tests: one module name, two sides"; `tests/release_test.sh` (the `strikeSchedule` pair now reads `arcade/strikeSchedule.lua`)
+- Modify:
+  - `copsAndRobbers/shelter.lua` keeps `inSight`, and requires `arcade/roof` for `new` and `step`;
+  - the requires in `copsAndRobbers/{sky,lightning,hud,hudfeed,groundSight,heli}.lua` and `copsAndRobbers.lua`;
+  - `tests/release_test.sh`: the `strikeSchedule` pair now reads the ZIP's `lua/ge/extensions/arcade/strikeSchedule.lua`.
+- Modify tests:
+  - the requires in `test_rain.lua`, `test_surfaces.lua`, `test_wind.lua`, `test_strikes.lua`, `test_thunder_clips.lua`, `test_lightning_scene.lua`, `test_street_lights.lua`, `test_units.lua`, `test_sky_changes.lua`, `test_shelter.lua` and `test_heli_client.lua`;
+  - and the `package.loaded` names they clear.
 
 **Interfaces:**
-- **Produces:** `arcade/skyChanges.forecast(p, t) -> { {at, from, to, text}... }`, without helicopter text and without `M.GROUNDED`.
-- **`copsAndRobbers/hudfeed`** builds today's lines by adding "(helicopter grounded)" or "(helicopter returns)" from `copsAndRobbers/groundingWeather`, using each entry's `from` and `to`.
-- **Every other function** keeps its name and signature under the new module name.
+- **Every function** keeps its name and signature under its new module name.
 
-- [ ] **Step 1: Move the forecast assertions:**
-  - keep `from` and `to` cases in `tests/test_sky_changes.lua`;
-  - move the grounded, returning and helicopter-off text cases from `test_sky_changes.lua:105` and `test_sky_client.lua:1159` into a new `hudfeed forecast adds the helicopter text` in `tests/test_client.lua`.
+- [ ] **Step 1:** Make the moves with `git mv`. Recreate the symlink, split out `roof.lua`, and update every require and `package.loaded` name listed above.
+- [ ] **Step 2:** Run these checks:
+  - `make test`;
+  - `make package`;
+  - `luajit -bl` on each moved or changed client file;
+  - `grep -rn 'copsAndRobbers/' client/lua/ge/extensions/arcade/`.
 
-  Run it. Expect FAIL, because `hudfeed` doesn't add the text yet.
-- [ ] **Step 2:** Make the moves with `git mv`, recreate the symlink, split `shelter`, and update every require. Have `hudfeed` add the text.
-- [ ] **Step 3:** Run `make test`, `make package`, `luajit -bl` on each moved or changed client file, and `grep -rn 'require("copsAndRobbers/' client/lua/ge/extensions/arcade/`. Expect all pass, the grep empty, and the traces identical, server and client.
-- [ ] **Step 4:** Commit: `Pure client condition modules move to arcade; the forecast's helicopter text moves to the HUD`.
+  Expect everything to pass, the grep to be empty, and both trace sets to be identical.
+- [ ] **Step 3: Commit** `Client condition modules without state move to arcade`.
 
-### Task 7: The `arcade` client extension owns the sky and lightning services
+### Task 10: Sky, lightning and the strike clock move to `arcade/`
 
 **Files:**
-- Move: `copsAndRobbers/sky.lua`, `lightning.lua` and `strikeClock.lua` → `arcade/`
-- Create: `client/lua/ge/extensions/arcade.lua`, `client/scripts/arcade/modScript.lua`
-- Delete: `client/scripts/copsAndRobbers/modScript.lua`
-- Modify: `copsAndRobbers.lua`, `copsAndRobbers/{traffic,hudfeed,sightConditions,groundSight}.lua` (requires), `tests/client_trace.lua` (the `"arcade"` entry), `tests/client_stubs.lua` (`bootClient` loads `arcade`)
-- Test: `tests/test_arcade_client.lua`
+- Move: `copsAndRobbers/{sky,lightning,strikeClock}.lua` → `client/lua/ge/extensions/arcade/`
+- Modify:
+  - `strikeClock`'s sender;
+  - the requires in `copsAndRobbers.lua`, `copsAndRobbers/{traffic,hudfeed,sightConditions}.lua`;
+  - `tests/test_harness.lua`, which gets the spec's pair test.
+- Modify tests: the requires and `package.loaded` names in `test_sky_client.lua:4`, `test_lightning.lua:16-18`, `:69-70` and `:82-84`, `test_sight_conditions.lua:2`, `test_rain.lua:9`, and `test_client.lua:5724` and `:5747`.
 
 **Interfaces:**
-- **Produces the `arcade` extension** (global `arcade`), with `M.conditions`:
-  - `apply(p, prep)`, `startClock(seconds)` and `update(dt) -> change|nil`; `update` reads the visual tail from its own lightning state;
-  - `lightningStep(flashes)`: today's `lightningFrame` plus `lightning.tick`;
-  - `hideLightning()`, `clearLightning()`, `restore(immediate)`, `drop()` and `reset()`. `reset()` clears lightning, then calls `restore(true)`;
-  - the readers `label`, `prepLabel`, `weather`, `weatherBlend`, `isNight`, `isBadWeather`, `forecast`, `WEATHER` and `roofedAt`;
-  - `setGameHooks({ gate = fn() -> bool, onSky = fn(payload) })` and `clearGameHooks()`.
-- **The manager registers** `cnr_sky`, `cnr_lightningPositions` and `cnr_lightningClock` with the source `"arcade"`. `cnr_sky` calls `gate` under `pcall` and applies only when it returns true, then calls `onSky(decoded)` under `pcall`. With no hooks registered, nothing is applied.
-- **`strikeClock`** sends through `TriggerServerEvent` directly.
-- **`arcade.onExtensionLoaded`** runs `extensions.load("copsAndRobbers")`, then `setExtensionUnloadMode("copsAndRobbers", "manual")`.
-- **The game calls `arcade.conditions`** at each point of the spec's client table, in the same order and with the same gates. `onSky` keeps today's traffic weather, prep line and "New sky" event.
+- **`arcade/strikeClock`** sends through a local sender: `if TriggerServerEvent then TriggerServerEvent("cnr_lightningClock", jsonEncode(payload)) end`. That is today's `game.sendServer` behaviour.
 
-- [ ] **Step 1: Write the failing tests in `tests/test_arcade_client.lua`:**
-  - `arcade loads the game`: `bootClient()` → `extensions.isExtensionLoaded("copsAndRobbers")`.
-  - `a sky with no gate is not applied`, and `a sky whose gate throws is not applied and is logged`.
-  - `the gate and listener see today's state`: a setup with no sky, then `cnr_sky` snow → applied, and the listener's payload has `weather == "snow"`.
-  - `strike clock requests go straight to the server`.
+- [ ] **Step 1: Write the tests.**
+  - **`slash and dot arcade modules are each side's own`,** in `test_harness.lua`, in one test: `require("arcade/sky").apply` and `.restore` are functions, and `require("arcade.sky").pick` and `.payload` are functions.
+  - **`the strike clock sends an encoded request and nothing when offline`:** with `jsonEncode` stubbed to add a marker, the sent data carries the marker. With `TriggerServerEvent` nil, no error is raised.
 - [ ] **Step 2:** Run them. Expect FAIL.
-- [ ] **Step 3:** Implement. Switch `tests/client_trace.lua` scenarios to `entry = "arcade"`.
-- [ ] **Step 4:** Run `make test`, `make package` and `luajit -bl` on the changed files. Expect all pass, and the client traces identical through the new entry point.
-- [ ] **Step 5:** Commit: `The arcade client extension owns the sky and lightning and loads the game`.
+- [ ] **Step 3:** Make the moves with `git mv`, and update the requires and the sender.
+- [ ] **Step 4:** Run `make test`, `make package`, `luajit -bl` and the empty grep. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 5: Commit** `Sky, lightning and the strike clock move to arcade`.
 
-### Task 8: Handler ownership and lifecycle hooks that never throw
+### Task 11: The `arcade` extension loads the game and owns the condition services
 
 **Files:**
-- Modify: `copsAndRobbers.lua` (its 41 `AddEventHandler` calls at `:1193-1277` get the source `"copsAndRobbers"`; `onExtensionUnloaded`, `onClientEndMission`, `onBeamMPServerLeave`), `arcade.lua` (`onExtensionUnloaded`, `onClientEndMission`)
+- Create: `client/lua/ge/extensions/arcade.lua`, `client/scripts/arcade/modScript.lua` (exactly two lines: `load("arcade")` and `setExtensionUnloadMode("arcade", "manual")`, the pattern today's mod script uses)
+- Delete: `client/scripts/copsAndRobbers/modScript.lua`
+- Modify:
+  - `copsAndRobbers.lua`, which calls `arcade.conditions` at the spec's points;
+  - `tests/client_stubs.lua`: `bootClient` loads `arcade` through `extensions.load`, sets `env.M = copsAndRobbers` (the game, for existing tests) and `env.manager = arcade`;
+  - `tests/client_trace.lua`: `entry = "arcade"`.
 - Test: `tests/test_arcade_client.lua`
 
 **Interfaces:**
-- **The game's three hooks:**
-  1. `RemoveEventHandler` for each of its events with the source `"copsAndRobbers"`;
+- **Produces `arcade.conditions`:**
+  - **Round calls:** `apply(p, prep)`, `startClock(seconds)` and `update(dt) -> change|nil`. `update` gets the visual tail from its own lightning state.
+  - **Lightning:** `lightningStep(flashes)` is today's `lightningFrame` plus `lightning.tick`, on the manager's own lightning state. Also `hideLightning()` and `clearLightning()`.
+  - **Cleanup:** `restore(immediate)` and `drop()`. `reset()` does nothing when nothing is applied. Otherwise it calls `clearLightning()`, then `restore(true)`.
+  - **Readers:** `label`, `prepLabel`, `weather`, `weatherBlend`, `isNight`, `isBadWeather`, `forecast`, `WEATHER` and `roofedAt`.
+  - **Game hooks:** `setGameHooks({ gate, onSky })` and `clearGameHooks()`.
+- **The manager's own handlers:** it registers `cnr_sky`, `cnr_lightningPositions` and `cnr_lightningClock` with the source `"arcade"`.
+  - **`cnr_sky`:** calls `gate` under `pcall`, and applies only if it returns true. Then it calls `onSky(decoded)` under `pcall`. With no hooks registered, nothing is applied. An error is logged with the tag `arcade`.
+  - **The game drops those three registrations.**
+- **`arcade.onExtensionLoaded`:** `extensions.load("copsAndRobbers")`, then `setExtensionUnloadMode("copsAndRobbers", "manual")`.
+- **`arcade.onExtensionUnloaded`,** at its minimum in this task:
+  1. `setExtensionUnloadMode("copsAndRobbers", "auto")`;
+  2. `pcall(extensions.unload, "copsAndRobbers")`;
+  3. clear `^arcade/` from `package.loaded`.
+
+  The game's own unload hook still runs `leaveServer()`, so the `unload` trace stays identical.
+- **The game's calls into `arcade.conditions`** follow the spec's client table, with the same order and gates. Its `onSky` listener does today's traffic weather update, prep line and "New sky" event.
+
+- [ ] **Step 1: Write the failing tests in `tests/test_arcade_client.lua`.**
+  - **`arcade loads the game and marks it manual`:** after `bootClient()`, `extensions.isExtensionLoaded("copsAndRobbers")` is true and `env.manualExtensions` contains it.
+  - **`a sky with no hooks is not applied`.**
+  - **`a sky whose gate throws is not applied and is logged`.**
+  - **`after a setup with no sky a new sky is applied and the listener gets the payload`:** the listener's `weather` is `"snow"`.
+  - **`reset does nothing when nothing is applied`:** the recorder sees no effect lines.
+- [ ] **Step 2:** Run them. Expect FAIL.
+- [ ] **Step 3: Implement.**
+  - Build `arcade.conditions` as a thin layer over `arcade/sky` and `arcade/lightning`. It holds the lightning state, which used to be created by the game at `copsAndRobbers.lua:278`.
+  - Replace each `sky.` and `lightning.` call in `copsAndRobbers.lua` with the matching `arcade.conditions` call, at the same point.
+  - Register the gate (`active or spectating`) and the listener in the game's `onExtensionLoaded`.
+  - Swap the mod script, `bootClient` and the trace entry.
+- [ ] **Step 4:** Run `make test`, `make package` and `luajit -bl`. Expect everything to pass, and both trace sets to be identical through the new entry point.
+- [ ] **Step 5: Commit** `The arcade client extension owns the condition services and loads the game`.
+
+### Task 12: Handler ownership, protected game hooks and the full unload sequence
+
+**Files:**
+- Modify: `copsAndRobbers.lua` (its 38 remaining `AddEventHandler` calls in the registration block, and its `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave`), `arcade.lua`
+- Test: `tests/test_arcade_client.lua`
+
+**Interfaces:**
+- **The game's events, listed independently in the test:**
+  - 38 events: the 41 at today's `copsAndRobbers.lua:1193-1277`, less `cnr_sky`, `cnr_lightningPositions` and `cnr_lightningClock`;
+  - all registered with the source `"copsAndRobbers"`.
+- **The game's `onExtensionUnloaded`:**
+  1. `RemoveEventHandler(event, "copsAndRobbers")` for each of the 38;
   2. `arcade.conditions.clearGameHooks()`;
   3. today's body under `pcall`, logging an error with the tag `cnr`.
+- **The game's `onClientEndMission` and `onBeamMPServerLeave`:** today's body under `pcall`, logging an error. They don't detach anything.
 - **`arcade.onExtensionUnloaded`:**
   1. `setExtensionUnloadMode("copsAndRobbers", "auto")`;
   2. `pcall(extensions.unload, "copsAndRobbers")`;
-  3. log if `isExtensionLoaded` is still true;
-  4. clear `^copsAndRobbers/` from `package.loaded`;
+  3. log if `extensions.isExtensionLoaded("copsAndRobbers")` is still true;
+  4. clear `^copsAndRobbers` from `package.loaded`;
   5. `conditions.reset()`;
   6. `clearGameHooks()`;
-  7. remove its own handlers;
+  7. `RemoveEventHandler` for its own three events;
   8. clear `^arcade/`.
-- **`arcade.onClientEndMission`:** `conditions.drop()`.
 
-- [ ] **Step 1: Write the failing tests:**
-  - `after the game unloads no game handler answers`: fire each of the game's events → count 0. A `cnr_sky` before the reload isn't applied.
-  - `a reloaded game is fresh and has one handler per event` (Review Focus 2): reload arcade; every game event → count 1; `strikeClock` serial starts from 0.
-  - `unloading with a throwing game cleanup still resets the conditions`, during a thunderstorm round:
-    - the game is unregistered;
-    - the environment equals the saved state;
-    - grip is dry;
+- [ ] **Step 1: Write the failing tests.** Same-session reloads go through `env.manager.onExtensionUnloaded()` and `extensions.load("arcade")`, without calling `bootClient` again.
+  - **`after the game unloads no game handler answers`:** each of the 38 events has a count of 0, and a `cnr_sky` sent before the reload isn't applied.
+  - **`a reloaded game is fresh and has one handler per event`:**
+    - each of the 41 events has a count of 1;
+    - `env.handlerSources` shows `"copsAndRobbers"` for 38 of them and `"arcade"` for 3;
+    - `_G.copsAndRobbers` is a new table;
+    - the first strike-clock request after the reload has id 1.
+  - **`leave and rejoin keeps one handler per event` (pin):** after `onBeamMPServerLeave` on the same instances, `cnr_mode` gets the lobby working and each event has a count of 1.
+  - **`map change then round setup keeps one handler per event` (pin):** after `onClientEndMission`, then `cnr_roundSetup`.
+  - **`unloading with a throwing game cleanup still resets the conditions`:**
+    - inject an error inside the game's cleanup body during a thunderstorm round;
+    - the game ends up unregistered, with `pcall` and the engine's flow both finishing;
+    - the environment equals the saved state, and grip is dry;
     - no `cnr_precipitation`, `cnr_rain_sound`, `cnr_lightning_flash`, `cnr_lightning_bolt_*` or `cnr_thunder_*` object is left.
-  - `the game's hooks catch their own errors`: each of the three, with an injected error, returns normally.
-- [ ] **Step 2:** Run them. Expect FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `make test`. Expect all pass and the traces identical. The `unload` scenario is identical too, because handler calls aren't recorded effects.
-- [ ] **Step 5:** Commit: `Each extension owns its BeamMP handlers; the game's lifecycle hooks never throw`.
+  - **`each game hook returns normally when its body throws`.**
+- [ ] **Step 2:** Run them. Expect FAIL, except the pins.
+- [ ] **Step 3: Implement.**
+  - Add the source argument to each registration.
+  - Put each hook body in a local function called through `pcall`.
+  - Extend `arcade.onExtensionUnloaded` to the full sequence.
+- [ ] **Step 4:** Run `make test`. Expect everything to pass and both trace sets to be identical; handler calls aren't recorded effects.
+- [ ] **Step 5: Commit** `Each extension owns its BeamMP handlers; the game's lifecycle hooks never throw`.
 
-### Task 9: Mission end and stale lightning handles
+### Task 13: Mission end from either extension, and dead lightning handles
 
 **Files:**
-- Modify: `arcade/lightning.lua`, `arcade/sky.lua` (on a new round's apply, the lightning service drops dead handles), `arcade.lua`
+- Modify: `arcade/lightning.lua`, `arcade/lightningScene.lua` (each bolt segment keeps its object id), `arcade/sky.lua` (`apply` returns `newRound`), `arcade.lua` (`onClientEndMission`, `conditions.apply`)
 - Test: `tests/test_arcade_client.lua`, `tests/test_lightning.lua`
 
 **Interfaces:**
-- **Produces:** `lightning.dropDead(state)` removes handles for which `scenetree.findObjectById(id)` is nil, keeping each object's id at creation.
-- **The manager's `apply`** calls it when it starts a new round, not on a mid-round re-apply.
-- **`arcade.onClientEndMission` and `arcade.onExtensionUnloaded`** also call `streetLights.clear()`. The game's `groundSight.leaveMission` keeps calling it, as today.
+- **`arcade/sky.apply(p, prep) -> newRound`:** true when it starts a new round, which is `round == nil` at `sky.lua:247`.
+- **`lightning.dropDead(state)`:** drops every handle in `state` whose id no longer resolves through `scenetree.findObjectById`. That covers the flash, the bolt segments, the emitter slots and pending thunder. It calls nothing on them.
+- **`conditions.apply`:** calls `lightning.dropDead` when `newRound` is true.
+- **`arcade.onClientEndMission`:** `conditions.drop()`, then `arcade/streetLights.clear()`.
+- **`arcade.onExtensionUnloaded`:** also calls `streetLights.clear()`. The game's `groundSight.leaveMission` keeps calling it.
 
-- [ ] **Step 1: Write the failing tests:**
-  - `mission end during a locked blend writes the saved environment once in both hook orders` (Review Focus 4): run `fake.endMission({game, arcade})`, then the reverse, and expect the same effect lines.
-  - `a game that throws at mission end leaves no lightning on the next map`: a thunderstorm with live bolts; the game's cleanup body throws; `fake.endMission` deletes the `MissionGroup` objects; a new round's apply → no stale handle is touched and no object is left.
-  - `a mid-round new sky keeps lightning in flight` (Review Focus 1): bolts alive; `cnr_sky`; the same bolts remain and thunder still plays.
-  - `the manager clears the street-light index at mission end and unload`.
-- [ ] **Step 2:** Run them. Expect FAIL where behaviour is missing. Pins that already pass are reported as pins.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `make test`. Expect all pass and the traces identical.
-- [ ] **Step 5:** Commit: `Mission end resets the sky from either extension; lightning drops dead handles on a new round`.
+- [ ] **Step 1: Write the failing tests.**
+  - **Hook order at mission end.** For each of three fixtures, build two fresh, equivalent copies, and run `fake.endMission({game.onClientEndMission, arcade.onClientEndMission})` on one and the reverse order on the other. The fixtures are:
+    - rain applied;
+    - an unlocked restore blend;
+    - a locked restore blend.
 
-### Task 10: Acceptance checks, packaging and docs
+    For each fixture, assert:
+    - both orders give the same effect lines;
+    - the count of `core_environment.setState` writes: 0 for rain, 0 for the unlocked blend, 1 for the locked blend;
+    - the saved value written;
+    - the final `canChange()`.
+
+    Pin where today's code already does this, and report which.
+  - **`a game that throws at mission end leaves no lightning on the next map`:**
+    1. a thunderstorm with live bolts, the flash and a pending thunder;
+    2. the game's cleanup body throws;
+    3. `fake.endMission` deletes the `MissionGroup` objects;
+    4. a new round's `apply`, then one `update` and one `lightningStep`.
+
+    `fake.deadTouches` must be 0.
+  - **`the manager clears the street-light index at mission end and unload`.**
+- [ ] **Step 2:** Run them. Expect FAIL where the behaviour is missing.
+- [ ] **Step 3: Implement.**
+  - Record each object's id when it is created, in `lightning.lua` and `lightningScene.lua`.
+  - Add `dropDead`.
+  - Return `newRound` from `apply`.
+  - Wire the manager's hooks.
+- [ ] **Step 4:** Run `make test`. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 5: Commit** `Mission end resets the sky from either extension; lightning drops dead handles on a new round`.
+
+### Task 14: Acceptance checks, packaging and docs
 
 **Files:**
-- Modify: `tests/release_test.sh`, `docs/DEPENDENCIES.md` (the client manager, its services, handler ownership), `docs/FEATURES.md` (the three behaviour changes)
-- Create: `tests/condition_names_test.sh`, run by `make test`
+- Create: `tests/condition_names_test.sh`
+- Modify: `Makefile` (add `bash tests/condition_names_test.sh` to `test`), `tests/release_test.sh`, `docs/DEPENDENCIES.md`, `docs/FEATURES.md`
 
 **Interfaces:**
-- Consumes: the spec's "Automated acceptance" lists.
+- **Consumes:** the spec's "Automated acceptance" lists.
 
-- [ ] **Step 1: Write the failing checks:**
-  - **`tests/condition_names_test.sh`** greps the moved condition modules for `cnr`. These are server `arcade/{sky,weather,climate,strikeSchedule,conditions}.lua`, client `arcade/{sky,skyChanges,rain,surfaces,wind,lightning,lightningScene,strikes,strikeClock,thunderClips,streetLights,units,roof}.lua` and `arcade.lua`. It fails on any match outside the spec's allowed list.
+- [ ] **Step 1: Write the checks.**
+  - **`tests/condition_names_test.sh`,** on the moved condition modules:
+    - **The modules:** server `arcade/{sky,weather,climate,strikeSchedule,conditions}.lua`. Client `arcade/{sky,skyChanges,rain,surfaces,wind,lightning,lightningScene,strikes,strikeClock,thunderClips,streetLights,units,roof}.lua` and `arcade.lua`.
+    - **Names:** every `cnr` match outside the spec's allowed list fails, and so do `runner`, `cop` and `heli`.
+    - **Requires:** any `require("cnr` in server `arcade/` fails, and any `require("copsAndRobbers` in client `arcade/` or `arcade.lua` fails.
   - **`tests/release_test.sh`** checks that:
-    - the ZIP has `scripts/arcade/modScript.lua` and no `scripts/copsAndRobbers/modScript.lua`;
+    - the ZIP has `scripts/arcade/modScript.lua`, and no `scripts/copsAndRobbers/modScript.lua`;
     - it has `lua/ge/extensions/arcade.lua` and `copsAndRobbers.lua`;
-    - `arcade/strikeSchedule.lua` and `copsAndRobbers/groundingWeather.lua` are regular files equal to their server sources.
-- [ ] **Step 2:** Run them, fix what they find, and write the docs.
-- [ ] **Step 3:** Run `make test`, `make vuecheck`, `make package` and `make privacy`. Expect all pass, with both trace sets identical.
-- [ ] **Step 4:** Commit: `Acceptance checks for names and packaging; docs for the client manager`.
+    - `lua/ge/extensions/arcade/strikeSchedule.lua` and `copsAndRobbers/groundingWeather.lua` equal their server sources.
+- [ ] **Step 2:** Run them, then fix what they find.
+- [ ] **Step 3: Docs.**
+  - **`docs/DEPENDENCIES.md`:** the client manager, its services, and handler ownership.
+  - **`docs/FEATURES.md`:** the behaviour changes, from the spec's list and the task reports.
+- [ ] **Step 4:** Run `make test`, `make vuecheck`, `make package` and `make privacy`. Expect everything to pass and both trace sets to be identical.
+- [ ] **Step 5: Commit** `Acceptance checks for names, dependencies and packaging; docs for the client manager`.
 
 ### Controller wrap-up (not a task)
 
-- Each task gets its counterpart task review. The whole-branch review is run by both Codex and Claude, in parallel (maintainer rule for big changes).
-- The PR body gets a "Release notes" section listing the three behaviour changes.
-- The playtest runs the spec's six in-game checks, driven through MCP with one client. Merge after the maintainer's go.
+- **Reviews:**
+  - each task gets its counterpart task review;
+  - the whole-branch review is run by both Codex and Claude, in parallel, in rounds until no meaningful issue remains (the maintainer's rule for big changes).
+- **Release notes:** the PR body gets a "Release notes" section listing every behaviour change in the spec, plus the fixes reported by the tasks.
+- **Playtest and merge:**
+  - the playtest runs the spec's six in-game checks, driven through MCP with one client;
+  - merge after the maintainer's go.
