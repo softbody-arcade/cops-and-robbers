@@ -358,7 +358,7 @@ return function(helpers)
 
   group = "#73 rain"
   settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
-    weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1, badWeatherChancePercent = 0})
+    weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3, badWeatherChancePercent = 0})
   practice("cop", false)
   local nextRainCheck = 0
   poll("wet asphalt and rain objects", 20, function(ctx)
@@ -372,7 +372,7 @@ return function(helpers)
   end)
   go()
   ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?")
-  poll("weather changes from rain", 150, function(ctx)
+  poll("weather changes from rain", 270, function(ctx)
     local weather = arcade.conditions.weather()
     if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
       ctx.pass("weather change", "rain -> " .. weather)
@@ -390,7 +390,11 @@ return function(helpers)
   end)
 
   group = "#73 thunderstorm"
-  settings({weather = "thunderstorm", timeOfDay = "night", weatherChanges = false})
+  settings(function(s)
+    return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false,
+      weatherChangeMinMinutes = s.saved.weatherChangeMinMinutes, weatherChangeMaxMinutes = s.saved.weatherChangeMaxMinutes,
+      badWeatherChancePercent = s.saved.badWeatherChancePercent}
+  end)
   run("enable flashes", function(ctx)
     ctx.state.prefChanged = true
     flashes(true)
@@ -634,7 +638,10 @@ return function(helpers)
     local rows = ctx.state.sightRows
     local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
     ctx.note(text)
-    ctx.toast(text, 30)
+    local shown = {}
+    for i = math.max(1, #rows - 9), #rows do shown[#shown + 1] = rows[i] end
+    ctx.toast("Night sight, last " .. #shown .. " of " .. #rows .. " lines (all in the playtest notes): "
+      .. (#shown > 0 and table.concat(shown, "\n") or "none"), 30)
     if not ctx.state.hasSightProbe then
       nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
     end
