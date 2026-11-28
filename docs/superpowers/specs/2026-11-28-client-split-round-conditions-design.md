@@ -19,7 +19,7 @@ Moving them gives the client a manager extension with real services in it. #110 
 
 ## Goals
 
-- **A client manager extension, `arcade`.** It is the only extension a mod script loads, and it loads `copsAndRobbers`. In 2.x there is one game, so the name is fixed.
+- **A client manager extension, `arcade`.** The mod script registers it for loading, and it loads `copsAndRobbers`. In 2.x there is one game, so the name is fixed.
 - **Round conditions are manager services on both sides.**
   - **Server:** `arcade.sky`, `arcade.weather`, `arcade.climate` and `arcade.strikeSchedule`, plus a conditions service on `ctx`.
   - **Client:** the sky, weather changes, rain, ground grip, wind, the strike clock, lightning, street lights, temperature units and the roof check, all under `arcade/`.
@@ -60,7 +60,7 @@ The maintainer's, on #73 (2026-11-28):
    - This mirrors the server's `ctx`.
 3. **The roof check moves to the manager.** Rain needs it. The game's sight reach (`shelter.inSight`) stays with the game. This refines the seam map, which listed shelter as game.
 4. **The manager loads the game, never the other way round.**
-   - Only the manager's mod script loads an extension at start-up.
+   - Only the manager's mod script registers an extension for loading at start-up.
    - A game extension never loads itself, so a game's ZIP can sit next to other games' ZIPs.
 5. **One ZIP until 3.0.0.** `CopsAndRobbers.zip` carries both extensions. At 3.0.0, arcade-base builds `Arcade.zip`.
 6. **The world-change registry moves to #110.**
@@ -117,10 +117,10 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 
 **Loading and unloading.** The plan's first task is an engine probe that confirms this design in the real engine (engine assumption 1). Reviewers already checked it against BeamNG's installed `extensions.lua`, `main.lua` and `modmanager.lua`.
 - **Start-up:**
-  - `client/scripts/arcade/modScript.lua` loads `arcade` and sets its unload mode to manual. `client/scripts/copsAndRobbers/modScript.lua` is removed.
-  - BeamNG runs mod scripts with a wrapped `extensions.load` that adds the extension to its list of manual extensions. It then loads every extension on that list after each mod activation (`modmanager.lua:722-762`).
+  - In `client/scripts/arcade/modScript.lua`, the bare `load("arcade")` calls Lua's built-in `load`, which only attempts to compile the string. `setExtensionUnloadMode("arcade", "manual")` adds the manager to BeamNG's manual extension list, as the old mod script did for the game. `client/scripts/copsAndRobbers/modScript.lua` is removed.
+  - After running the mod scripts, BeamNG's mod manager calls `loadManualUnloadExtensions()` to load the extensions on that list (`lua/ge/extensions/core/modmanager.lua:762`).
 - **Loading the game:**
-  - In its `onExtensionLoaded`, `arcade` loads `copsAndRobbers`, then sets the game's unload mode to manual, the order today's mod script uses. A level change doesn't unload either extension, which is today's behaviour.
+  - In its `onExtensionLoaded`, `arcade` loads `copsAndRobbers`, then sets the game's unload mode to manual. A level change doesn't unload either extension, which is today's behaviour.
   - A load from inside `onExtensionLoaded` is handled by the engine's loader (`extensions.lua:594-646`).
 - **BeamMP event handlers have owners.**
   - Each extension registers its BeamMP handlers with its own name as the source: `AddEventHandler(event, fn, "arcade")` or `"copsAndRobbers"`. BeamMP's `MPGameNetwork.lua` takes the source as its third argument (`:305`), and `RemoveEventHandler(event, source)` removes that entry (`:356-383`).

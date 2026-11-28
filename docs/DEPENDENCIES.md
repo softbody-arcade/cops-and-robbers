@@ -245,13 +245,16 @@ The manager owns three BeamMP handlers. It applies `cnr_sky` only when the game'
 - **Other:**
   - `core_groundMarkers.setPath(target)` draws the route to a 3D target. `core_groundMarkers.setPath(nil)` clears it.
   - `guihooks.trigger` and `extensions.hook` / `load`.
+  - The manager calls `extensions.unload("copsAndRobbers")` from its own `onExtensionUnloaded`. On update, check that nested unload still runs the game's cleanup and that `extensions.isExtensionLoaded("copsAndRobbers")` returns false afterwards.
+  - Before that unload, `setExtensionUnloadMode(name, "auto")` removes the game from the manual list. On update, check that the next mod activation leaves it to the manager to load the game.
+  - `arcade/lightning.lua` and `arcade/lightningScene.lua` save each lightning object's `obj:getID()` and check it with `scenetree.findObjectById(id)` before reusing the handle. On update, check that the lookup finds a live object and returns nil after mission teardown deletes it.
   - `core_levels.getLevelTitle(id)` gives the map's real name for the panel and leaderboard (`game.lua`, `mapTitle`). If it goes missing we fall back to a prettified id.
   - `FS:fileExists`, `getCurrentLevelIdentifier`, `getObjectByID`, `getPlayerVehicle(0)`.
   - The hooks `onUpdate`, `onVehicleResetted`, `onClientEndMission`, `onExtensionLoaded` / `Unloaded` and `onWorldReadyState`.
 
 **On update, check:**
 - Every global we read still exists. This lists them:
-  `for f in client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/*.lua; do luajit -bl "$f" | grep -o 'GGET.*"[a-zA-Z_]*"' | grep -o '"[a-zA-Z_]*"'; done | sort -u`
+  `for f in client/lua/ge/extensions/arcade.lua client/lua/ge/extensions/arcade/*.lua client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/*.lua; do luajit -bl "$f" | grep -o 'GGET.*"[a-zA-Z_]*"' | grep -o '"[a-zA-Z_]*"'; done | sort -u`
   Then grep the game's `lua/` folder for any name you're unsure about.
 - **Reset buttons:** every bound reset or recover button is caught during a round, including recover, recover to road, load home and the big-map teleport.
   - If one suddenly works freely, an action was renamed or added.
