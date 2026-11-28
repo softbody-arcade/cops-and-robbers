@@ -1,0 +1,26 @@
+TriggerServerEvent "cnr_myVehicle" {["vid"]=100.0000}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+core_environment.enableChanges true
+core_environment.setState nil
+core_environment.setState {["cloudCover"]=2.2000,["fogDensity"]=5.0000,["groundWind"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["play"]=false,["temperatureCurveOverrideC"]=false,["time"]=0.0000,["windSpeed"]=0.4000} 3.0000
+createObject "Precipitation"
+call "Precipitation#1" "setField" "dataBlock" 0.0000 "Snow_menu"
+call "Precipitation#1" "setField" "numDrops" 0.0000 "0"
+call "Precipitation#1" "setField" "dropSize" 0.0000 "0.2"
+call "Precipitation#1" "setField" "minSpeed" 0.0000 "0.1"
+call "Precipitation#1" "setField" "maxSpeed" 0.0000 "0.3"
+call "Precipitation#1" "setField" "boxWidth" 0.0000 "40"
+call "Precipitation#1" "setField" "boxHeight" 0.0000 "20"
+call "Precipitation#1" "setField" "useWind" 0.0000 "1"
+call "Precipitation#1" "setField" "splashSize" 0.0000 "0.25"
+field "Precipitation#1" "canSave" false
+call "Precipitation#1" "registerObject" "cnr_precipitation"
+MissionGroup:addObject "cnr_precipitation"
+field "cnr_precipitation" "numDrops" 1666.0000
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Noon · Snow",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={[1.0000]={["text"]="New sky: Noon · Snow",["tone"]="info"}},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+field "cnr_precipitation" "numDrops" 3333.0000
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Noon · Snow",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={[1.0000]={["text"]="New sky: Noon · Snow",["tone"]="info"}},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+field "cnr_precipitation" "numDrops" 5000.0000
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Noon · Snow",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={[1.0000]={["text"]="New sky: Noon · Snow",["tone"]="info"}},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+core_environment.enableChanges false
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Noon · Snow",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
