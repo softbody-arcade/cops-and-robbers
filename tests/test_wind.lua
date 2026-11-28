@@ -1,4 +1,4 @@
-local wind = require("copsAndRobbers/wind")
+local wind = require("arcade/wind")
 
 local function speed(x, y) return math.sqrt(x * x + y * y) end
 

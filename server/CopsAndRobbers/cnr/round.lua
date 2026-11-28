@@ -3,9 +3,9 @@ local resets = require("cnr.resets")
 local crash = require("cnr.crash")
 local vec = require("cnr.vec")
 local sight = require("cnr.sight")
-local sky = require("cnr.sky")
+local sky = require("arcade.sky")
 local helicopter = require("cnr.helicopter")
-local weather = require("cnr.weather")
+local grounding = require("cnr.grounding")
 
 local M = {}
 local Round = {}
@@ -427,7 +427,7 @@ function Round:tick(now, cars, stations, traffic)
     self.nearestAt = now
     fx[#fx + 1] = { kind = "release" }
     if self.cfg.helicopter then
-      self.heli = helicopter.new(self.cfg, weather.groundedAt(self.sky, self:clockSeconds(now)), now)
+      self.heli = helicopter.new(self.cfg, grounding.at(self.sky, self:clockSeconds(now)), now)
       heliNew = true
     end
   end
@@ -463,7 +463,7 @@ function Round:tick(now, cars, stations, traffic)
     end
     progress, caught = self.catchTracker:update(now, runnerCar, cops)
     if caught then self.catchers = self:copsNear(runnerCar, cars) end
-    if self.heli and not caught and (helicopter.update(self.heli, now, self.runnerCovered, self.inSight, weather.groundedAt(self.sky, self:clockSeconds(now))) or heliNew) then
+    if self.heli and not caught and (helicopter.update(self.heli, now, self.runnerCovered, self.inSight, grounding.at(self.sky, self:clockSeconds(now))) or heliNew) then
       local s = helicopter.status(self.heli, now)
       fx[#fx + 1] = { kind = "heli", phase = s.phase, seconds = s.seconds, reason = s.reason, seed = s.seed, guided = s.guided }
     end

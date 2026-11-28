@@ -1,5 +1,5 @@
-local config = require("cnr.config")
-local weather = require("cnr.weather")
+local defaults = require("arcade.settings").GLOBAL.DEFAULTS
+local weather = require("arcade.weather")
 
 local M = {}
 
@@ -44,7 +44,7 @@ function M.date(weather, random)
   end
 end
 
-function M.pick(cfg, random, year)
+function M.pick(cfg, random, window, year)
   local time = pickTime(cfg, random)
   local kind = pickWeather(cfg, random)
   local month, day = M.date(kind, random)
@@ -61,7 +61,7 @@ function M.pick(cfg, random, year)
   }
   s.weatherSeed = random(1, 2147483646)
   s.lightningSeed = random(1, 2147483646)
-  local plan = weather.build(s, cfg)
+  local plan = weather.build(s, cfg, nil, window)
   s.changes, s.temps, s.gameStart, s.releaseAt = plan.changes, plan.temps, plan.gameStart, plan.releaseAt
   return s
 end
@@ -91,8 +91,8 @@ function M.payload(s, cfg, clockSeconds)
     windSeed = s.windSeed,
     lightningSeed = s.lightningSeed,
     lightningPositions = s.lightningPositions,
-    lightningMinSeconds = s.lightningMinSeconds or config.DEFAULTS.lightningMinSeconds,
-    lightningMaxSeconds = s.lightningMaxSeconds or config.DEFAULTS.lightningMaxSeconds,
+    lightningMinSeconds = s.lightningMinSeconds or defaults.lightningMinSeconds,
+    lightningMaxSeconds = s.lightningMaxSeconds or defaults.lightningMaxSeconds,
     clockSeconds = clockSeconds,
     lightningClockSync = M.hasThunderstorm(s) or nil,
     daySeconds = M.DAY_SECONDS[cfg.dayLength],

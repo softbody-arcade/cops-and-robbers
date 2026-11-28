@@ -1,0 +1,132 @@
+local sky = require("arcade/sky")
+local lightning = require("arcade/lightning")
+local roof = require("arcade/roof")
+local streetLights = require("arcade/streetLights")
+
+local GAME_EXTENSION = "copsAndRobbers"
+
+local conditions = {
+  label = sky.label, prepLabel = sky.prepLabel, weather = sky.weather,
+  weatherBlend = sky.weatherBlend, isNight = sky.isNight, isBadWeather = sky.isBadWeather,
+  forecast = sky.forecast, WEATHER = sky.WEATHER, startClock = sky.startClock,
+  restore = sky.restore, drop = sky.drop,
+}
+local M = { conditions = conditions }
+local lightningState = lightning.new()
+local gameHooks
+local registeredEvents = {}
+
+function conditions.apply(p, prep)
+  if sky.apply(p, prep) then lightning.clear(lightningState) end
+end
+
+function conditions.update(dt)
+  return sky.update(dt, lightning.hasVisualTail(lightningState))
+end
+
+function conditions.lightningStep(flashes)
+  local p, lo, hi, covered, intersectsStorm = sky.lightningFrame()
+  lightning.tick(lightningState, p, lo, hi, flashes, covered, intersectsStorm)
+end
+
+function conditions.hideLightning()
+  lightning.hide(lightningState)
+end
+
+function conditions.clearLightning()
+  lightning.clear(lightningState)
+end
+
+local function protectedCleanup(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then log("E", "arcade", tostring(err)) end
+end
+
+function conditions.reset()
+  if not (sky.busy() or lightningState.seed) then return end
+  protectedCleanup(conditions.clearLightning)
+  protectedCleanup(conditions.restore, true)
+end
+
+local function castUp(pos, range)
+  return castRayStatic(pos, vec3(0, 0, 1), range)
+end
+
+function conditions.roofedAt(pos)
+  return roof.roofed(pos, castUp)
+end
+
+function conditions.setGameHooks(hooks)
+  conditions.reset()
+  gameHooks = hooks
+end
+
+function conditions.clearGameHooks()
+  gameHooks = nil
+end
+
+local function onSky(data)
+  local hooks = gameHooks
+  if not hooks or not hooks.gate then
+    log("E", "arcade", "cnr_sky received without a game gate")
+    return
+  end
+  local ok, allowed = pcall(hooks.gate)
+  if not ok then
+    log("E", "arcade", "cnr_sky gate failed: " .. tostring(allowed))
+    return
+  end
+  if allowed ~= true then return end
+  local decoded = jsonDecode(data) or {}
+  conditions.apply(decoded)
+  local notified, err = pcall(hooks.onSky, decoded)
+  if not notified then log("E", "arcade", "cnr_sky listener failed: " .. tostring(err)) end
+end
+
+local function registerEvent(name, handler)
+  AddEventHandler(name, handler, "arcade")
+  registeredEvents[#registeredEvents + 1] = name
+end
+
+function M.onExtensionLoaded()
+  if AddEventHandler then
+    registerEvent("cnr_sky", onSky)
+    registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
+    registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
+  end
+  extensions.load(GAME_EXTENSION)
+  setExtensionUnloadMode(GAME_EXTENSION, "manual")
+end
+
+local function clearModules(root, includeRoot)
+  local prefix = "^" .. root .. "/"
+  for name in pairs(package.loaded) do
+    if name:find(prefix) or (includeRoot and name == root) then package.loaded[name] = nil end
+  end
+end
+
+function M.onClientEndMission()
+  protectedCleanup(conditions.drop)
+  protectedCleanup(streetLights.clear)
+end
+
+function M.onExtensionUnloaded()
+  protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
+  protectedCleanup(extensions.unload, GAME_EXTENSION)
+  protectedCleanup(function()
+    if extensions.isExtensionLoaded(GAME_EXTENSION) then
+      log("E", "arcade", "game extension is still loaded after unload")
+    end
+  end)
+  protectedCleanup(clearModules, GAME_EXTENSION, true)
+  protectedCleanup(conditions.reset)
+  protectedCleanup(streetLights.clear)
+  protectedCleanup(conditions.clearGameHooks)
+  if RemoveEventHandler then
+    for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end
+  end
+  registeredEvents = {}
+  protectedCleanup(clearModules, "arcade")
+end
+
+return M
