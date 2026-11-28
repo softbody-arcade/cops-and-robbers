@@ -1,10 +1,9 @@
-local schedule = require("copsAndRobbers/strikeSchedule")
+local schedule = require("arcade/strikeSchedule")
 local M = {}
 
 M.CHANGE_SECONDS = schedule.CHANGE_SECONDS
 M.DRY_SECONDS = 180
 M.WINDOW_SECONDS = 120
-M.GROUNDED = require("copsAndRobbers/groundingWeather")
 
 local WET = { rain = true, storm = true, thunderstorm = true, snow = true }
 local CLEARING_FROM = { rain = true, thunderstorm = true, snow = true, fog = true }
@@ -53,7 +52,7 @@ local function span(from, at, suffix)
   return string.format("within %d min%s", hi, suffix)
 end
 
-function M.forecast(p, t, heliOn)
+function M.forecast(p, t)
   local list = changesOf(p)
   local from, ch
   for i, c in ipairs(list) do
@@ -71,15 +70,7 @@ function M.forecast(p, t, heliOn)
   else
     text = "Forecast: " .. word .. " " .. span(ch.forecastFrom, t, "")
   end
-  local heli
-  if heliOn then
-    if M.GROUNDED[ch.to] then
-      heli = "(helicopter grounded)"
-    elseif M.GROUNDED[from] then
-      heli = "(helicopter returns)"
-    end
-  end
-  return { text = text, heli = heli }
+  return { text = text, from = from, to = ch.to }
 end
 
 function M.prepForecast(p)

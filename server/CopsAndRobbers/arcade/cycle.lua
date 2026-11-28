@@ -187,6 +187,7 @@ function M.new(services, manifest)
     end
     state = "results"
     ctx.cars:setPublishing(false)
+    ctx.conditions:finish()
     y:dispatch("roundFinished")
   end
 

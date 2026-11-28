@@ -1,4 +1,4 @@
-local sky = require("copsAndRobbers/sky")
+local sky = require("arcade/sky")
 local visibility = require("copsAndRobbers/visibility")
 
 local M = {}

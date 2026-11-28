@@ -1,4 +1,4 @@
-local shelter = require("copsAndRobbers/shelter")
+local roof = require("arcade/roof")
 
 local M = {}
 
@@ -10,7 +10,7 @@ local EPSILON = 1e-6
 
 local cur, goal, rateOut, rateIn = nil, nil, 0, 0
 local sinceWrite, sinceCover = 0, 0
-local cover = shelter.new()
+local cover = roof.new()
 local roofDemand, roofReading
 local sampleX, sampleY, sampleZ
 
@@ -120,12 +120,12 @@ end
 function M.clear()
   removeAll()
   goal = nil
-  cover, sinceCover, sinceWrite = shelter.new(), 0, 0
+  cover, sinceCover, sinceWrite = roof.new(), 0, 0
   roofDemand, roofReading = false, nil
 end
 
 function M.resetRoof()
-  cover, sinceCover = shelter.new(), 0
+  cover, sinceCover = roof.new(), 0
   roofDemand, roofReading = false, nil
   if not cur then return end
   cur.wroteDrops, cur.wroteVolume = nil, nil
@@ -175,12 +175,12 @@ local function sampleCover(cam)
   cam = cam or (core_camera and core_camera.getPosition and core_camera.getPosition())
   if not cam or not castRayStatic then return end
   sampleX, sampleY, sampleZ = cam.x, cam.y, cam.z
-  return shelter.roofed(cam, castUp)
+  return roof.roofed(cam, castUp)
 end
 
 local function readCover(cam)
-  local ok, roof = pcall(sampleCover, cam)
-  if ok then return roof end
+  local ok, covered = pcall(sampleCover, cam)
+  if ok then return covered end
 end
 
 function M.covered(cam)
@@ -199,7 +199,7 @@ local function updateCover(dt, prime)
     cover.pending, cover.count = nil, 0
     return false
   end
-  local changed = shelter.step(cover, roofReading)
+  local changed = roof.step(cover, roofReading)
   if changed and cur then
     local obj = scenetree.findObject(M.NAME)
     if obj then setHidden(obj, cover.covered) end

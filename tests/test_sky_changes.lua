@@ -1,4 +1,4 @@
-local sc = require("copsAndRobbers/skyChanges")
+local sc = require("arcade/skyChanges")
 
 local function payload(changes, extra)
   local p = { weather = "clear", changes = changes, releaseAt = 10, driving = true }
@@ -59,8 +59,8 @@ end)
 test("a stay is silent until the next real change's forecast window opens", function()
   local p = payload({ { at = 370, to = "clear", forecastFrom = 310, afterStay = true } }, { weather = "cloudy" })
   assertEq(sc.prepForecast(p), nil)
-  assertEq(sc.forecast(p, 309.99, true), nil)
-  assertEq(sc.forecast(p, 310, true).text, "Forecast: clear skies any minute")
+  assertEq(sc.forecast(p, 309.99), nil)
+  assertEq(sc.forecast(p, 310).text, "Forecast: clear skies any minute")
   assertEq(select(4, sc.at(p, 190)), 0)
   assertEq(select(4, sc.at(p, 369.99)), 0)
   assertEq(select(4, sc.at(p, 370)), 1)
@@ -102,22 +102,16 @@ test("the shown minutes always cover the window", function()
   end
 end)
 
-test("the helicopter line only when it is on and the change grounds it or brings it back", function()
-  local function line(from, to, on)
-    local p = payload({ { at = 400, to = to, forecastFrom = 300 } }, { weather = from })
-    return sc.forecast(p, 100, on).heli
-  end
-  assertEq(line("rain", "storm", true), "(helicopter grounded)")
-  assertEq(line("rain", "thunderstorm", true), "(helicopter grounded)")
-  assertEq(line("cloudy", "fog", true), "(helicopter grounded)")
-  assertEq(line("cloudy", "snow", true), "(helicopter grounded)")
-  assertEq(line("fog", "clear", true), "(helicopter returns)")
-  assertEq(line("storm", "rain", true), "(helicopter returns)")
-  assertEq(line("thunderstorm", "rain", true), "(helicopter returns)")
-  assertEq(line("thunderstorm", "cloudy", true), "(helicopter returns)")
-  assertEq(line("clear", "cloudy", true), nil)
-  assertEq(line("rain", "storm", false), nil)
-  assertEq(line("fog", "clear", false), nil)
+test("the forecast gives from and to without helicopter text", function()
+  local p = payload({
+    { at = 400, to = "storm", forecastFrom = 300 },
+    { at = 650, to = "rain", forecastFrom = 500 },
+  }, { weather = "rain" })
+  local f = sc.forecast(p, 100)
+  assertEq(f.text, "Forecast: a storm in 3-6 min")
+  assertEq(f.from, "rain"); assertEq(f.to, "storm"); assertEq(f.heli, nil)
+  f = sc.forecast(p, 400)
+  assertEq(f.from, "storm"); assertEq(f.to, "rain")
 end)
 
 test("the prep text for the first change", function()

@@ -1,5 +1,20 @@
 package.path = "server/CopsAndRobbers/?.lua;client/lua/ge/extensions/?.lua;" .. package.path
 
+local owned = { arcade = true, cnr = true, copsAndRobbers = true }
+table.insert(package.searchers, 2, function(name)
+  local root = name:match("^[^./]+")
+  if not owned[root] then return end
+  local path = "server/CopsAndRobbers/?.lua"
+  local separator = "."
+  if name:find("/", 1, true) or (name == root and name ~= "cnr") then
+    path = "client/lua/ge/extensions/?.lua"
+    separator = "/"
+  end
+  local file = package.searchpath(name, path, separator, "/")
+  if not file then error("module '" .. name .. "' not found on its side", 2) end
+  return assert(loadfile(file)), file
+end)
+
 function versionIn(path, pattern)
   local f = assert(io.open(path, "r"))
   local text = f:read("*a")

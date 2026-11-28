@@ -1,7 +1,7 @@
 dofile("tests/env_stubs.lua")
 local function load()
-  package.loaded["copsAndRobbers/surfaces"] = nil
-  return require("copsAndRobbers/surfaces")
+  package.loaded["arcade/surfaces"] = nil
+  return require("arcade/surfaces")
 end
 local function cd(fake, name) return fake.models[name].cdata end
 
@@ -108,4 +108,14 @@ test("restore puts the dry values back after a blend", function()
   assertEq(cd(fake, "ASPHALT").staticFrictionCoefficient, 0.98)
   assertEq(cd(fake, "DIRT").defaultDepth, 0)
   assertEq(cd(fake, "GRASS").staticFrictionCoefficient, 0.61)
+end)
+
+test("surfaces restore writes parents and aliases in sorted order", function()
+  local fake, surfaces = fakeEnvironment(), load()
+  surfaces.blend({ rain = 1 })
+  fake.modelSets = {}
+  surfaces.restore()
+  local names = {}
+  for i, model in ipairs(fake.modelSets) do names[i] = model.name end
+  assertEq(table.concat(names, ","), "ASPHALT,ASPHALT_SMOOTH,CONCRETE,ASPHALT_WET,DIRT,DIRT_GRASS,GRASS,GRAVEL,GRAVEL_WET,MUD,RUMBLE_STRIP,SNOW")
 end)
