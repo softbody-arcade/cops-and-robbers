@@ -127,7 +127,7 @@ The manager owns three BeamMP handlers. It applies `cnr_sky` only when the game'
     - from the light to the lit spot every 0.25 s, so a bridge deck or tunnel roof ends the beam
     - for cover, from the helicopter to three points on the car up to 400 m away (`copsAndRobbers/shelter.lua` `inSight`), every 0.25 s
     - while the helicopter searches, straight down from 100 m above the sweep point (200 m long) every 0.25 s, so the lit spot lies on the ground
-    - for the tunnel walk (`tunnels.lua`), as the roof check (`shelter.roofed`, upward rays) 1.5 m above the car and above each road node it walks
+    - for the tunnel walk (`tunnels.lua`), as the roof check (`arcade/roof.lua` `roofed`, upward rays) 1.5 m above the car and above each road node it walks
     - from the camera to the helicopter every 0.25 s, to muffle the rotor sound (`heliSound.lua`)
   - `BNG_LightFlare_1` is a flare datablock in the game's `art/datablocks/lights.datablocks.json` (inside gameengine.zip). It is the light's `flareType` and gives the glare.
   - On update, check: the beam still draws as a soft cone ending on the road, it fades near the camera, a deck over the car ends it, and the glare shows when you look up at the light.
