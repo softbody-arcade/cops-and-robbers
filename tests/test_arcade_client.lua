@@ -227,6 +227,26 @@ test("after the manager unloads no game handler answers", function()
   assertHandlers(env, 0)
 end)
 
+test("batch unload tears down the game once when its hook runs before the manager", function()
+  local env = bootClient()
+  env.M.onExtensionUnloaded()
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
+  unloadManager()
+  assertEq(countResets(env, "CnRPanel"), 1)
+  assertEq(countResets(env, "CnRBoard"), 1)
+end)
+
+test("loading the game again enables teardown for its next unload", function()
+  local env = bootClient()
+  extensions.unload("copsAndRobbers")
+  assertEq(countResets(env, "CnRPanel"), 1)
+  env.extensionFiles.copsAndRobbers = function() return env.M end
+  extensions.load("copsAndRobbers")
+  extensions.unload("copsAndRobbers")
+  assertEq(countResets(env, "CnRPanel"), 2)
+  assertEq(countResets(env, "CnRBoard"), 2)
+end)
+
 test("an outside unload of the game leaves the sky untouched", function()
   clientTraceRun({ entry = "empty", steps = function(env, lines)
     local conditions = require("arcade").conditions

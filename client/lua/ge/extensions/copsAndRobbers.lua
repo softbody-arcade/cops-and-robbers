@@ -1163,6 +1163,7 @@ local function leaveServer()
 end
 
 local registeredEvents = {}
+local unloaded = false
 
 local function registerEvent(name, handler)
   AddEventHandler(name, handler, "copsAndRobbers")
@@ -1170,6 +1171,7 @@ local function registerEvent(name, handler)
 end
 
 local function onExtensionLoaded()
+  unloaded = false
   conditions = arcade.conditions
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
@@ -1356,6 +1358,8 @@ end
 M.requestReset = requestReset
 M.onExtensionLoaded = onExtensionLoaded
 M.onExtensionUnloaded = function()
+  if unloaded then return end
+  unloaded = true
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "copsAndRobbers") end
   end
