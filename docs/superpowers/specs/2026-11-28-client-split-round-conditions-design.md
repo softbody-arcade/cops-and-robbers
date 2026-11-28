@@ -356,7 +356,7 @@ The spec reviews (Codex and Claude, 2026-11-28) raised these points, and the bui
 - **The game supplies the runner and grid positions and the audience,** and the service applies today's fallback order. So the service doesn't learn about runners or practice.
 - **Each extension owns and removes its BeamMP handlers,** which fixes old handlers firing after a reload.
 - **Nested load and unload are probed first.** Reviewers checked the engine code, and the authority's dormant-game fallback applies if the real engine disagrees.
-- **The game's own lifecycle hooks catch their errors,** after detaching its callbacks first, so BeamNG always finishes unloading and tearing down the mission. Protecting the manager against other games is #75's.
+- **The game's own lifecycle hooks catch their errors,** so BeamNG always finishes unloading and tearing down the mission. Only the unload hook detaches the game's callbacks, first. Protecting the manager against other games is #75's.
 - **The manager sets the game's unload mode back to `auto` before unloading it,** so the engine doesn't reload it on its own.
 - **`units` moves to the manager.** It is a display preference with no game rule in it, and `sky` needs it.
 - **The `cnr_sky` gate stays the game's,** registered with its listener, for exact parity.
