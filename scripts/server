@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-systemctl_cmd=${SYSTEMCTL:-systemctl}
-systemd_run=${SYSTEMD_RUN:-systemd-run}
 local_dir="$root/.localserver"
 test_dir="$root/.testserver"
-active() { "$systemctl_cmd" --user is-active "$1" >/dev/null 2>&1; }
+active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
 case ${1:-} in
   start|start-test)
+    if [[ $1 == start && ${SHA+x} ]]; then echo 'start always runs the latest release; use start-test for a commit' >&2; exit 1; fi
+    if [[ $1 == start-test && ${SHA+x} && -z $SHA ]]; then echo 'SHA is empty' >&2; exit 1; fi
     if [[ -n ${PLAYTEST:-} && $PLAYTEST != 1 ]]; then echo "PLAYTEST must be 1 or unset." >&2; exit 1; fi
     if [[ ${PLAYTEST:-} == 1 && -z ${ARCADE_BASE:-} ]]; then
       echo 'PLAYTEST=1 requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1
+    fi
+    if [[ ${PLAYTEST:-} == 1 && ! -x $ARCADE_BASE/probes/playtest/install.sh ]]; then
+      echo 'PLAYTEST requires an executable arcade-base probes/playtest/install.sh.' >&2; exit 1
     fi
     if [[ $1 == start ]]; then
       dir=$local_dir; other=$test_dir; unit=cnr-localserver; other_unit=cnr-testserver
@@ -31,8 +34,11 @@ case ${1:-} in
       ref=$(git tag -l 'v[0-9]*' --merged refs/remotes/origin/main --sort=-version:refname | sed -n '1p')
       [[ -n $ref ]] || { echo 'No release tag found on origin/main.' >&2; exit 1; }
     elif [[ -n ${SHA:-} ]]; then
-      if git show-ref --verify --quiet "refs/heads/$SHA" || git show-ref --verify --quiet "refs/remotes/$SHA" || [[ $SHA == refs/heads/* || $SHA == refs/remotes/* ]]; then
-        echo 'SHA must be a commit ID or tag, not a branch.' >&2; exit 1
+      if [[ ! $SHA =~ ^[0-9a-f]{7,40}$ && ! $SHA == v[0-9]* ]]; then
+        echo 'SHA must be a commit ID or version tag.' >&2; exit 1
+      fi
+      if [[ $SHA == v* ]] && ! git show-ref --verify --quiet "refs/tags/$SHA"; then
+        echo 'SHA must name an existing version tag.' >&2; exit 1
       fi
       ref=$(git rev-parse --verify --end-of-options "$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
     else
@@ -45,19 +51,23 @@ case ${1:-} in
     installed="$dir/Resources/Server/CopsAndRobbers/config.json"
     if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
     make -C "$snapshot" package
-    if active "$unit"; then "$systemctl_cmd" --user stop "$unit"; fi
+    if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
+      echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
+    fi
+    if active "$unit"; then systemctl --user stop "$unit"; fi
+    trap 'echo "Server is down; run make $1 to restart it after resolving the error." >&2' ERR
     make -C "$snapshot" -f "$root/Makefile" -o package install-server SERVER="$dir"
     if [[ ${PLAYTEST:-0} == 1 ]]; then
       "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
-    "$systemd_run" --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
     ;;
   stop|log)
     if active cnr-localserver; then unit=cnr-localserver; dir=$local_dir
     elif active cnr-testserver; then unit=cnr-testserver; dir=$test_dir
     else echo 'no server running'; [[ $1 == stop ]] && exit 0; exit 1; fi
-    if [[ $1 == stop ]]; then "$systemctl_cmd" --user stop "$unit"; else tail -f "$dir/server-run.out"; fi
+    if [[ $1 == stop ]]; then systemctl --user stop "$unit"; else tail -f "$dir/server-run.out"; fi
     ;;
   *) echo 'Usage: scripts/server start|start-test|stop|log' >&2; exit 2 ;;
 esac

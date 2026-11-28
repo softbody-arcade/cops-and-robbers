@@ -270,16 +270,18 @@ package_clean() {
   ! grep -Eiq "probe|playtest" <<< "$zip_list" && ! grep -Eiq "probe|playtest" <<< "$tar_list"
 }
 check "release packages exclude probes and playtest paths" 'package_clean "$pkg/dist/release"'
+mkdir -p "$tmp/tainted/many" "$tmp/tainted/release"
+for ((i=0; i<20000; i++)); do : > "$tmp/tainted/many/$i"; done
+(cd "$tmp/tainted" && find many -type f > "$tmp/many-files")
 for path in probes/check arcadePlaytest.lua arcadePlaytest/runner.lua ui/modules/apps/ArcadePlaytest/app.json; do
   mkdir -p "$tmp/tainted/$(dirname "$path")"
   printf probe > "$tmp/tainted/$path"
-  rm -rf "$tmp/tainted/release"
-  cp -r "$pkg/dist/release" "$tmp/tainted/release"
-  (cd "$tmp/tainted" && zip -q release/CopsAndRobbers.zip "$path")
+  cp "$pkg/dist/release/CopsAndRobbers-server.tar.gz" "$tmp/tainted/release/"
+  rm -f "$tmp/tainted/release/CopsAndRobbers.zip"
+  (cd "$tmp/tainted" && { printf '%s\n' "$path"; cat "$tmp/many-files"; } | zip -q release/CopsAndRobbers.zip -@)
   check "the release guard rejects $path in the client zip" '! package_clean "$tmp/tainted/release"'
   cp "$pkg/dist/release/CopsAndRobbers.zip" "$tmp/tainted/release/"
-  gzip -dc "$tmp/tainted/release/CopsAndRobbers-server.tar.gz" > "$tmp/tainted/server.tar"
-  tar -rf "$tmp/tainted/server.tar" -C "$tmp/tainted" "$path"
+  (cd "$tmp/tainted" && { printf '%s\n' "$path"; cat "$tmp/many-files"; } | tar -cf server.tar -T -)
   gzip -c "$tmp/tainted/server.tar" > "$tmp/tainted/release/CopsAndRobbers-server.tar.gz"
   check "the release guard rejects $path in the server tarball" '! package_clean "$tmp/tainted/release"'
 done

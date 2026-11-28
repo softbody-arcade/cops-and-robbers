@@ -20,7 +20,7 @@
   - `docs/DEVELOPMENT.md` lists the prerequisites (`make doctor` checks them). `docs/DEPENDENCIES.md` locates upstream APIs and compatibility checks.
 - **CI** runs `test`, `luajit`, `vuecheck`, `privacy` and `package`; these are the required checks.
 - **Staging on the local test server (maintainer-only).**
-  - **The maintainer's own branches:** run `make start-test SHA=<reviewed-sha>`.
+  - **The maintainer's own branches:** from the maintainer's checkout of `develop`, never a branch worktree, run `make start-test SHA=<reviewed-sha>`.
   - **A contributor's PR:** staging it runs its Makefile, packaging and server Lua under the maintainer's account, and no recipe on that account makes this safe. Agents never stage a contributor's PR. Until an isolated test server exists (#40), the maintainer decides per PR, after reviewing the whole diff, whether to playtest it and how.
   - **`develop` itself:** to test several merged tickets together, run `make start-test`. Their PRs are merged, so record the session as an `In-game check` issue that lists the tickets and checks (`board new in-game-check <priority> "<title>" --body-file F`, then `board move <n> playtest`), and report it with `board result <n> pass|fail`; skip `--staged`.
   - When staging a single PR, record its head SHA from the maintainer's checkout of `develop` with `scripts/board move <n> playtest --staged <sha>`. The maintainer handles game and launcher restarts.

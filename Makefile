@@ -68,7 +68,9 @@ version:
 	./scripts/version.sh "$$RELEASE_VERSION"
 
 .PHONY: start start-test stop server-log
+ifneq ($(origin SHA),undefined)
 start start-test: export SHA := $(value SHA)
+endif
 start start-test: export PLAYTEST := $(value PLAYTEST)
 start start-test: export ARCADE_BASE := $(value ARCADE_BASE)
 start start-test: export BEAMNG_USER := $(value BEAMNG_USER)
