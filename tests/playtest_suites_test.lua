@@ -243,6 +243,26 @@ assert(not effectStep.poll(effectCtx) and scans == 1, "limit storm scans to four
 effectCtx.t = 0.25
 assert(effectStep.poll(effectCtx), "continue when rain, bolt and thunder exist")
 
+local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
+local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
+local originalRequire, originalGame = game.require, game.copsAndRobbers
+local prefs = {lightning = false, hudHidden = true, route = "never"}
+local settingsModule = {FILE = "prefs.json", load = function(raw) return raw end}
+game.require = function(name) if name == "copsAndRobbers/playerSettings" then return settingsModule end return require(name) end
+game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = false, hudHidden = true, route = "never"} end
+game.copsAndRobbers = {onUpdate = function() return prefs end}
+game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
+local prefResult
+local prefCtx = {state = {panel = {phase = "running"}}, t = 0, check = function(name, ok) assert(name == "local preferences kept after reload") prefResult = ok end,
+  fail = function(_, why) error(why) end, note = function() end}
+reloadUnload.enter(prefCtx)
+prefStep.enter(prefCtx)
+assert(prefResult == true, "compare loaded preferences with the saved file")
+prefs = {lightning = false, hudHidden = false, route = "never"}
+prefStep.enter(prefCtx)
+assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")
+game.require, game.copsAndRobbers = originalRequire, originalGame
+
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
 assert(skyAsk < recordSky, "sample the original sky after the maintainer observes it")

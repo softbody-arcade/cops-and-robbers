@@ -566,6 +566,9 @@ return function(helpers)
   awaitStormEffects()
   run("unload arcade", "Unloading the arcade extension during the storm.", function(ctx)
     requireStorm(ctx)
+    local playerSettings = require("copsAndRobbers/playerSettings")
+    local ok, saved = pcall(jsonReadFile, playerSettings.FILE)
+    ctx.state.reloadPreferences = playerSettings.load(ok and saved or nil)
     ctx.state.unloaded = true
     extensions.unload("arcade")
   end)
@@ -585,8 +588,28 @@ return function(helpers)
     ctx.pass("reload", "arcade and copsAndRobbers loaded")
     checkHandlers(ctx, true)
     require("copsAndRobbers/hudfeed").connect(true)
-    ctx.note("Reconnected HUD after reload (workaround for #117)")
+    ctx.note("Reconnected HUD after reload (workaround for #117); colour, rules and lobby are expected to be missing until #117 is fixed.")
     ctx.state.unloaded = nil
+  end)
+  run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
+    local loadedPrefs, i = nil, 1
+    while true do
+      local key, value = debug.getupvalue(copsAndRobbers.onUpdate, i)
+      if not key then break end
+      if key == "prefs" then loadedPrefs = value break end
+      i = i + 1
+    end
+    assert(type(loadedPrefs) == "table", "reloaded onUpdate has no preferences upvalue")
+    local expected, differences = ctx.state.reloadPreferences, {}
+    for key, value in pairs(expected) do
+      if loadedPrefs[key] ~= value then differences[#differences + 1] = key end
+    end
+    for key in pairs(loadedPrefs) do
+      if expected[key] == nil then differences[#differences + 1] = key end
+    end
+    table.sort(differences)
+    ctx.check("local preferences kept after reload", #differences == 0,
+      "source: reloaded onUpdate preferences; " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
   end)
   finishRound("stop")
   practice("cop", true, "practice after reload")
