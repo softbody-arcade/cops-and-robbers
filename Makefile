@@ -45,7 +45,7 @@ package: clean
 install-local: package
 	@installed="$(TESTSERVER)/Resources/Server/CopsAndRobbers"; \
 	if [ -e "$$installed/config.json.saving-backup" ] && [ ! -e "$$installed/config.json" ]; then \
-		echo "install-local: config.json is missing but config.json.saving-backup holds the last good copy; rename it to config.json in $$installed, then install again" >&2; \
+		echo "install-local: config.json is missing but config.json.saving-backup holds the last good copy. In $$installed, rename config.json.saving-backup to config.json; copy that file to server/CopsAndRobbers/config.json in the snapshot you install from; then install again." >&2; \
 		exit 1; \
 	fi
 	mkdir -p "$(TESTSERVER)/Resources/Client" "$(TESTSERVER)/Resources/Server/CopsAndRobbers"

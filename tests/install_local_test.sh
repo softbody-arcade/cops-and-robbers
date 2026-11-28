@@ -61,8 +61,10 @@ fi
 check 'install-local replaced a missing config.json beside its recovery file' test ! -e "$installed/config.json"
 check 'the recovery file changed' grep -Fxq 'last good config' "$installed/config.json.saving-backup"
 check 'the refusal does not name the recovery file' grep -Fq 'config.json.saving-backup' "$tmp/out"
+check 'the refusal does not say to copy the restored config into the snapshot' grep -Fq 'server/CopsAndRobbers/config.json' "$tmp/out"
 mv "$installed/config.json.saving-backup" "$installed/config.json"
+cp "$installed/config.json" "$package/config.json"
 install_local
-check 'install-local refused after the host restored config.json' cmp -s "$package/config.json" "$installed/config.json"
+check 'the recovered config did not survive the install' grep -Fxq 'last good config' "$installed/config.json"
 (( failures == 0 )) || exit 1
 printf 'install-local: all checks passed\n'
