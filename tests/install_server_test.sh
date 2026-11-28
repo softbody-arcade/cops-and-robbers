@@ -13,11 +13,11 @@ touch dist/Client/CopsAndRobbers.zip "$plugins/OtherPlugin/main.lua"
 printf '%s\n' '{"port": 1}' > "$package/config.json"
 printf '%s\n' 'return true' > "$package/main.lua"
 
-install_local() {
-    make -s -f "$repo/Makefile" -o package install-local TESTSERVER=testserver
+install_server() {
+    make -s -f "$repo/Makefile" -o package install-server SERVER=testserver
 }
 
-install_local
+install_server
 cmp "$package/config.json" "$installed/config.json"
 cmp "$package/main.lua" "$installed/main.lua"
 
@@ -29,7 +29,7 @@ for file in "${recovery_files[@]}"; do
     printf '%s\n' "$file" > "$installed/$file"
 done
 printf '%s\n' 'player score' > "$installed/data/scores"
-install_local
+install_server
 
 failures=0
 check() {
@@ -38,7 +38,7 @@ check() {
         failures=$((failures + 1))
     fi
 }
-check 'stale old.lua survived install-local' test ! -e "$installed/old.lua"
+check 'stale old.lua survived install-server' test ! -e "$installed/old.lua"
 check 'packaged config.json was not installed' cmp -s "$package/config.json" "$installed/config.json"
 for file in "${recovery_files[@]}"; do
     check "lost recovery file $file" grep -Fxq "$file" "$installed/$file"
@@ -51,14 +51,14 @@ check 'another server plugin was removed' test -f "$plugins/OtherPlugin/main.lua
 rm -rf "$installed/data"
 mkdir "$tmp/shared-data"
 ln -s "$tmp/shared-data" "$installed/data"
-install_local
+install_server
 check 'data symlink was removed' test -L "$installed/data"
 rm -f "$installed/config.json"
 printf '%s\n' 'last good config' > "$installed/config.json.saving-backup"
-if install_local > "$tmp/out" 2>&1; then
-    check 'install-local ran over a stranded config.json.saving-backup' false
+if install_server > "$tmp/out" 2>&1; then
+    check 'install-server ran over a stranded config.json.saving-backup' false
 fi
-check 'install-local replaced a missing config.json beside its recovery file' test ! -e "$installed/config.json"
+check 'install-server replaced a missing config.json beside its recovery file' test ! -e "$installed/config.json"
 check 'the recovery file changed' grep -Fxq 'last good config' "$installed/config.json.saving-backup"
 check 'the refusal does not name the recovery file' grep -Fq 'config.json.saving-backup' "$tmp/out"
 check 'the refusal does not say to copy the restored config into the snapshot' grep -Fq 'copy that file to server/CopsAndRobbers/config.json in the snapshot' "$tmp/out"
@@ -71,7 +71,7 @@ printf '%s\n' 'return true' > "$snapshot/server/CopsAndRobbers/main.lua"
 printf '%s\n' '{"port": 1}' > "$snapshot/server/CopsAndRobbers/config.json"
 mv "$installed/config.json.saving-backup" "$installed/config.json"
 cp "$installed/config.json" "$snapshot/server/CopsAndRobbers/config.json"
-make -s -C "$snapshot" -f "$repo/Makefile" install-local TESTSERVER="$tmp/testserver" > /dev/null
+make -s -C "$snapshot" -f "$repo/Makefile" install-server SERVER="$tmp/testserver" > /dev/null
 check 'the recovered config did not survive the install' cmp -s "$tmp/recovered" "$installed/config.json"
 (( failures == 0 )) || exit 1
-printf 'install-local: all checks passed\n'
+printf 'install-server: all checks passed\n'

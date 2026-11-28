@@ -247,6 +247,21 @@ find "$pkg/client" "$pkg/server" -exec touch -h -d '2001-02-03 04:05:06' {} +
 TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1 make -s -C "$pkg" package >/dev/null
 check "repackaging the same source gives the same checksums" 'cmp -s "$tmp/first" "$pkg/dist/release/SHA256SUMS"'
 check "packaging leaves file times in dist/Server alone" '[[ $(stat -c %Y "$pkg/dist/Server/CopsAndRobbers/main.lua") == $(stat -c %Y "$pkg/server/CopsAndRobbers/main.lua") ]]'
+package_clean() {
+  ! unzip -Z1 "$1/CopsAndRobbers.zip" | grep -Eiq '(^|/)(probes|playtest)(/|$)' &&
+    ! tar -tzf "$1/CopsAndRobbers-server.tar.gz" | grep -Eiq '(^|/)(probes|playtest)(/|$)'
+}
+check "release packages exclude probes and playtest paths" 'package_clean "$pkg/dist/release"'
+mkdir -p "$tmp/tainted/probes"
+printf probe > "$tmp/tainted/probes/check"
+cp -r "$pkg/dist/release" "$tmp/tainted/release"
+(cd "$tmp/tainted" && zip -q release/CopsAndRobbers.zip probes/check)
+check "the release guard rejects a probe in the client zip" '! package_clean "$tmp/tainted/release"'
+cp "$pkg/dist/release/CopsAndRobbers.zip" "$tmp/tainted/release/"
+gzip -dc "$tmp/tainted/release/CopsAndRobbers-server.tar.gz" > "$tmp/tainted/server.tar"
+tar -rf "$tmp/tainted/server.tar" -C "$tmp/tainted" probes/check
+gzip -c "$tmp/tainted/server.tar" > "$tmp/tainted/release/CopsAndRobbers-server.tar.gz"
+check "the release guard rejects a probe in the server tarball" '! package_clean "$tmp/tainted/release"'
 check "the client zip holds the mod folders" 'unzip -Z1 "$pkg/dist/release/CopsAndRobbers.zip" | grep -x "mod_info/CopsAndRobbers/info.json" >/dev/null'
 for module in strikeSchedule groundingWeather; do
   check "the client zip holds the shared $module module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/copsAndRobbers/$module.lua) "$pkg/server/CopsAndRobbers/cnr/$module.lua"'
