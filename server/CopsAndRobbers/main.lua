@@ -8,7 +8,7 @@ local store = require("arcade.store")
 local messages = require("arcade.messages").new({ prefix = "[CnR] " })
 local roster = require("arcade.roster").new()
 
-local VERSION = "2.17.0"
+local VERSION = "2.18.0"
 local serverClock = MP.CreateTimer()
 local function now() return serverClock:GetCurrent() end
 local clock = { now = now, timer = MP.CreateTimer, unixTime = os.time }
