@@ -6,7 +6,6 @@ local panel = require("cnr.panel")
 local round = require("cnr.round")
 local rules = require("cnr.rules")
 local sky = require("arcade.sky")
-local strikeSchedule = require("arcade.strikeSchedule")
 local commands = require("cnr.commands")
 local config = require("cnr.config")
 local tables = require("cnr.tables")
@@ -22,7 +21,7 @@ function M.manifest(version)
     clientEvents = {
       "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
       "cnr_aiVehicles", "cnr_trafficCars", "cnr_color", "cnr_sitOut", "cnr_sight", "cnr_cover",
-      "cnr_lightningClock", "cnr_board", "cnr_setup", "cnr_change", "cnr_missing",
+      "cnr_board", "cnr_setup", "cnr_change", "cnr_missing",
     },
   }
 end
@@ -242,31 +241,6 @@ function M.new(ctx)
     return cars:position(owner, vid)
   end
 
-  function game:announceLightning(runner)
-    local current = self.current
-    local s = current.sky
-    if not (s and s.strikeCursor) then return end
-    local elapsed = s.lightningTimer:GetCurrent()
-    local horizon = elapsed + 1.25
-    s.lastRunnerPos = runner and runner.pos or s.lastRunnerPos
-    local events = strikeSchedule.between(s.strikeCursor, s, math.max(s.lightningHorizon or 0, elapsed - 2), horizon)
-    s.lightningHorizon = horizon
-    if #events == 0 then return end
-    local positions = {}
-    for _, p in ipairs(s.lightningPositions or {}) do
-      if p.at >= elapsed - 2 then positions[#positions + 1] = p end
-    end
-    local start = current.startGrid and current.startGrid[1]
-    local ref = s.lastRunnerPos or start and start.pos or {x = 0, y = 0, z = 0}
-    for _, event in ipairs(events) do
-      local angle = math.rad(event.bearing)
-      positions[#positions + 1] = {id = event.id, at = event.at, x = ref.x + event.range * math.sin(angle),
-        y = ref.y + event.range * math.cos(angle), z = ref.z}
-    end
-    s.lightningPositions = positions
-    send(current.test and current.issuerId or -1, "cnr_lightningPositions", {lightningSeed = s.lightningSeed, positions = positions})
-  end
-
   function game:parkBystander(pid)
     local current = self.current
     if pid ~= current.issuerId then spectators:park(pid) end
@@ -317,7 +291,7 @@ function M.new(ctx)
           sightMaxMeters = current.cfg.sightMaxMeters,
           runnerShown = e.runnerShown, heli = e.heli,
           evolving = current.evolving or nil, rebuild = current.rebuildId, practice = current.test or nil,
-          sky = sky.payload(current.sky, current.cfg, current:clockSeconds(now())),
+          sky = ctx.conditions:payload(current.sky, current.cfg, current:clockSeconds(now())),
         })
         if delivered == false then
           log(string.format("setup failed for %s: %s", roster:name(e.pid) or tostring(e.pid), tostring(reason)))
@@ -341,7 +315,7 @@ function M.new(ctx)
           runnerId = current.runnerId, runnerName = current:runnerName(), phase = e.phase,
           countdownRemaining = e.countdownRemaining, headStartRemaining = e.headStartRemaining, chaseElapsed = e.chaseElapsed,
           heli = e.heli,
-          sky = sky.payload(current.sky, current.cfg, current:clockSeconds(now())),
+          sky = ctx.conditions:payload(current.sky, current.cfg, current:clockSeconds(now())),
         }, e.phase)
       elseif e.kind == "setupAI" then
         for pid in pairs(roster:players()) do self:parkBystander(pid) end
@@ -362,9 +336,11 @@ function M.new(ctx)
         self:dispatchAISetup()
       elseif e.kind == "countdown" then
         if sky.hasThunderstorm(current.sky) then
-          current.sky.lightningTimer = ctx.clock.timer()
-          current.sky.strikeCursor = strikeSchedule.new(current.sky.lightningSeed)
-          self:announceLightning(self:carFor(current.runnerId))
+          local audience = current.test and current.issuerId or -1
+          ctx.conditions:startLightning(current.sky, audience)
+          local runner = self:carFor(current.runnerId)
+          local startPos = current.startGrid and current.startGrid[1] and current.startGrid[1].pos
+          ctx.conditions:tickLightning(current.sky, runner and runner.pos, startPos, audience)
         end
         send(e.to or -1, "cnr_countdown", { seconds = e.seconds })
       elseif e.kind == "runnerGo" then
@@ -738,7 +714,7 @@ function M.new(ctx)
     local opts = {
       gridPlanner = gridClients[planner] and planner,
       build = snapshot.carMode == "evolving" and buildOpts() or nil,
-      sky = sky.pick(snapshot, math.random, roundWindow(snapshot)),
+      sky = ctx.conditions:pick(snapshot, roundWindow(snapshot)),
     }
     if prepared.solo then
       self.previousRoundSerial = self.connectionSerial[pid] or 0
@@ -848,15 +824,8 @@ function M.new(ctx)
     if current.state ~= "prep" and current.state ~= "ready" then return refuse(pid, "You can only change the sky before GO") end
     local cfg = current.cfg
     if not sky.hasRandom(cfg) then return refuse(pid, "Set time of day or weather to random first") end
-    local before = current.sky or {}
-    local window = roundWindow(cfg)
-    local picked = sky.pick(cfg, math.random, window)
-    for _ = 1, 10 do
-      if picked.time ~= before.time or picked.weather ~= before.weather then break end
-      picked = sky.pick(cfg, math.random, window)
-    end
-    current.sky = picked
-    local data = sky.payload(current.sky, cfg, nil)
+    current.sky = ctx.conditions:reroll(current.sky, cfg, roundWindow(cfg))
+    local data = ctx.conditions:payload(current.sky, cfg, nil)
     local targets = current.test and { [current.issuerId] = true } or roster:players()
     for p in pairs(targets) do send(p, "cnr_sky", data) end
   end
@@ -1102,17 +1071,6 @@ function M.new(ctx)
     return type(n) == "number" and math.abs(n) < math.huge
   end
 
-  function clientEvents.cnr_lightningClock(pid, data)
-    local current = game.current
-    local timer = current.sky and current.sky.lightningTimer
-    if not timer or not current:isActive() then return end
-    local players = roster:players()
-    if not players[pid] or (current.test and pid ~= current.issuerId) then return end
-    local d = decodePacket(data)
-    if not d or d.seed ~= current.sky.lightningSeed or not finite(d.id) then return end
-    send(pid, "cnr_lightningClock", {seed = d.seed, id = d.id, elapsed = timer:GetCurrent()})
-  end
-
   local function gamePoint(p)
     if type(p) == "table" and finite(p.x) and finite(p.y) and finite(p.z) then
       return { x = p.x, y = p.y, z = p.z }
@@ -1309,7 +1267,9 @@ function M.new(ctx)
     end
     local positions = {}
     for pid in pairs(current.players) do positions[pid] = game:carFor(pid) end
-    game:announceLightning(positions[current.runnerId])
+    local runner = positions[current.runnerId]
+    local startPos = current.startGrid and current.startGrid[1] and current.startGrid[1].pos
+    ctx.conditions:tickLightning(current.sky, runner and runner.pos, startPos, current.test and current.issuerId or -1)
     game:applyEffects(current:tick(tickAt, positions, game.stations, ctx.traffic:cars()))
   end
 

@@ -263,3 +263,7 @@ test("record prefers a thunderstorm to snow and keeps the first of equally sever
   assertEq(sky.record(s, cfg(nil), 2).weather, "thunderstorm")
   assertEq(sky.record({ weather = "storm", changes = { { at = 1, to = "thunderstorm" } } }, cfg(nil), 1).weather, "storm")
 end)
+
+test("pin: sky.pick keeps the supplied year", function()
+  assertEq(sky.pick(cfg(nil), rng(0.5, 1), defaultWindow, 1999).year, 1999)
+end)

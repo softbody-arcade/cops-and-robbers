@@ -647,3 +647,10 @@ test("no missed crossing: a fitted weather fits until the next change, and a cro
   assertEq(storms.thunderstorm > 0, true)
   assertEq(delayed > 0, true)
 end)
+
+test("pin: lastChangeIndex includes changes at the given time", function()
+  local s = { changes = { {at = 10}, {at = 20} } }
+  assertEq(weather.lastChangeIndex(s, 9), 0)
+  for i, change in ipairs(s.changes) do assertEq(weather.lastChangeIndex(s, change.at), i) end
+  assertEq(weather.lastChangeIndex({}, 20), 0)
+end)
