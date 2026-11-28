@@ -30,13 +30,18 @@ function M.hide(s)
   s.visuals = {}
 end
 
+local function exists(id)
+  local ok, obj = pcall(scenetree.findObjectById, id)
+  return not ok or obj ~= nil
+end
+
 function M.dropDead(s)
-  if s.light and not scenetree.findObjectById(s.lightId) then
+  if s.light and not exists(s.lightId) then
     s.light, s.lightId, s.enabled = nil, nil, nil
   end
   for _, visual in ipairs(s.visuals) do lightningScene.dropDead(visual.scene) end
   for index, slot in pairs(s.playing) do
-    if not scenetree.findObjectById(slot.id) then s.playing[index] = nil end
+    if not exists(slot.id) then s.playing[index] = nil end
   end
 end
 

@@ -754,9 +754,13 @@ test("manager unload restores the sky and grip when lightning cleanup fails", fu
   local asphalt = sky.models.ASPHALT.cdata
   assert(sky.locked and asphalt.staticFrictionCoefficient < 0.98)
   assert(sky.objects.cnr_precipitation and sky.objects.cnr_rain_sound)
-  scenetree.findObjectById = failCleanup
+  local scene = require("arcade/lightningScene")
+  local remove = scene.remove
+  scene.remove = failCleanup
   local errors = recordErrors()
-  unloadManager()
+  local ok, err = pcall(unloadManager)
+  scene.remove = remove
+  assert(ok, err)
   assertEq(sky.locked, false)
   assertSavedSky(sky.state, saved)
   assertEq(asphalt.staticFrictionCoefficient, 0.98)
@@ -872,3 +876,31 @@ for _, step in ipairs(gameUnloadSteps) do
     assertEq(package.loaded["copsAndRobbers/hiding"], nil)
   end)
 end
+
+local function lightningLeft(objects)
+  local left = {}
+  for name in pairs(objects) do
+    if name:match("^cnr_lightning_") or name:match("^cnr_thunder_") then left[#left + 1] = name end
+  end
+  table.sort(left)
+  return left
+end
+
+test("a failing lookup for one lightning object still clears every lightning object", function()
+  local env = bootClient()
+  stormWithBolt(env)
+  local flash = assert(env.sky.objects.cnr_lightning_flash)
+  local flashId = flash:getID()
+  local lookup = scenetree.findObjectById
+  scenetree.findObjectById = function(id, ...)
+    if id == flashId then error("injected lookup failure") end
+    return lookup(id, ...)
+  end
+  unloadManager()
+  scenetree.findObjectById = lookup
+  local left = lightningLeft(env.sky.objects)
+  assertEq(#left, 0, table.concat(left, ","))
+  extensions.load("arcade")
+  stormWithBolt(env)
+  assert(env.sky.objects.cnr_lightning_flash, "the next storm has no flash")
+end)

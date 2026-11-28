@@ -269,10 +269,15 @@ local function drawGlow(glow, cam, level, air)
   end
 end
 
+local function exists(id)
+  local ok, obj = pcall(scenetree.findObjectById, id)
+  return not ok or obj ~= nil
+end
+
 function M.dropDead(scene)
   if not scene then return end
   for i = #scene.segments, 1, -1 do
-    if not scenetree.findObjectById(scene.segments[i].id) then table.remove(scene.segments, i) end
+    if not exists(scene.segments[i].id) then table.remove(scene.segments, i) end
   end
 end
 
