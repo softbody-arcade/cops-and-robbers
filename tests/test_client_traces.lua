@@ -20,16 +20,24 @@ local function rainRound(env)
   assert(env.sky.objects.cnr_precipitation and env.sky.objects.cnr_rain_sound)
 end
 
-local function effect(lines, fragment, after)
+local function effect(lines, fragment, after, sameLine)
   for i = (after or 0) + 1, #lines do
-    if lines[i]:find(fragment, 1, true) then return i end
+    if lines[i]:find(fragment, 1, true) and (not sameLine or lines[i]:find(sameLine, 1, true)) then
+      return i
+    end
   end
-  error("missing trace effect: " .. fragment, 2)
+  error("missing trace effect: " .. fragment .. (sameLine and " with " .. sameLine or ""), 2)
+end
+
+local function assertNoStateWrites(lines, after)
+  for i = after + 1, #lines do
+    assert(not lines[i]:find("core_environment.setState ", 1, true), lines[i])
+  end
 end
 
 local function rainDeletes(lines)
-  effect(lines, 'call "cnr_precipitation" "delete"')
-  effect(lines, 'call "cnr_rain_sound" "delete"')
+  local precipitation = effect(lines, 'call "cnr_precipitation" "delete"')
+  return effect(lines, 'call "cnr_rain_sound" "delete"', precipitation)
 end
 
 local function check(name, steps)
@@ -38,7 +46,16 @@ end
 
 test("clear_day", function()
   local lines = check("clear_day", function(env)
-    setup(env, { time = "noon", weather = "clear", daySeconds = 1800 })
+    setup(env, {
+      time = "noon", weather = "clear", daySeconds = 1800, year = 2026, month = 7, day = 14,
+      windDir = 90, windSeed = 7, lightningSeed = 55, lightningMinSeconds = 5, lightningMaxSeconds = 20,
+      clockSeconds = 0, changes = {}, gameStart = 23 / 24, releaseAt = 8,
+      temps = {
+        { t = -5 / 24, hour = 6, c = 20 },
+        { t = 3 / 24, hour = 14, c = 31 },
+        { t = 19 / 24, hour = 6, c = 21 },
+      },
+    })
     env.tick(4, 1)
     env.fire("cnr_countdown", { seconds = 3 })
     env.tick(3, 3)
@@ -49,7 +66,11 @@ test("clear_day", function()
     roundEnd(env)
     env.tick(4, 1)
   end)
-  local prep = effect(lines, "Noon · Clear")
+  local month = effect(lines, "core_environment.setState {", nil, '["month"]=7.0000')
+  local curve = '["temperatureCurveOverrideC"]={[1.0000]={[1.0000]=0.0833,[2.0000]=31.0000},'
+    .. '[2.0000]={[1.0000]=0.7500,[2.0000]=20.0000}}'
+  assert(lines[month]:find(curve, 1, true), lines[month])
+  local prep = effect(lines, "Noon · Clear · 14 Jul · 20 to 31 °C", month)
   local result = effect(lines, '["mode"]="result"', prep)
   effect(lines, "core_environment.enableChanges true", result)
 end)
@@ -70,13 +91,15 @@ test("rain_night", function()
     env.tick(6, 6)
     env.tick(60, 30)
     assertEq(env.sky.objects.cnr_precipitation, nil)
+    env.tick(180, 30)
   end)
   local fading = effect(lines, 'field "cnr_precipitation" "numDrops" 500.0000')
   local full = effect(lines, 'field "cnr_precipitation" "numDrops" 1500.0000', fading)
   local covered = effect(lines, '"hidden" 0.0000 "1"', full)
   local quiet = effect(lines, 'call "cnr_rain_sound" "setVolumePitchCT" 0.5000', covered)
   effect(lines, 'call "cnr_rain_sound" "setVolumePitchCT" 1.0000', quiet)
-  rainDeletes(lines)
+  local deleted = rainDeletes(lines)
+  effect(lines, 'be:setGroundModel "ASPHALT"', deleted, '["slidingFrictionCoefficient"]=0.7000,["staticFrictionCoefficient"]=0.9800')
 end)
 
 test("thunderstorm", function()
@@ -104,20 +127,25 @@ test("thunderstorm", function()
     env.tick(4, 4)
     env.tick(1, 1)
     assertEq(env.sky.triangles, triangles)
+    roundEnd(env)
+    env.tick(4, 1)
   end)
   local request = effect(lines, 'TriggerServerEvent "cnr_lightningClock"')
   local bolt = effect(lines, '"registerObject" "cnr_lightning_bolt_', request)
-  local glow = effect(lines, "debugDrawer:drawTriSolid ", bolt)
+  local glow = effect(lines, "debugDrawer:drawTriSolid ", bolt,
+    "{[1.0000]=190.0000,[2.0000]=207.0000,[3.0000]=255.0000,[4.0000]=1.0000} true")
   local off = effect(lines, '["lightning"]=false', glow)
   local first = effect(lines, 'call "cnr_thunder_1" "play"', off)
-  effect(lines, 'call "cnr_thunder_2" "play"', first)
+  local second = effect(lines, 'call "cnr_thunder_2" "play"', first)
+  local deleted = effect(lines, 'call "cnr_thunder_1" "delete"', second)
+  effect(lines, 'core_environment.setState {["cloudCover"]=0.3000', deleted)
 end)
 
 test("new_sky", function()
-  local lines = check("new_sky", function(env)
+  local lines = check("new_sky", function(env, recorded)
     setup(env)
     env.tick(1, 1)
-    assertEq(#env.sky.setStates, 0)
+    assertNoStateWrites(recorded, 0)
     env.fire("cnr_sky", { time = "noon", weather = "snow", windDir = 0, windSeed = 9 })
     env.tick(4, 1)
     assertEq(env.sky.objects.cnr_precipitation:getField("dataBlock"), "Snow_menu")
@@ -147,11 +175,11 @@ test("spectator", function()
 end)
 
 test("mission_end", function()
-  local lines = check("mission_end", function(env)
+  local lines = check("mission_end", function(env, recorded)
     rainRound(env)
-    local writes = #env.sky.setStates
+    local beforeEnd = #recorded
     env.endMission()
-    assertEq(#env.sky.setStates, writes)
+    assertNoStateWrites(recorded, beforeEnd)
     assertEq(env.sky.locked, false)
   end)
   rainDeletes(lines)
@@ -190,24 +218,13 @@ local function unload(duringBlend)
     assertEq(extensions.isExtensionLoaded(scenario.entry), false)
   end
   local lines = clientTraceRun(scenario)
-  rainDeletes(lines)
-  local deleted = effect(lines, 'call "cnr_rain_sound" "delete"')
+  local deleted = rainDeletes(lines)
   effect(lines, '["cloudCover"]=0.3000', deleted)
   return lines
 end
 
 test("unload", function()
   local midRound, duringBlend = unload(false), unload(true)
-  local path = "tests/client_traces/unload.txt"
-  local bytes = table.concat(midRound, "\n") .. "\n" .. table.concat(duringBlend, "\n") .. "\n"
-  if os.getenv("RECORD_CLIENT_TRACES") == "1" then
-    local file = assert(io.open(path, "wb"))
-    assert(file:write(bytes))
-    assert(file:close())
-  else
-    local file = assert(io.open(path, "rb"))
-    local expected = assert(file:read("a"))
-    assert(file:close())
-    assert(bytes == expected, path .. " differs from the two recorded unloads")
-  end
+  for _, line in ipairs(duringBlend) do midRound[#midRound + 1] = line end
+  clientTraceCompare("unload", midRound)
 end)

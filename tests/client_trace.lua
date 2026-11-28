@@ -45,6 +45,11 @@ function clientTraceRun(scenario)
     end
   end
   local function attach(env)
+    _G.color = function(...) return { ... } end
+    package.loaded["utils/debugDraw"] = {
+      drawTriSolid = function(...) debugDrawer:drawTriSolid(...) end,
+      Sphere = function(...) debugDrawer:drawSphere(...) end,
+    }
     for _, key in ipairs({ "setState", "setTemperatureProfile", "enableChanges" }) do
       wrap(core_environment, key, "core_environment." .. key, 1)
     end
@@ -77,14 +82,18 @@ function clientTraceRun(scenario)
     end
   end
 
-  local env = bootClient({ entry = scenario.entry, beforeLoad = attach })
-  scenario.steps(env)
+  local previousColor, previousDraw = color, package.loaded["utils/debugDraw"]
+  local ok, err = pcall(function()
+    local env = bootClient({ entry = scenario.entry, beforeLoad = attach })
+    scenario.steps(env, lines)
+  end)
+  _G.color, package.loaded["utils/debugDraw"] = previousColor, previousDraw
+  if not ok then error(err, 0) end
   if failure then error(failure, 0) end
   return lines
 end
 
-function clientTraceCheck(name, scenario)
-  local lines = clientTraceRun(scenario)
+function clientTraceCompare(name, lines)
   local path = "tests/client_traces/" .. name .. ".txt"
   if os.getenv("RECORD_CLIENT_TRACES") == "1" then
     assert(os.execute("mkdir -p tests/client_traces"))
@@ -105,4 +114,8 @@ function clientTraceCheck(name, scenario)
     assert(file:close())
   end
   return lines
+end
+
+function clientTraceCheck(name, scenario)
+  return clientTraceCompare(name, clientTraceRun(scenario))
 end

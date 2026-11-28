@@ -47,6 +47,23 @@ test("the recorder snapshots effects in call order and forwards them to the fake
   for i, line in ipairs(expected) do assertEq(lines[#lines - #expected + i], line) end
 end)
 
+test("the recorder captures RGBA draws with its own fakes and restores existing spies", function()
+  local previousColor, previousDraw = color, package.loaded["utils/debugDraw"]
+  local spyColor = function() return 0 end
+  local spyDraw = { drawTriSolid = function() end }
+  _G.color, package.loaded["utils/debugDraw"] = spyColor, spyDraw
+  local ok, lines = pcall(clientTraceRun, { entry = "copsAndRobbers", steps = function()
+    require("utils/debugDraw").drawTriSolid(1, 2, 3, color(190, 207, 255, 2), true)
+  end })
+  local restoredColor, restoredDraw = color, package.loaded["utils/debugDraw"]
+  _G.color, package.loaded["utils/debugDraw"] = previousColor, previousDraw
+  assert(ok, lines)
+  assertEq(lines[#lines], "debugDrawer:drawTriSolid 1.0000 2.0000 3.0000 "
+    .. "{[1.0000]=190.0000,[2.0000]=207.0000,[3.0000]=255.0000,[4.0000]=2.0000} true")
+  assertEq(restoredColor, spyColor)
+  assertEq(restoredDraw, spyDraw)
+end)
+
 test("the recorder pins the ground model, temperature and sphere wraps", function()
   local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
     be:setGroundModel("ASPHALT", { staticFrictionCoefficient = 0.5 })
