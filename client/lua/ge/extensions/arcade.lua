@@ -3,6 +3,8 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 
+local GAME_EXTENSION = "copsAndRobbers"
+
 local conditions = {
   label = sky.label, prepLabel = sky.prepLabel, weather = sky.weather,
   weatherBlend = sky.weatherBlend, isNight = sky.isNight, isBadWeather = sky.isBadWeather,
@@ -86,34 +88,44 @@ function M.onExtensionLoaded()
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end
-  extensions.load("copsAndRobbers")
-  setExtensionUnloadMode("copsAndRobbers", "manual")
+  extensions.load(GAME_EXTENSION)
+  setExtensionUnloadMode(GAME_EXTENSION, "manual")
+end
+
+local function protectedCleanup(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then log("E", "arcade", tostring(err)) end
+end
+
+local function clearModules(root, includeRoot)
+  local prefix = "^" .. root .. "/"
+  for name in pairs(package.loaded) do
+    if name:find(prefix) or (includeRoot and name == root) then package.loaded[name] = nil end
+  end
 end
 
 function M.onClientEndMission()
-  conditions.drop()
-  streetLights.clear()
+  protectedCleanup(conditions.drop)
+  protectedCleanup(streetLights.clear)
 end
 
 function M.onExtensionUnloaded()
-  setExtensionUnloadMode("copsAndRobbers", "auto")
-  pcall(extensions.unload, "copsAndRobbers")
-  if extensions.isExtensionLoaded("copsAndRobbers") then
-    log("E", "arcade", "game extension is still loaded after unload")
-  end
-  for name in pairs(package.loaded) do
-    if name:find("^copsAndRobbers") then package.loaded[name] = nil end
-  end
-  conditions.reset()
-  streetLights.clear()
-  conditions.clearGameHooks()
+  protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
+  protectedCleanup(extensions.unload, GAME_EXTENSION)
+  protectedCleanup(function()
+    if extensions.isExtensionLoaded(GAME_EXTENSION) then
+      log("E", "arcade", "game extension is still loaded after unload")
+    end
+  end)
+  protectedCleanup(clearModules, GAME_EXTENSION, true)
+  protectedCleanup(conditions.reset)
+  protectedCleanup(streetLights.clear)
+  protectedCleanup(conditions.clearGameHooks)
   if RemoveEventHandler then
-    for _, name in ipairs(registeredEvents) do RemoveEventHandler(name, "arcade") end
+    for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end
   end
   registeredEvents = {}
-  for name in pairs(package.loaded) do
-    if name:find("^arcade/") then package.loaded[name] = nil end
-  end
+  protectedCleanup(clearModules, "arcade")
 end
 
 return M

@@ -272,6 +272,31 @@ test("a reloaded game is fresh and has one handler per event", function()
   assertEq(firstProbe(env), 1)
 end)
 
+test("a game reloaded under the same manager gets fresh modules after cleanup fails", function()
+  local env = bootClient()
+  local hiding = require("copsAndRobbers/hiding")
+  hiding.unload = failCleanup
+  extensions.unload("copsAndRobbers")
+  extensions.load("copsAndRobbers")
+  assertEq(_G.arcade, env.manager)
+  assert(require("copsAndRobbers/hiding") ~= hiding, "reload reused the failed hiding module")
+  assertHandlers(env, 1, true)
+end)
+
+test("a game whose manager was missing during load can finish unloading", function()
+  local env = bootClient({ entry = "empty" })
+  local ok, err = pcall(extensions.load, "copsAndRobbers")
+  assertEq(ok, false)
+  assert(tostring(err):find("arcade", 1, true), err)
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
+  local errors = recordErrors("cnr")
+  extensions.unload("copsAndRobbers")
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
+  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assert(env.lastTrigger("CnRBoard"), "game did not finish leaving the server")
+  assertEq(#errors, 0)
+end)
+
 test("pin: leave and rejoin keeps one handler per event", function()
   local env = bootClient()
   setupRound(env)
@@ -377,7 +402,9 @@ end)
 test("pin: extensions can unload after BeamMP has gone away", function()
   bootClient()
   RemoveEventHandler = nil
+  local errors = recordErrors("cnr")
   unloadManager()
+  assertEq(#errors, 0)
 end)
 
 test("manager reports when the engine leaves the game registered", function()
@@ -391,8 +418,22 @@ test("manager reports when the engine leaves the game registered", function()
   extensions.unload("arcade")
   assertEq(extensions.isExtensionLoaded("arcade"), false)
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
-  assertEq(#errors, 1)
-  assert(errors[1]:find("game extension is still loaded after unload", 1, true))
+  assertEq(#errors, 2)
+  assert(errors[1]:find("engine unload failed", 1, true))
+  assert(errors[2]:find("game extension is still loaded after unload", 1, true))
+end)
+
+test("the manager evicts only the game and its submodules from the game cache", function()
+  bootClient()
+  local sentinel = {}
+  package.loaded.copsAndRobbersLeaderboard = sentinel
+  extensions.unload = function() end
+  arcade.onExtensionUnloaded()
+  local remaining = package.loaded.copsAndRobbersLeaderboard
+  package.loaded.copsAndRobbersLeaderboard = nil
+  assertEq(package.loaded.copsAndRobbers, nil)
+  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assertEq(remaining, sentinel, "unrelated module was evicted")
 end)
 
 local function missionEndEffects(fixture, managerFirst)
@@ -448,6 +489,46 @@ for _, hook in ipairs({ "endMission", "unload" }) do
     lights.beginMissionIndex()
     assertEq(scans, 2 * first)
   end)
+
+  test("the manager continues cleanup after a locked restore fails at " .. hook, function()
+    local env = bootClient()
+    extensions.unload("copsAndRobbers")
+    local conditions = env.manager.conditions
+    env.sky.locked = true
+    conditions.apply({ time = "night", weather = "rain" }, true)
+    conditions.restore(false)
+    conditions.update(1)
+    assertEq(env.sky.locked, false)
+    core_environment.setState = failCleanup
+    local lights = require("arcade/streetLights")
+    local scans = 0
+    scenetree.findClassObjects = function() scans = scans + 1; return {} end
+    lights.beginMissionIndex()
+    local first = scans
+    assert(first > 0)
+    local errors = recordErrors()
+    if hook == "endMission" then
+      local object = createObject("SimObject")
+      object:registerObject("missionCleanupFixture")
+      scenetree.MissionGroup:addObject(object)
+      local id = object:getID()
+      assertEq(scenetree.findObjectById(id), object)
+      env.endMission()
+      assertEq(scenetree.findObjectById(id), nil)
+    else
+      local cleared = false
+      local clearHooks = conditions.clearGameHooks
+      conditions.clearGameHooks = function() cleared = true; clearHooks() end
+      unloadManager()
+      assertEq(cleared, true)
+      assertHandlers(env, 0)
+      assertEq(package.loaded["arcade/sky"], nil)
+    end
+    assertEq(#errors, 1)
+    assert(errors[1]:find("injected cleanup failure", 1, true))
+    lights.beginMissionIndex()
+    assertEq(scans, 2 * first)
+  end)
 end
 
 local function interruptedStorm()
@@ -486,6 +567,13 @@ local function interruptedStorm()
   assertEq(fake.objects.cnr_thunder_1, nil)
   return env, state
 end
+
+test("switching lightning off after mission teardown skips dead handles", function()
+  local env, state = interruptedStorm()
+  env.M.ui({ action = "setting", key = "lightning", value = false })
+  assertEq(env.sky.deadTouches, 0)
+  assertEq(#state.visuals, 0)
+end)
 
 for _, nextSky in ipairs({ "same seed", "no sky" }) do
   for _, tickFirst in ipairs({ true, false }) do

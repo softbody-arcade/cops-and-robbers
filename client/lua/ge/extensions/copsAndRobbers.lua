@@ -671,10 +671,10 @@ local function endRound(leaving)
   hudfeed.clearRound()
   heli.clear(heliState)
   heliSound.clear(soundState)
-  conditions.clearLightning()
+  if conditions then conditions.clearLightning() end
   heliVan.clear(vanState)
   lightsState = nil
-  conditions.restore(leaving)
+  if conditions then conditions.restore(leaving) end
   traffic.stop(clock)
   hiding.clear()
   hidingTarget = nil
@@ -1345,6 +1345,9 @@ end
 local function unloadGame()
   hiding.unload()
   leaveServer()
+end
+
+local function clearGameModules()
   for name in pairs(package.loaded) do
     if name:find("^copsAndRobbers/") then package.loaded[name] = nil end
   end
@@ -1367,8 +1370,9 @@ M.onExtensionUnloaded = function()
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "copsAndRobbers") end
   end
   registeredEvents = {}
-  protectedCleanup(conditions.clearGameHooks)
+  if conditions then protectedCleanup(conditions.clearGameHooks) end
   protectedCleanup(unloadGame)
+  protectedCleanup(clearGameModules)
 end
 M.onClientEndMission = function() protectedCleanup(endMission) end
 M.onBeamMPServerLeave = function() protectedCleanup(leaveServer) end

@@ -22,6 +22,7 @@ function M.hasVisualTail(s)
 end
 
 function M.hide(s)
+  M.dropDead(s)
   for _, item in ipairs(s.awaiting) do item.visible = false end
   for _, visual in ipairs(s.visuals) do lightningScene.remove(visual.scene) end
   remove(s.light)
@@ -40,7 +41,6 @@ function M.dropDead(s)
 end
 
 function M.clear(s)
-  M.dropDead(s)
   M.hide(s)
   for _, slot in pairs(s.playing) do remove(slot.obj) end
   s.seed, s.cursor = nil, nil

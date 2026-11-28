@@ -15,25 +15,13 @@ allowed_names = re.compile(
 )
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
 lua_literals = re.compile(r"""\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
-extension_call = re.compile(
-    r"(?<![\w.:])(?:extensions\.(?:load|unload|isExtensionLoaded)\s*\(|"
-    r"pcall\s*\(\s*extensions\.unload\s*,|setExtensionUnloadMode\s*\()\s*\Z"
-)
-cache_prefix = re.compile(
-    r"\bfor\s+(?P<key>\w+)\s+in\s+pairs\s*\(\s*package\.loaded\s*\)\s+do\s+"
-    r"if\s+(?P=key):find\s*\(\s*\Z"
-)
+game_declaration = re.compile(r"(?:\A|\n)local GAME_EXTENSION = \Z")
 
 
 def mask_manager_argument(match):
-    value = match[0][1:-1]
-    if value == "copsAndRobbers":
-        context = extension_call
-    elif value == "^copsAndRobbers":
-        context = cache_prefix
-    else:
+    if match[0][1:-1] != "copsAndRobbers":
         return match[0]
-    if context.search(match.string, 0, match.start()) and re.match(r"\s*[,)]", match.string[match.end():]):
+    if game_declaration.search(match.string, 0, match.start()) and re.match(r"[ \t]*(?:\n|\Z)", match.string[match.end():]):
         return '""'
     return match[0]
 
@@ -68,10 +56,11 @@ with TemporaryDirectory() as directory:
     cases = [
         ("sky.lua", "local lastRunnerPos = nil", False, "lastRunnerPos"),
         ("sky.lua", "local deepcopy, scope", True, "deepcopy and scope"),
-        ("arcade.lua", 'extensions.isExtensionLoaded("copsAndRobbers")', True, "manager extension lookup"),
-        ("sky.lua", 'extensions.isExtensionLoaded("copsAndRobbers")', False, "extension lookup outside manager"),
-        ("arcade.lua", 'extensions.load("copsAndRobbers"); log("copsAndRobbers")', False, "game name outside call"),
-        ("arcade.lua", """local text = 'extensions.load("copsAndRobbers")'""", False, "game name in text"),
+        ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"\nextensions.load(GAME_EXTENSION)', True, "manager game name constant"),
+        ("sky.lua", 'local GAME_EXTENSION = "copsAndRobbers"', False, "game name constant outside manager"),
+        ("arcade.lua", 'extensions.isExtensionLoaded("copsAndRobbers")', False, "game name outside the constant"),
+        ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"; log("copsAndRobbers")', False, "game name beside the constant"),
+        ("arcade.lua", """local text = 'local GAME_EXTENSION = "copsAndRobbers"'""", False, "game name in text"),
         ("sky.lua", 'log("cnr_sky", "cnr_skyExtra")', False, "unlisted cnr name beside allowed name"),
     ]
     for filename, source, valid, label in cases:
