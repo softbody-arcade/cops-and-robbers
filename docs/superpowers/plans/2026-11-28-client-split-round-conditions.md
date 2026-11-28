@@ -117,6 +117,7 @@ The controller runs this with the maintainer before any code. It produces no rep
   - it loads `opts.entry or "copsAndRobbers"` through `extensions.load`, and sets `env.M = _G.copsAndRobbers`;
   - `env.tick` calls `onUpdate` on each loaded extension, in load order;
   - `env.endMission()` and `env.serverLeave()` call `onClientEndMission` and `onBeamMPServerLeave` on each loaded extension, in load order, and `env.endMission` then deletes the `MissionGroup` objects (Task 3).
+  - **Hook order:** the real engine doesn't run hooks in load order. It walks a dependency-resolved list, which is likely to give `copsAndRobbers` its hooks before `arcade` (Task 2 review). The fake's load order is only a default. No task depends on the order: the manager has no `onUpdate` in 2.x, and Task 13 runs mission end in both orders.
 
 - [ ] **Step 1: Write the tests in `tests/test_harness.lua`.**
   - **`owned names resolve to their own side`:** in one test, `require("cnr.round")` and `require("copsAndRobbers/game")` return tables, and `require("cnr/round")` raises an error containing "not found on its side".
