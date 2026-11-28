@@ -101,10 +101,7 @@ function M.new(ctx)
     leaderboard.add(board, run)
     if leaderboardLocked then return log("leaderboard not saved: " .. leaderboardLocked) end
     local ok, err = ctx.store.writeJson(leaderboardPath, board)
-    if not ok then
-      log("could not save leaderboard.json: " .. err)
-      table.remove(board.runs)
-    end
+    if not ok then log("could not save leaderboard.json: " .. err) end
   end
 
   local function boardState(sub, viewerKey)

@@ -277,8 +277,10 @@ function M.new(path, decl, log)
   end
 
   function s:load()
-    local values, corrupt, bytes = store.decode(path)
-    if corrupt or bytes == "" then
+    local values, corrupt, bytes, readErr, code = store.decode(path)
+    if readErr and code ~= 2 then
+      log(basename .. " could not be read, using defaults: " .. tostring(readErr))
+    elseif corrupt or bytes == "" then
       local warning = basename .. " is not valid JSON, using defaults; "
       local copy, err = keepBrokenFile(path, bytes)
       if copy then

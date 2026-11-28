@@ -50,7 +50,7 @@ function store.copy(src, dst)
 end
 
 function store.write(path, content)
-  local tmp, backup = path .. ".tmp", path .. ".bak"
+  local tmp, backup = path .. ".tmp", path .. ".saving-backup"
   local function failed(err)
     os.remove(tmp)
     return nil, err

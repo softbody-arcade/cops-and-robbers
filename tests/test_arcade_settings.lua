@@ -167,6 +167,21 @@ local function withSettings(bytes, check)
   assert(ok, err)
 end
 
+test("an unreadable settings file loads defaults and logs why", function()
+  withSettings('{"headStartSeconds":3}', function(service, path, _, logs)
+    local open = io.open
+    io.open = function(name, mode)
+      if name == path then return nil, path .. ": read denied", 13 end
+      return open(name, mode)
+    end
+    local ok, live = pcall(service.load, service)
+    io.open = open
+    assert(ok, live)
+    assertEq(live.headStartSeconds, defaults.headStartSeconds)
+    assertEq(logs[1], "game.json could not be read, using defaults: " .. path .. ": read denied")
+  end)
+end)
+
 test("broken settings keep their exact bytes and reuse the copy on reload", function()
   local bytes = "{broken\r\n"
   withSettings(bytes, function(service, path, backup, logs)

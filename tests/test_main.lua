@@ -4386,10 +4386,11 @@ test("discovered stations stay usable for the session when their save fails", fu
   env.cleanup()
 end)
 
-test("a failed leaderboard save leaves the old standings on disk and in the app", function()
+test("a failed leaderboard save keeps the run on the board and the next save writes it", function()
   local bytes = '{"format":2,"runs":[]}'
   local env = boot({ leaderboard = bytes })
   local path = env.dir .. "data/leaderboard.json"
+  local rename = FS.Rename
   denyRenameFrom(path .. ".tmp")
   env.startRound()
   env.go()
@@ -4397,9 +4398,15 @@ test("a failed leaderboard save leaves the old standings on disk and in the app"
   env.panel(1, "end")
   env.call("cnr_board", 1, '{"action":"open"}')
   assertEq(env.logHas("could not save leaderboard.json: rename denied"), true)
-  assertEq(#decodeJson(env.lastSent("cnr_boardState").data).rounds, 0)
+  assertEq(#decodeJson(env.lastSent("cnr_boardState").data).rounds, 1)
   assertEq(rowOf(panelOf(env), "Reinder").runs, 1)
   assertEq(readFileAt(path), bytes)
+  FS.Rename = rename
+  env.startRound()
+  env.go()
+  for _ = 1, 60 do env.clock = env.clock + 0.25; env.call("cnr_tick") end
+  env.panel(1, "end")
+  assertEq(#decodeJson(readFileAt(path)).runs, 2)
   env.cleanup()
 end)
 

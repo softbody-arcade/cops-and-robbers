@@ -60,7 +60,7 @@ test("write replaces the content and leaves no temporary file", function()
   local path = fixture("old content")
   paths[#paths + 1] = path .. ".tmp"
   assertEq(store.write(path, "new content"), true)
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
   assertEq(store.read(path), "new content")
   assertEq(FS.Exists(path .. ".tmp"), false)
 end)
@@ -208,7 +208,7 @@ test("a refused removal aborts the replacement", function()
   assertEq(err, "remove denied")
   assertEq(store.read(path), "old")
   assertEq(FS.Exists(path .. ".tmp"), false)
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
 end)
 
 test("a failed rename restores the original bytes and cleans up", function()
@@ -218,11 +218,39 @@ test("a failed rename restores the original bytes and cleans up", function()
   assertEq(err, "rename denied")
   assertEq(store.read(path), "old\0bytes\r\n")
   assertEq(FS.Exists(path .. ".tmp"), false)
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
+end)
+
+local function hostCopy(path, bytes)
+  local copy = path .. ".bak"
+  paths[#paths + 1] = copy
+  local f = assert(io.open(copy, "wb"))
+  assert(f:write(bytes))
+  assert(f:close())
+  return copy
+end
+
+test("a host's own <file>.bak survives a successful save and a failed one", function()
+  local path = fixture("current")
+  local copy = hostCopy(path, "the host's copy")
+  assertEq(store.write(path, "new"), true)
+  assertEq(store.read(copy), "the host's copy")
+  local ok = failedRename(function() return store.write(path, "newer") end)
+  assertEq(ok, nil)
+  assertEq(store.read(path), "new")
+  assertEq(store.read(copy), "the host's copy")
+end)
+
+test("a host's own <file>.bak beside a missing file doesn't block the first save", function()
+  local path = fixture(nil)
+  local copy = hostCopy(path, "the host's copy")
+  assertEq(store.write(path, "new"), true)
+  assertEq(store.read(path), "new")
+  assertEq(store.read(copy), "the host's copy")
 end)
 
 local function leaveBackup(path, bytes)
-  local backup = path .. ".bak"
+  local backup = path .. ".saving-backup"
   paths[#paths + 1] = backup
   local f = assert(io.open(backup, "wb"))
   assert(f:write(bytes))
@@ -234,7 +262,7 @@ test("a save replaces a leftover backup beside an intact file", function()
   leaveBackup(path, "older")
   assertEq(store.write(path, "new"), true)
   assertEq(store.read(path), "new")
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
 end)
 
 test("a failed replacement restores the current bytes despite a leftover backup", function()
@@ -244,7 +272,7 @@ test("a failed replacement restores the current bytes despite a leftover backup"
   assertEq(ok, nil)
   assertEq(err, "rename denied")
   assertEq(store.read(path), "current")
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
 end)
 
 test("a save preserves the only good backup when the destination is missing", function()
@@ -252,30 +280,30 @@ test("a save preserves the only good backup when the destination is missing", fu
   leaveBackup(path, "only good copy")
   local ok, err = store.write(path, "new")
   assertEq(ok, nil)
-  assert(err:find(path .. ".bak", 1, true))
-  assertEq(store.read(path .. ".bak"), "only good copy")
+  assert(err:find(path .. ".saving-backup", 1, true))
+  assertEq(store.read(path .. ".saving-backup"), "only good copy")
   assertEq(FS.Exists(path), false)
   assertEq(FS.Exists(path .. ".tmp"), false)
 end)
 
-test("a failed rename and a failed restore leave the original in <path>.bak", function()
+test("a failed rename and a failed restore leave the original in <path>.saving-backup", function()
   local path = fixture("old")
-  paths[#paths + 1] = path .. ".bak"
+  paths[#paths + 1] = path .. ".saving-backup"
   local rename = os.rename
   os.rename = function(from, to)
-    if from == path .. ".bak" and to == path then return nil, "restore denied" end
+    if from == path .. ".saving-backup" and to == path then return nil, "restore denied" end
     return rename(from, to)
   end
   local called, ok, err = pcall(failedRename, function() return store.write(path, "new") end)
   os.rename = rename
   assert(called, ok)
   assertEq(ok, nil)
-  assert(type(err) == "string" and err:find(path .. ".bak", 1, true))
-  assertEq(store.read(path .. ".bak"), "old")
+  assert(type(err) == "string" and err:find(path .. ".saving-backup", 1, true))
+  assertEq(store.read(path .. ".saving-backup"), "old")
   assertEq(FS.Exists(path .. ".tmp"), false)
   assertEq(FS.Exists(path), false)
   assertEq(store.write(path, "retry"), nil)
-  assertEq(store.read(path .. ".bak"), "old")
+  assertEq(store.read(path .. ".saving-backup"), "old")
 end)
 
 test("an unreadable original stops the save before anything is removed", function()
@@ -292,7 +320,7 @@ end)
 
 test("a failed backup close preserves the original", function()
   local path = fixture("old")
-  local ok, err = withOpen(path .. ".bak", function(real)
+  local ok, err = withOpen(path .. ".saving-backup", function(real)
     if real then return failingFile("close")(real) end
     return nil, "missing", 2
   end, function() return store.write(path, "new") end)
@@ -300,7 +328,7 @@ test("a failed backup close preserves the original", function()
   assertEq(err, "No space left on device")
   assertEq(store.read(path), "old")
   assertEq(FS.Exists(path .. ".tmp"), false)
-  assertEq(FS.Exists(path .. ".bak"), false)
+  assertEq(FS.Exists(path .. ".saving-backup"), false)
 end)
 
 test("a save records fs remove then fs write", function()
