@@ -441,6 +441,10 @@ function M.update(dt, hasVisualTail)
   return change
 end
 
+function M.busy()
+  return round ~= nil or restoring ~= nil or lockTimer ~= nil
+end
+
 function M.weather()
   if weatherProgress and weatherProgress < 1 and M.isBadWeather(weatherFrom) and not M.isBadWeather(weatherTo) then
     return weatherFrom

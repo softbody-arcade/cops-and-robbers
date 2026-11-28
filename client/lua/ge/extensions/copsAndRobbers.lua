@@ -1162,6 +1162,13 @@ local function leaveServer()
   guihooks.trigger("CnRBoard", {})
 end
 
+local registeredEvents = {}
+
+local function registerEvent(name, handler)
+  AddEventHandler(name, handler, "copsAndRobbers")
+  registeredEvents[#registeredEvents + 1] = name
+end
+
 local function onExtensionLoaded()
   conditions = arcade.conditions
   local ok, saved = pcall(jsonReadFile, modes.FILE)
@@ -1177,23 +1184,23 @@ local function onExtensionLoaded()
   hudfeed.onLobbyRefresh(checkBinding)
   conditions.setGameHooks({ gate = function() return active or spectating end, onSky = onSky })
   if not AddEventHandler then return end
-  AddEventHandler("cnr_planStart", onPlanStart)
-  AddEventHandler("cnr_pickVehicle", onPickVehicle)
-  AddEventHandler("cnr_roundSetup", onRoundSetup)
-  AddEventHandler("cnr_spectate", onSpectate)
-  AddEventHandler("cnr_parkBystanderCars", onParkBystanderCars)
-  AddEventHandler("cnr_release", onRelease)
-  AddEventHandler("cnr_heli", function(data) setHeli(jsonDecode(data)) end)
-  AddEventHandler("cnr_countdown", onCountdown)
-  AddEventHandler("cnr_runnerGo", onRunnerGo)
-  AddEventHandler("cnr_paint", onPaint)
-  AddEventHandler("cnr_penalty", onPenalty)
-  AddEventHandler("cnr_setupAI", onSetupAI)
-  AddEventHandler("cnr_trafficStart", function(data)
+  registerEvent("cnr_planStart", onPlanStart)
+  registerEvent("cnr_pickVehicle", onPickVehicle)
+  registerEvent("cnr_roundSetup", onRoundSetup)
+  registerEvent("cnr_spectate", onSpectate)
+  registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
+  registerEvent("cnr_release", onRelease)
+  registerEvent("cnr_heli", function(data) setHeli(jsonDecode(data)) end)
+  registerEvent("cnr_countdown", onCountdown)
+  registerEvent("cnr_runnerGo", onRunnerGo)
+  registerEvent("cnr_paint", onPaint)
+  registerEvent("cnr_penalty", onPenalty)
+  registerEvent("cnr_setupAI", onSetupAI)
+  registerEvent("cnr_trafficStart", function(data)
     local d = jsonDecode(data) or {}
     traffic.start(d.count, not runnerOut, clock)
   end)
-  AddEventHandler("cnr_roundCars", function(data)
+  registerEvent("cnr_roundCars", function(data)
     local pid = MPConfig and MPConfig.getPlayerServerID()
     local previousOwn, previousRunner = traffic.roundCar(pid), traffic.roundCar(runnerId)
     traffic.setRoundCars((jsonDecode(data) or {}).keys)
@@ -1206,31 +1213,31 @@ local function onExtensionLoaded()
     if retiredCar and own ~= retiredCar.key then retiredCar = nil end
     hidingBuiltAt = -math.huge
   end)
-  AddEventHandler("cnr_runnerShown", function(data)
+  registerEvent("cnr_runnerShown", function(data)
     runnerShown = (jsonDecode(data) or {}).shown ~= false
   end)
-  AddEventHandler("cnr_notice", onNotice)
-  AddEventHandler("cnr_top", onTop)
-  AddEventHandler("cnr_autoNext", onAutoNext)
-  AddEventHandler("cnr_mode", onMode)
-  AddEventHandler("cnr_rules", function(data)
+  registerEvent("cnr_notice", onNotice)
+  registerEvent("cnr_top", onTop)
+  registerEvent("cnr_autoNext", onAutoNext)
+  registerEvent("cnr_mode", onMode)
+  registerEvent("cnr_rules", function(data)
     local r = jsonDecode(data)
     hudfeed.rules(r)
     sirensAllowed = not (type(r) == "table" and r.sirensAllowed == false)
     heliOn = type(r) == "table" and r.helicopter == true
   end)
-  AddEventHandler("cnr_lobby", function(data)
+  registerEvent("cnr_lobby", function(data)
     hudfeed.lobby(jsonDecode(data))
     checkBinding()
   end)
-  AddEventHandler("cnr_myColor", onMyColor)
-  AddEventHandler("cnr_sitOut", function(data) hudfeed.sitOut((jsonDecode(data) or {}).on == true) end)
-  AddEventHandler("cnr_lastSeen", onLastSeen)
-  AddEventHandler("cnr_nearestCop", onNearestCop)
-  AddEventHandler("cnr_spotted", onSpotted)
-  AddEventHandler("cnr_requestSetup", onRequestSetup)
-  AddEventHandler("cnr_rebuild", onRebuild)
-  AddEventHandler("cnr_applied", function()
+  registerEvent("cnr_myColor", onMyColor)
+  registerEvent("cnr_sitOut", function(data) hudfeed.sitOut((jsonDecode(data) or {}).on == true) end)
+  registerEvent("cnr_lastSeen", onLastSeen)
+  registerEvent("cnr_nearestCop", onNearestCop)
+  registerEvent("cnr_spotted", onSpotted)
+  registerEvent("cnr_requestSetup", onRequestSetup)
+  registerEvent("cnr_rebuild", onRebuild)
+  registerEvent("cnr_applied", function()
     hudfeed.applying(false)
     hudfeed.prepWaiting("go")
     hudfeed.queued(nil)
@@ -1238,7 +1245,7 @@ local function onExtensionLoaded()
     inputs.setPartsMenu(false)
     inputs.lockEditing("all")
   end)
-  AddEventHandler("cnr_queued", function(data)
+  registerEvent("cnr_queued", function(data)
     local d = jsonDecode(data) or {}
     local mine = role == "runner" and evolving and (buildBaseline ~= nil or buildBaselineAt ~= nil)
     local changes = {}
@@ -1251,14 +1258,14 @@ local function onExtensionLoaded()
     end
     hudfeed.queued(d.runner, changes, mine)
   end)
-  AddEventHandler("cnr_penaltyEnd", onPenaltyEnd)
-  AddEventHandler("cnr_state", onState)
-  AddEventHandler("cnr_roundEnd", onRoundEnd)
-  AddEventHandler("cnr_requestStations", onRequestStations)
-  AddEventHandler("cnr_boardState", onBoardState)
-  AddEventHandler("cnr_panelState", onPanelState)
-  AddEventHandler("cnr_stationList", onStationList)
-  AddEventHandler("cnr_panelReply", function(data) guihooks.trigger("CnRPanelReply", jsonDecode(data) or {}) end)
+  registerEvent("cnr_penaltyEnd", onPenaltyEnd)
+  registerEvent("cnr_state", onState)
+  registerEvent("cnr_roundEnd", onRoundEnd)
+  registerEvent("cnr_requestStations", onRequestStations)
+  registerEvent("cnr_boardState", onBoardState)
+  registerEvent("cnr_panelState", onPanelState)
+  registerEvent("cnr_stationList", onStationList)
+  registerEvent("cnr_panelReply", function(data) guihooks.trigger("CnRPanelReply", jsonDecode(data) or {}) end)
 end
 
 function M.vehicleModes(data)
@@ -1335,20 +1342,36 @@ function M.panel(msg)
   if TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
 end
 
-M.requestReset = requestReset
-M.onExtensionLoaded = onExtensionLoaded
-M.onExtensionUnloaded = function()
+local function unloadGame()
   hiding.unload()
   leaveServer()
   for name in pairs(package.loaded) do
     if name:find("^copsAndRobbers/") then package.loaded[name] = nil end
   end
 end
-M.onClientEndMission = function()
+
+local function endMission()
   conditions.drop()
   leaveServer()
 end
-M.onBeamMPServerLeave = leaveServer
+
+local function protectedCleanup(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then log("E", "cnr", tostring(err)) end
+end
+
+M.requestReset = requestReset
+M.onExtensionLoaded = onExtensionLoaded
+M.onExtensionUnloaded = function()
+  if RemoveEventHandler then
+    for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "copsAndRobbers") end
+  end
+  registeredEvents = {}
+  protectedCleanup(conditions.clearGameHooks)
+  protectedCleanup(unloadGame)
+end
+M.onClientEndMission = function() protectedCleanup(endMission) end
+M.onBeamMPServerLeave = function() protectedCleanup(leaveServer) end
 M.onGameStateUpdate = function()
   apps.layoutChanged(clock)
 end
