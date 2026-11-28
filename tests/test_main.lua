@@ -4401,12 +4401,18 @@ test("a failed leaderboard save keeps the run on the board and the next save wri
   assertEq(#decodeJson(env.lastSent("cnr_boardState").data).rounds, 1)
   assertEq(rowOf(panelOf(env), "Reinder").runs, 1)
   assertEq(readFileAt(path), bytes)
+  local first = decodeJson(env.lastSent("cnr_boardState").data).rounds[1].survivedSeconds
   FS.Rename = rename
   env.startRound()
   env.go()
-  for _ = 1, 60 do env.clock = env.clock + 0.25; env.call("cnr_tick") end
+  for _ = 1, 100 do env.clock = env.clock + 0.25; env.call("cnr_tick") end
   env.panel(1, "end")
-  assertEq(#decodeJson(readFileAt(path)).runs, 2)
+  local saved = decodeJson(readFileAt(path)).runs
+  assertEq(#saved, 2)
+  assert(saved[1].survivedSeconds ~= saved[2].survivedSeconds)
+  local seen = {}
+  for _, run in ipairs(saved) do seen[run.survivedSeconds] = (seen[run.survivedSeconds] or 0) + 1 end
+  assertEq(seen[first], 1)
   env.cleanup()
 end)
 

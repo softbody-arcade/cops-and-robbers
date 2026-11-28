@@ -53,5 +53,16 @@ mkdir "$tmp/shared-data"
 ln -s "$tmp/shared-data" "$installed/data"
 install_local
 check 'data symlink was removed' test -L "$installed/data"
+rm -f "$installed/config.json"
+printf '%s\n' 'last good config' > "$installed/config.json.saving-backup"
+if install_local > "$tmp/out" 2>&1; then
+    check 'install-local ran over a stranded config.json.saving-backup' false
+fi
+check 'install-local replaced a missing config.json beside its recovery file' test ! -e "$installed/config.json"
+check 'the recovery file changed' grep -Fxq 'last good config' "$installed/config.json.saving-backup"
+check 'the refusal does not name the recovery file' grep -Fq 'config.json.saving-backup' "$tmp/out"
+mv "$installed/config.json.saving-backup" "$installed/config.json"
+install_local
+check 'install-local refused after the host restored config.json' cmp -s "$package/config.json" "$installed/config.json"
 (( failures == 0 )) || exit 1
 printf 'install-local: all checks passed\n'

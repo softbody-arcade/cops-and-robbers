@@ -43,6 +43,11 @@ package: clean
 	cd dist/release && sha256sum CopsAndRobbers.zip CopsAndRobbers-server.tar.gz > SHA256SUMS
 
 install-local: package
+	@installed="$(TESTSERVER)/Resources/Server/CopsAndRobbers"; \
+	if [ -e "$$installed/config.json.saving-backup" ] && [ ! -e "$$installed/config.json" ]; then \
+		echo "install-local: config.json is missing but config.json.saving-backup holds the last good copy; rename it to config.json in $$installed, then install again" >&2; \
+		exit 1; \
+	fi
 	mkdir -p "$(TESTSERVER)/Resources/Client" "$(TESTSERVER)/Resources/Server/CopsAndRobbers"
 	cp dist/Client/CopsAndRobbers.zip "$(TESTSERVER)/Resources/Client/"
 	rsync -a --delete --filter='P /config.json*' --filter='P /data' dist/Server/CopsAndRobbers/ "$(TESTSERVER)/Resources/Server/CopsAndRobbers/"
