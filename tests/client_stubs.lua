@@ -381,7 +381,8 @@ function bootClient(opts)
   end
   function env.hud() return env.lastTrigger("CnRHud") end
   if opts.beforeLoad then opts.beforeLoad(env) end
-  extensions.load(opts.entry or "copsAndRobbers")
+  extensions.load(opts.entry or "arcade")
   env.M = _G.copsAndRobbers
+  env.manager = _G.arcade
   return env
 end

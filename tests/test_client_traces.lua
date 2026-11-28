@@ -1,6 +1,6 @@
 dofile("tests/client_trace.lua")
 
-local entry = "copsAndRobbers"
+local entry = "arcade"
 
 local function setup(env, sky, phase)
   env.fire("cnr_roundSetup", {

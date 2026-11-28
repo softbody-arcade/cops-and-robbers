@@ -1,7 +1,7 @@
 dofile("tests/client_trace.lua")
 
 test("the recorder writes two numDrops writes as two lines", function()
-  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+  local lines = clientTraceRun({ steps = function()
     local rain = createObject("Precipitation")
     rain:registerObject("traceRain")
     rain.numDrops = 120
@@ -13,7 +13,7 @@ test("the recorder writes two numDrops writes as two lines", function()
 end)
 
 test("the recorder snapshots effects in call order and forwards them to the fakes", function()
-  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function(env)
+  local lines = clientTraceRun({ steps = function(env)
     local wind = vec3(0, 1.5, -2)
     core_environment.setState({ groundWind = wind })
     be:setGroundWind(wind)
@@ -52,7 +52,7 @@ test("the recorder captures RGBA draws with its own fakes and restores existing 
   local spyColor = function() return 0 end
   local spyDraw = { drawTriSolid = function() end }
   _G.color, package.loaded["utils/debugDraw"] = spyColor, spyDraw
-  local ok, lines = pcall(clientTraceRun, { entry = "copsAndRobbers", steps = function()
+  local ok, lines = pcall(clientTraceRun, { steps = function()
     require("utils/debugDraw").drawTriSolid(1, 2, 3, color(190, 207, 255, 2), true)
   end })
   local restoredColor, restoredDraw = color, package.loaded["utils/debugDraw"]
@@ -65,7 +65,7 @@ test("the recorder captures RGBA draws with its own fakes and restores existing 
 end)
 
 test("the recorder pins the ground model, temperature and sphere wraps", function()
-  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+  local lines = clientTraceRun({ steps = function()
     be:setGroundModel("ASPHALT", { staticFrictionCoefficient = 0.5 })
     core_environment.setTemperatureProfile(1, 2)
     debugDrawer:drawSphere(1, 2)
@@ -76,7 +76,7 @@ test("the recorder pins the ground model, temperature and sphere wraps", functio
 end)
 
 test("the recorder writes negative zero as zero and NaN as nan", function()
-  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function()
+  local lines = clientTraceRun({ steps = function()
     be:setGroundWind(vec3(-0.00001, 0 / 0, -0.0))
   end })
   assertEq(lines[#lines], 'be:setGroundWind {["x"]=0.0000,["y"]=nan,["z"]=0.0000}')
@@ -84,7 +84,7 @@ end)
 
 test("labelling a deleted object doesn't touch it", function()
   local touches
-  local lines = clientTraceRun({ entry = "copsAndRobbers", steps = function(env)
+  local lines = clientTraceRun({ steps = function(env)
     local obj = createObject("TSStatic")
     obj:registerObject("traceGone")
     obj:delete()
@@ -97,7 +97,7 @@ test("labelling a deleted object doesn't touch it", function()
 end)
 
 test("a recorder error surfaces even when client code swallows it", function()
-  local ok, err = pcall(clientTraceRun, { entry = "copsAndRobbers", steps = function()
+  local ok, err = pcall(clientTraceRun, { steps = function()
     pcall(TriggerServerEvent, "cnr_probe", function() end)
   end })
   assertEq(ok, false)

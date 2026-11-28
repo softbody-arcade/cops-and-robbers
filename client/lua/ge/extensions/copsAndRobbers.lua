@@ -12,12 +12,9 @@ local groundSight = require("copsAndRobbers/groundSight")
 local buildDiff = require("copsAndRobbers/build")
 local modes = require("copsAndRobbers/modes")
 local nearby = require("copsAndRobbers/nearby")
-local sky = require("arcade/sky")
 local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
-local lightning = require("arcade/lightning")
 local heliVan = require("copsAndRobbers/heliVan")
-local roof = require("arcade/roof")
 local traffic = require("copsAndRobbers/traffic")
 local hiding = require("copsAndRobbers/hiding")
 local playerSettings = require("copsAndRobbers/playerSettings")
@@ -273,9 +270,9 @@ local function playerName(id)
   return type(p) == "table" and type(p.name) == "string" and p.name or nil
 end
 
+local conditions
 local heliState = heli.new()
 local soundState = heliSound.new()
-local lightningState = lightning.new()
 local vanState = heliVan.new()
 
 local function setHeli(h)
@@ -291,8 +288,8 @@ end
 
 local function applySetupSky(p, phase)
   local running = phase == "countdown" or phase == "headstart" or phase == "running"
-  sky.apply(p, not running)
-  if running then sky.startClock(p and p.clockSeconds or 0) end
+  conditions.apply(p, not running)
+  if running then conditions.startClock(p and p.clockSeconds or 0) end
 end
 
 local function onRoundSetup(data)
@@ -339,11 +336,11 @@ local function onRoundSetup(data)
 
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
-  local skyLabel = sky.prepLabel(d.sky)
+  local skyLabel = conditions.prepLabel(d.sky)
   runnerOut = phase == "headstart" or phase == "running"
   lightsState = ownLights.new(prefs.headlights)
   lightsPlaced = false
-  traffic.setWeather(sky.weather())
+  traffic.setWeather(conditions.weather())
   frozen = phase == "prep" or phase == "applying" or phase == "ready" or phase == "countdown" or (phase == "headstart" and role == "cop")
   if frozen and pendingPlacement then setFreeze(true) end
   if phase == "applying" then hudfeed.applying(true) end
@@ -388,7 +385,7 @@ local function onSpectate(data)
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
   runnerOut = phase == "headstart" or phase == "running"
-  traffic.setWeather(sky.weather())
+  traffic.setWeather(conditions.weather())
   timerEnd = nil
   if phase == "countdown" then
     startTimer(tonumber(d.countdownRemaining), "Runner starts in")
@@ -419,19 +416,16 @@ local function onParkBystanderCars(data)
   end
 end
 
-local function onSky(data)
-  if not active and not spectating then return end
-  local d = jsonDecode(data) or {}
-  sky.apply(d)
-  traffic.setWeather(sky.weather())
-  hudfeed.prepSky(sky.prepLabel(d))
-  local label = sky.label(d, true)
+local function onSky(d)
+  traffic.setWeather(conditions.weather())
+  hudfeed.prepSky(conditions.prepLabel(d))
+  local label = conditions.label(d, true)
   if label then hudfeed.event("New sky: " .. label, clock, "info") end
 end
 
 local function onCountdown(data)
   local d = jsonDecode(data) or {}
-  sky.startClock(0)
+  conditions.startClock(0)
   hudfeed.prep(nil)
   inputs.setPartsMenu(false)
   inputs.lockEditing("all")
@@ -677,10 +671,10 @@ local function endRound(leaving)
   hudfeed.clearRound()
   heli.clear(heliState)
   heliSound.clear(soundState)
-  lightning.clear(lightningState)
+  conditions.clearLightning()
   heliVan.clear(vanState)
   lightsState = nil
-  sky.restore(leaving)
+  conditions.restore(leaving)
   traffic.stop(clock)
   hiding.clear()
   hidingTarget = nil
@@ -748,7 +742,7 @@ local function onBoardState(data)
   for _, row in ipairs(type(d.rounds) == "table" and d.rounds or {}) do
     addCar(row)
     if type(row) == "table" then
-      row.skyLabel = sky.label(row.sky)
+      row.skyLabel = conditions.label(row.sky)
       row.trafficLabel = traffic.label(row.traffic, row.trafficRunnerOnly)
     end
   end
@@ -886,7 +880,7 @@ local function updateLightsAndPatch()
     if n == 0 then veh:queueLuaCommand(ownLights.LIGHTBAR_OFF)
     elseif n then veh:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
   end
-  ai.lightsOn(sky.isNight() or sky.isBadWeather(traffic.weather()))
+  ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic.weather()))
   ai.holdInputs()
 end
 
@@ -896,7 +890,7 @@ local function updateOwnLights()
   lastLightsCheck = clock
   local veh = ownVehicle()
   if not veh then return end
-  local dark = sky.isNight() or sky.isBadWeather(traffic.weather())
+  local dark = conditions.isNight() or conditions.isBadWeather(traffic.weather())
   local cmd = ownLights.step(lightsState, prefs.headlights, dark, lightsPlaced)
   lightsPlaced = false
   if cmd then veh:queueLuaCommand(cmd == "on" and ownLights.HEADLIGHTS_ON or ownLights.HEADLIGHTS_OFF) end
@@ -983,16 +977,8 @@ local function humanSightTarget()
   return runnerObject(true)
 end
 
-local function castUp(pos, range)
-  return castRayStatic(pos, vec3(0, 0, 1), range)
-end
-
 local function closestRoad(p)
   if map and map.findClosestRoad then return map.findClosestRoad(p) end
-end
-
-local function roofedAt(p)
-  return roof.roofed(p, castUp)
 end
 
 local function roadData()
@@ -1032,11 +1018,11 @@ local function updateHeli(target)
   end
   if active or spectating then
     local opts = heliOptions
-    opts.weatherFrom, opts.weather, opts.weatherProgress = sky.weatherBlend()
-    opts.beam, opts.roofedAt = prefs.beam ~= false, castRayStatic and roofedAt
+    opts.weatherFrom, opts.weather, opts.weatherProgress = conditions.weatherBlend()
+    opts.beam, opts.roofedAt = prefs.beam ~= false, castRayStatic and conditions.roofedAt
     opts.camera = nil
     local wantsNight = heli.wantsNight(heliState)
-    local night = (wantsNight or heliState.flight ~= nil) and sky.isNight()
+    local night = (wantsNight or heliState.flight ~= nil) and conditions.isNight()
     heli.lightTick(heliState, target, wantsNight and night, clock, opts)
     local level = prefs.sound ~= false and heli.soundLevel(heliState, clock) or 0
     heliSound.tick(soundState, heliState.flight and heliState.flight.pos, level, clock, opts.getCameraPosition, castRayStatic)
@@ -1076,8 +1062,8 @@ end
 local function onUpdate(dtReal, dtSim)
   spectator.updateHitches(dtSim or dtReal or 0)
   clock = clock + (dtReal or 0)
-  local change = sky.update(dtReal or 0, lightning.hasVisualTail(lightningState))
-  if active or spectating then traffic.setWeather(sky.weather()) end
+  local change = conditions.update(dtReal or 0)
+  if active or spectating then traffic.setWeather(conditions.weather()) end
   if change then
     hudfeed.event(change.notice, clock, "info")
   end
@@ -1099,8 +1085,7 @@ local function onUpdate(dtReal, dtSim)
   local runnerObj = (active and role == "cop" or spectating) and runnerObject() or nil
   local target = role == "runner" and ownVehicle() or runnerObj
   if active or spectating then
-    local p, lo, hi, covered, intersectsStorm = sky.lightningFrame()
-    lightning.tick(lightningState, p, lo, hi, prefs.lightning ~= false, covered, intersectsStorm)
+    conditions.lightningStep(prefs.lightning ~= false)
   end
   groundSight.update(clock, statusActive, roundVehicle, humanSightTarget)
   updateHiding(runnerObj)
@@ -1178,6 +1163,7 @@ local function leaveServer()
 end
 
 local function onExtensionLoaded()
+  conditions = arcade.conditions
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
   local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
@@ -1189,6 +1175,7 @@ local function onExtensionLoaded()
   ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   traffic.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   hudfeed.onLobbyRefresh(checkBinding)
+  conditions.setGameHooks({ gate = function() return active or spectating end, onSky = onSky })
   if not AddEventHandler then return end
   AddEventHandler("cnr_planStart", onPlanStart)
   AddEventHandler("cnr_pickVehicle", onPickVehicle)
@@ -1196,15 +1183,12 @@ local function onExtensionLoaded()
   AddEventHandler("cnr_spectate", onSpectate)
   AddEventHandler("cnr_parkBystanderCars", onParkBystanderCars)
   AddEventHandler("cnr_release", onRelease)
-  AddEventHandler("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   AddEventHandler("cnr_heli", function(data) setHeli(jsonDecode(data)) end)
   AddEventHandler("cnr_countdown", onCountdown)
   AddEventHandler("cnr_runnerGo", onRunnerGo)
   AddEventHandler("cnr_paint", onPaint)
   AddEventHandler("cnr_penalty", onPenalty)
   AddEventHandler("cnr_setupAI", onSetupAI)
-  AddEventHandler("cnr_sky", onSky)
-  AddEventHandler("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
   AddEventHandler("cnr_trafficStart", function(data)
     local d = jsonDecode(data) or {}
     traffic.start(d.count, not runnerOut, clock)
@@ -1323,7 +1307,7 @@ function M.ui(msg)
     if playerSettings.set(prefs, msg.key, msg.value) then
       pcall(jsonWriteFile, playerSettings.FILE, prefs, true)
       hudfeed.settings(prefs)
-      if msg.key == "lightning" and not prefs.lightning then lightning.hide(lightningState) end
+      if msg.key == "lightning" and not prefs.lightning then conditions.hideLightning() end
       if msg.key == "model" and prefs.model and heliState.phase then heliVan.prepare(vanState) end
     end
   elseif action == "toggleApp" then
@@ -1361,7 +1345,7 @@ M.onExtensionUnloaded = function()
   end
 end
 M.onClientEndMission = function()
-  sky.drop()
+  conditions.drop()
   leaveServer()
 end
 M.onBeamMPServerLeave = leaveServer
