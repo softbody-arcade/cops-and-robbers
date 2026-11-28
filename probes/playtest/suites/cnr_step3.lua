@@ -437,7 +437,7 @@ return function(helpers)
 
   group = "#73 thunderstorm"
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false,
+    return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false, lightningMinSeconds = 2, lightningMaxSeconds = 2,
       weatherChangeMinMinutes = s.saved.weatherChangeMinMinutes, weatherChangeMaxMinutes = s.saved.weatherChangeMaxMinutes,
       badWeatherChancePercent = s.saved.badWeatherChancePercent, runnerCountdownSeconds = 0,
       headStartSeconds = 0, roundTimeLimitSeconds = s.saved.roundTimeLimitSeconds}
@@ -461,8 +461,8 @@ return function(helpers)
   end)
   local function stormSample(off)
     local bolts, thunder, baseBolts, baseThunder, nextScan
-    local label = off and "flashes disabled for 60 s" or "lightning and thunder"
-    poll(label, off and 62 or 120, off and "Watching for thunder without flashes for 60 seconds; look at the sky." or "Watching for lightning and thunder for up to two minutes; look at the sky.", function(ctx)
+    local label = off and "flashes disabled for 20 s" or "lightning and thunder"
+    poll(label, off and 22 or 30, off and "Watching for thunder without flashes for 20 seconds; look at the sky." or "Watching for lightning and thunder for up to 30 seconds; look at the sky.", function(ctx)
       if ctx.t < nextScan then return end
       nextScan = ctx.t + 0.25
       local b, t = stormObjects()
@@ -470,7 +470,7 @@ return function(helpers)
       recordNew(thunder, t, baseThunder)
       requireStorm(ctx)
       if ctx.say then ctx.say("Bolts: " .. (next(bolts) and names(bolts) or "none yet") .. "; thunder: " .. (next(thunder) and names(thunder) or "none yet")) end
-      if off and ctx.elapsed() >= 60 or not off and next(bolts) and next(thunder) then
+      if off and ctx.elapsed() >= 20 or not off and next(bolts) and next(thunder) then
         local detail = "bolts=[" .. names(bolts) .. "], thunder=[" .. names(thunder) .. "]"
         ctx.check(label, (not off or not next(bolts)) and next(thunder) ~= nil, detail)
         return true
@@ -514,7 +514,7 @@ return function(helpers)
   finishRound("stop")
 
   group = "#73 reload"
-  settings({weather = "thunderstorm"})
+  settings({weather = "thunderstorm", lightningMinSeconds = 2, lightningMaxSeconds = 2})
   practice("cop", true)
   go()
   wait(25, nil, "Waiting 25 seconds in the thunderstorm before unloading the extensions.")
@@ -708,7 +708,7 @@ return function(helpers)
 
   group = "#73 map change"
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", carMode = s.saved.carMode == "evolving" and "random" or nil}
+    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end)
   practice("cop", true)
   go()

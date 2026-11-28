@@ -61,6 +61,26 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   end
 end
 
+local settingsSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+local stormSettings = 0
+for _, step in ipairs(settingsSteps) do
+  if step.timeout and step.name:find("settings", 1, true) then
+    local sent
+    local saved = setmetatable({}, {__index = function() return 1 end})
+    local ctx = {state = {panel = {phase = "idle"}, saved = saved, changed = {}, replies = {}}, t = 0,
+      send = function(_, payload) sent = payload.values end,
+      fail = function(_, why) error(why) end}
+    step.enter(ctx)
+    step.poll(ctx)
+    if sent and sent.weather == "thunderstorm" then
+      stormSettings = stormSettings + 1
+      assert(sent.lightningMinSeconds == 2 and sent.lightningMaxSeconds == 2,
+        step.name .. " must set a two-second lightning cadence")
+    end
+  end
+end
+assert(stormSettings == 3, "check all three thunderstorm settings steps")
+
 local emitterId = 1
 local game = setmetatable({
   scenetree = {
@@ -85,13 +105,17 @@ local ctx = {
   skip = function(name, why) assert(not skips[name], name) skips[name] = why end,
   fail = function(_, why) error(why) end,
 }
-local storm = steps[indexOf("#73 thunderstorm / flashes disabled for 60 s")]
+local storm = steps[indexOf("#73 thunderstorm / flashes disabled for 20 s")]
+assert(storm.timeout >= 20 and storm.timeout <= 22, "allow the full 20-second flashes-off window")
+assert(steps[indexOf("#73 thunderstorm / lightning and thunder")].timeout == 30, "limit the lightning scan to 30 seconds")
 storm.enter(ctx)
-elapsed, ctx.t = 60, 60
-assert(storm.poll(ctx) and checks["flashes disabled for 60 s"] == false, "an existing emitter must not count")
+elapsed, ctx.t = 19, 19
+assert(not storm.poll(ctx), "the flashes-off check must observe the full 20 seconds")
+elapsed, ctx.t = 20, 20
+assert(storm.poll(ctx) and checks["flashes disabled for 20 s"] == false, "an existing emitter must not count")
 storm.enter(ctx)
-emitterId, ctx.t = 2, 120
-assert(storm.poll(ctx) and checks["flashes disabled for 60 s"], "reused emitter name with a new ID must count as new thunder")
+emitterId, ctx.t = 2, 40
+assert(storm.poll(ctx) and checks["flashes disabled for 20 s"], "reused emitter name with a new ID must count as new thunder")
 
 local roundListeners, failures = {}, {}
 local roundCtx = {
