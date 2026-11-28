@@ -544,3 +544,37 @@ test("sky apply reports whether a round was already applied even on early return
   core_environment = previous
   assertEq(newRound, true)
 end)
+
+test("pin: the game is marked manual only after it loads", function()
+  local loadedAtMark
+  bootClient({ beforeLoad = function()
+    local mark = _G.setExtensionUnloadMode
+    _G.setExtensionUnloadMode = function(name, mode)
+      if name == "copsAndRobbers" and mode == "manual" then
+        loadedAtMark = extensions.isExtensionLoaded("copsAndRobbers")
+      end
+      return mark(name, mode)
+    end
+  end })
+  assertEq(loadedAtMark, true)
+end)
+
+test("pin: a reset without the environment keeps a pending restore for the next reset", function()
+  local env = bootClient()
+  local sky = env.sky
+  sky.locked = true
+  local saved = core_environment.getState()
+  saved.groundWind = vec3(saved.groundWind.x, saved.groundWind.y, saved.groundWind.z)
+  setupRound(env, { time = "night", weather = "rain", driving = true })
+  env.tick(2, 0.25)
+  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", runnerId = 1, survivedSeconds = 2 })
+  env.tick(1, 1)
+  assertEq(sky.locked, false)
+  local previous = core_environment
+  core_environment = nil
+  env.manager.conditions.reset()
+  core_environment = previous
+  env.manager.conditions.reset()
+  assertEq(sky.locked, true)
+  assertSavedSky(sky.state, saved)
+end)
