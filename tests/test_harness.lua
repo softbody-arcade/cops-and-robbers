@@ -88,6 +88,7 @@ test("a recorder error surfaces even when client code swallows it", function()
 end)
 
 test("owned names resolve to their own side", function()
+  assertEq(type(require("arcade.sky").pick), "function")
   assertEq(type(require("cnr.round")), "table")
   assertEq(type(require("copsAndRobbers/game")), "table")
   for _, name in ipairs({ "cnr/round", "copsAndRobbers.game", "arcade/settings" }) do

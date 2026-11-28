@@ -1,1 +1,1 @@
-../../../../../server/CopsAndRobbers/cnr/strikeSchedule.lua
+../../../../../server/CopsAndRobbers/arcade/strikeSchedule.lua

@@ -5734,7 +5734,7 @@ end)
 local function thunderSky(clock, seed, minimum, maximum)
   local p = {weather = "thunderstorm", lightningSeed = seed or 55, clockSeconds = clock, driving = false,
     lightningMinSeconds = minimum, lightningMaxSeconds = maximum, lightningPositions = {}}
-  local schedule = require("cnr.strikeSchedule")
+  local schedule = require("arcade.strikeSchedule")
   for _, event in ipairs(schedule.between(schedule.new(p.lightningSeed), p, 0, 700)) do
     local angle = math.rad(event.bearing)
     p.lightningPositions[#p.lightningPositions + 1] = {id = event.id, at = event.at,

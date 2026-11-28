@@ -1,5 +1,4 @@
-local climate = require("cnr.climate")
-local GROUNDS = require("cnr.groundingWeather")
+local climate = require("arcade.climate")
 
 local M = {}
 
@@ -44,13 +43,13 @@ function M.seeded(seed)
   end
 end
 
-function M.releaseAt(cfg)
-  return cfg.runnerCountdownSeconds + cfg.headStartSeconds
+function M.releaseAt(window)
+  return window.releaseAt
 end
 
-function M.endAt(cfg)
-  local limit = cfg.roundTimeLimitSeconds
-  return M.releaseAt(cfg) + math.min((limit and limit > 0) and limit or M.HORIZON_SECONDS, M.HORIZON_SECONDS)
+function M.endAt(window)
+  local limit = window.limit
+  return M.releaseAt(window) + math.min((limit and limit > 0) and limit or M.HORIZON_SECONDS, M.HORIZON_SECONDS)
 end
 
 function M.gameStart(s, cfg)
@@ -72,7 +71,7 @@ local function clamp(v, lo, hi)
   return math.max(lo, math.min(hi, v))
 end
 
-function M.climate(s, cfg, random)
+function M.climate(s, cfg, random, window)
   if not s or not s.time or not s.weather or not climate.normal(s.month) then return nil end
   local start = M.gameStart(s, cfg)
   if not start then return nil end
@@ -84,7 +83,7 @@ function M.climate(s, cfg, random)
   local tLow = lastAtOrBefore(LOW_AT, start)
   local hour, t = 14, tHigh
   if tLow > tHigh then hour, t = 6, tLow end
-  local limit = ds and (M.endAt(cfg) / ds + 0.25) or nil
+  local limit = ds and (M.endAt(window) / ds + 0.25) or nil
   local n = 0
   while true do
     n = n + 1
@@ -300,14 +299,14 @@ local function schedule(c, cfg, random, releaseAt, endAt)
   return changes, cur
 end
 
-function M.build(s, cfg, random)
-  local out = { changes = {}, gameStart = s and M.gameStart(s, cfg), releaseAt = M.releaseAt(cfg) }
+function M.build(s, cfg, random, window)
+  local out = { changes = {}, gameStart = s and M.gameStart(s, cfg), releaseAt = M.releaseAt(window) }
   if not s then return out end
   random = random or M.seeded(s.weatherSeed)
-  local c = M.climate(s, cfg, random)
+  local c = M.climate(s, cfg, random, window)
   if not c then return out end
   local last = c.start
-  if cfg.weatherChanges then out.changes, last = schedule(c, cfg, random, out.releaseAt, M.endAt(cfg)) end
+  if cfg.weatherChanges then out.changes, last = schedule(c, cfg, random, out.releaseAt, M.endAt(window)) end
   local temps = {}
   for j, p in ipairs(c.points) do
     if p.c == nil then p.c = M.fill(c, j, last) end
@@ -317,7 +316,7 @@ function M.build(s, cfg, random)
   return out
 end
 
-local function started(s, t)
+function M.lastChangeIndex(s, t)
   local n = 0
   for i, ch in ipairs(s.changes or {}) do
     if ch.at > t then break end
@@ -328,21 +327,9 @@ end
 
 function M.at(s, t)
   if not s then return nil end
-  local n = started(s, t)
+  local n = M.lastChangeIndex(s, t)
   if n == 0 then return s.weather end
   return s.changes[n].to
-end
-
-function M.groundedAt(s, t)
-  if not s then return nil end
-  local n = started(s, t)
-  local now = M.at(s, t)
-  if GROUNDS[now] then return now end
-  if n > 0 and t < s.changes[n].at + M.CHANGE_SECONDS then
-    local old = n > 1 and s.changes[n - 1].to or s.weather
-    if GROUNDS[old] then return old end
-  end
-  return nil
 end
 
 return M

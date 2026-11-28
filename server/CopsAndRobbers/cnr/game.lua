@@ -5,8 +5,8 @@ local leaderboard = require("cnr.leaderboard")
 local panel = require("cnr.panel")
 local round = require("cnr.round")
 local rules = require("cnr.rules")
-local sky = require("cnr.sky")
-local strikeSchedule = require("cnr.strikeSchedule")
+local sky = require("arcade.sky")
+local strikeSchedule = require("arcade.strikeSchedule")
 local commands = require("cnr.commands")
 local config = require("cnr.config")
 local tables = require("cnr.tables")
@@ -41,6 +41,10 @@ end
 
 local BOARD_TOP = 20
 local ROUNDS_DEFAULT, ROUNDS_STEP, ROUNDS_MAX = 30, 30, 300
+
+local function roundWindow(cfg)
+  return { releaseAt = cfg.runnerCountdownSeconds + cfg.headStartSeconds, limit = cfg.roundTimeLimitSeconds }
+end
 
 local function normalizeConfig(path)
   if type(path) ~= "string" then return nil end
@@ -734,7 +738,7 @@ function M.new(ctx)
     local opts = {
       gridPlanner = gridClients[planner] and planner,
       build = snapshot.carMode == "evolving" and buildOpts() or nil,
-      sky = sky.pick(snapshot, math.random),
+      sky = sky.pick(snapshot, math.random, roundWindow(snapshot)),
     }
     if prepared.solo then
       self.previousRoundSerial = self.connectionSerial[pid] or 0
@@ -845,10 +849,11 @@ function M.new(ctx)
     local cfg = current.cfg
     if not sky.hasRandom(cfg) then return refuse(pid, "Set time of day or weather to random first") end
     local before = current.sky or {}
-    local picked = sky.pick(cfg, math.random)
+    local window = roundWindow(cfg)
+    local picked = sky.pick(cfg, math.random, window)
     for _ = 1, 10 do
       if picked.time ~= before.time or picked.weather ~= before.weather then break end
-      picked = sky.pick(cfg, math.random)
+      picked = sky.pick(cfg, math.random, window)
     end
     current.sky = picked
     local data = sky.payload(current.sky, cfg, nil)
