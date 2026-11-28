@@ -39,16 +39,20 @@ local function unfreezeAI(ctx)
       ai.releaseCops(player and player:getID() or nil)
     end
   end
-  ctx.state.frozenAI = nil
+  ctx.state.frozenAI, ctx.state.freezeEntries, ctx.state.nextFreezeAt = nil, nil, nil
 end
 
 local function freezeAI(ctx, entries)
   local frozen = ctx.state.frozenAI or {}
   ctx.state.frozenAI = frozen
+  ctx.state.freezeEntries = ctx.state.freezeEntries or {}
+  local ai = require("copsAndRobbers/ai")
   for _, entry in ipairs(entries) do
     if entry.role == "runner" or entry.role == "cop" then
       local id = entry.obj:getID()
       frozen[id] = entry.role
+      ctx.state.freezeEntries[id] = entry.id
+      ai.penalty(entry.id)
       entry.obj:queueLuaCommand('ai.setMode("disabled") controller.setFreeze(1)')
     end
   end
@@ -73,6 +77,7 @@ local function cleanup(ctx, continuing)
     require("copsAndRobbers/hudfeed").connect(true)
     ctx.note("Reconnected HUD after reload (workaround for #117)")
   end)
+  undo("reloadRoute", function(value) copsAndRobbers.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
@@ -174,13 +179,6 @@ local function recordNew(seen, current, baseline)
   end
 end
 
-local function names(set)
-  local list = {}
-  for name in pairs(set) do list[#list + 1] = name end
-  table.sort(list)
-  return table.concat(list, ", ")
-end
-
 local function boltCounts(bolts)
   local serials, segments = {}, 0
   for name in pairs(bolts) do
@@ -218,6 +216,19 @@ end
 local function pose(car)
   local d = car:getDirectionVector()
   return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg(math.atan2(d.x, d.y))}
+end
+
+local function restoredRig(s)
+  local function matches(car, saved)
+    return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 5
+  end
+  local truck, trailer = nil, nil
+  for i = 0, be:getObjectCount() - 1 do
+    local car = be:getObject(i)
+    if matches(car, s.truckPose) then truck = car end
+    if matches(car, s.trailerPose) then trailer = car end
+  end
+  return truck, trailer
 end
 
 local function checkPose(ctx, name, car, saved)
@@ -288,6 +299,14 @@ return function(helpers)
     end
     step.poll = function(ctx)
       if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
+      if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
+        local ok = guarded(ctx, function(c)
+          local ai = require("copsAndRobbers/ai")
+          for _, id in pairs(c.state.freezeEntries) do ai.penalty(id) end
+          c.state.nextFreezeAt = c.t + 0.5
+        end)
+        if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
+      end
       if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
       if ctx.state.round and ctx.state.unexpectedRoundEnd then
         cleanup(ctx, true)
@@ -456,7 +475,7 @@ return function(helpers)
 
   group = "#73 rain roof"
   settings({weather = "rain", timeOfDay = "noon", weatherChanges = false,
-    runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0})
+    runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0})
   practice("cop", false)
   local nextRainCheck = 0
   poll("wet asphalt and rain objects", 20, "Waiting up to 20 seconds for rain and wet asphalt to appear in preparation.", function(ctx)
@@ -475,10 +494,10 @@ return function(helpers)
   group = "#73 rain"
   settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
     weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1, badWeatherChancePercent = 0,
-    runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0})
+    runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0})
   practice("cop", false)
   go()
-  poll("weather changes from rain", 120, "Waiting up to two minutes for the rain to start clearing, about 70 seconds after GO.", function(ctx)
+  poll("weather changes from rain", 120, "Waiting up to two minutes for the rain to start clearing, about 60 seconds after GO.", function(ctx)
     local weather = arcade.conditions.weather()
     if ctx.say then ctx.say("Weather: " .. tostring(weather) .. "; phase: " .. tostring(ctx.state.panel.phase)) end
     local target
@@ -523,12 +542,15 @@ return function(helpers)
     assert(phase == "running" and weather == "thunderstorm",
       "expected an active thunderstorm chase, saw " .. tostring(phase) .. " / " .. tostring(weather))
   end
+  local function awaitStormRunning()
   poll("storm chase running", 30, "Waiting up to 30 seconds for the thunderstorm chase to start.", function(ctx)
     if ctx.state.panel.phase == "running" then
       requireStorm(ctx)
       return true
     end
   end)
+  end
+  awaitStormRunning()
   local function awaitStormEffects()
     local nextScan, seenBolts, seenThunder = 0, {}, {}
     poll("storm effects ready", 30, "Waiting up to 30 seconds for rain, a lightning bolt and thunder before continuing.", function(ctx)
@@ -550,7 +572,10 @@ return function(helpers)
       recordNew(bolts, b, baseBolts)
       recordNew(thunder, t, baseThunder)
       requireStorm(ctx)
-      if ctx.say then ctx.say("Bolts: " .. (next(bolts) and names(bolts) or "none yet") .. "; thunder: " .. (next(thunder) and names(thunder) or "none yet")) end
+      if ctx.say then
+        local count, segments = boltCounts(bolts)
+        ctx.say(string.format("%d bolts (%d segments), %d thunders", count, segments, countSet(thunder)))
+      end
       if off and ctx.elapsed() >= 20 or not off and next(bolts) and next(thunder) then
         local count, segments = boltCounts(bolts)
         local detail = string.format("%d bolts (%d segments), %d thunders", count, segments, countSet(thunder))
@@ -596,6 +621,7 @@ return function(helpers)
   finishRound("stop")
 
   group = "#73 reload"
+  run("enable flashes", "Enabling flashes for the reload storm check.", function(ctx) ctx.state.prefChanged = true flashes(true) end)
   settings({weather = "thunderstorm", lightningMinSeconds = 2, lightningMaxSeconds = 2})
   practice("cop", true)
   go()
@@ -604,7 +630,13 @@ return function(helpers)
     requireStorm(ctx)
     local playerSettings = require("copsAndRobbers/playerSettings")
     local ok, saved = pcall(jsonReadFile, playerSettings.FILE)
-    ctx.state.reloadPreferences = playerSettings.load(ok and saved or nil)
+    local current = playerSettings.load(ok and saved or nil)
+    ctx.state.reloadRoute = current.route
+    local changed = current.route == "never" and "always" or "never"
+    copsAndRobbers.ui({action = "setting", key = "route", value = changed})
+    local readOk, written = pcall(jsonReadFile, playerSettings.FILE)
+    assert(readOk and type(written) == "table" and written.route == changed, "could not save test route preference")
+    ctx.state.reloadPreferences = playerSettings.load(written)
     ctx.state.unloaded = true
     extensions.unload("arcade")
   end)
@@ -626,6 +658,7 @@ return function(helpers)
     require("copsAndRobbers/hudfeed").connect(true)
     ctx.note("Reconnected HUD after reload (workaround for #117); colour, rules and lobby are expected to be missing until #117 is fixed.")
     ctx.state.unloaded = nil
+    if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
   end)
   run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
     local loadedPrefs, i = nil, 1
@@ -647,12 +680,31 @@ return function(helpers)
     ctx.check("local preferences kept after reload", #differences == 0,
       "source: reloaded onUpdate preferences; " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
   end)
+  run("restore route preference", "Restoring the original route preference.", function(ctx)
+    copsAndRobbers.ui({action = "setting", key = "route", value = ctx.state.reloadRoute})
+    ctx.state.reloadRoute = nil
+  end)
   finishRound("stop")
   practice("cop", true, "practice after reload")
   run("stop reloaded practice", "Stopping the practice after the reload.", function(ctx) cleanup(ctx, true) end)
   awaitIdle("reloaded practice idle")
+  run("check player car after reload", "Checking for the known missing-car issue after the reload.", function(ctx)
+    if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
+  end)
 
   group = "#12 spectating with a rig"
+  local carPrompt = helpers.ask(group .. " / replace missing car", "Your car was removed by the reload check (known issue #124). Spawn any car and get in, then press Pass.", 300)
+  carPrompt.description = "If your car is missing after reload, spawn one and get in, then press Pass within five minutes."
+  local promptPoll, carPresent = carPrompt.poll, false
+  carPrompt.enter = function(ctx)
+    carPresent = be:getPlayerVehicle(0) ~= nil
+    if carPresent then ctx.skip(carPrompt.name, "player car is present") end
+  end
+  carPrompt.poll = function(ctx)
+    if carPresent then return true end
+    if promptPoll then return promptPoll(ctx) end
+  end
+  add(carPrompt, true)
   run("spawn rig", "Spawning a truck and a trailer lined up behind it next to your car.", function(ctx)
     local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
     local direction = car:getDirectionVector()
@@ -690,17 +742,15 @@ return function(helpers)
   go()
   wait(5, nil, "Watching the spectator chase for five seconds before ending the round.")
   finishRound("end", function(ctx)
-    local truck = be:getPlayerVehicle(0)
-    local trailer = trailerOf(truck)
-    local function matches(car, saved)
-      return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 0.5
-    end
-    return matches(truck, ctx.state.truckPose) and matches(trailer, ctx.state.trailerPose)
+    local truck, trailer = restoredRig(ctx.state)
+    return truck ~= nil and trailer ~= nil
   end)
   run("inspect restored rig", "Checking the restored truck and trailer.", function(ctx)
-    local truck = be:getPlayerVehicle(0)
-    local trailer = trailerOf(truck)
-    ctx.check("restored coupling", trailer ~= nil, trailer and (truck:getID() .. " -> " .. trailer:getID()) or "no trailer on player's truck")
+    local truck, trailer = restoredRig(ctx.state)
+    local coupled = trailerOf(truck)
+    if truck and trailer then ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID() end
+    ctx.check("restored coupling", coupled ~= nil and trailer ~= nil and coupled:getID() == trailer:getID(),
+      coupled and (truck:getID() .. " -> " .. coupled:getID()) or "no trailer on player's truck")
     checkPose(ctx, "restored truck", truck, ctx.state.truckPose)
     checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
   end)
@@ -816,9 +866,15 @@ return function(helpers)
   practice("cop", false)
   go()
   run("record sight lines", "Starting the daylight sight recording.", captureSight)
-  ask("stop on straight", "Drive to an open straight road and stop, facing along it. Press Pass when stopped.", "Stop on an open straight road, then press Pass within five minutes.")
-  poll("AI released", 60, "Waiting up to one minute for the cops to be released before positioning and freezing the AI.", function(ctx)
-    return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+  ask("stop on straight", "Drive to an open road that runs straight for at least 260 m behind your car and stop facing along it. Press Pass when stopped.", "Stop on an open road with at least 260 m of straight road behind you, then press Pass within five minutes.")
+  poll("AI released", 15, "Waiting up to 15 seconds for release and the AI runner to be ready.", function(ctx)
+    if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
+    local found = false
+    for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+      if entry.role == "runner" then found = true end
+      if (entry.role == "runner" or entry.role == "cop") and not entry.reported then return end
+    end
+    return found
   end)
   run("freeze AI", "Placing the AI runner behind you and freezing all AI cars.", function(ctx)
     local ai = require("copsAndRobbers/ai")
@@ -851,8 +907,16 @@ return function(helpers)
   settings({weather = "clear", timeOfDay = "night", sightMaxMeters = 400, dayLength = "off"})
   practice("runner", false)
   go()
-  poll("AI released", 60, "Waiting up to one minute for AI cops to be released before freezing them.", function(ctx)
-    return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+  poll("AI released", 15, "Waiting up to 15 seconds for release and the AI cops to be ready.", function(ctx)
+    if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
+    local found = false
+    for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+      if entry.role == "cop" then
+        found = true
+        if not entry.reported then return end
+      end
+    end
+    return found
   end)
   run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
     local entries = require("copsAndRobbers/ai").objects()
@@ -890,11 +954,13 @@ return function(helpers)
   settings(nil, true)
 
   group = "#73 map change"
+  run("enable flashes", "Enabling flashes for the map-change storm check.", function(ctx) ctx.state.prefChanged = true flashes(true) end)
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, carMode = s.saved.carMode == "evolving" and "random" or nil}
+    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, runnerCountdownSeconds = 0, headStartSeconds = 0, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end)
   practice("cop", true)
   go()
+  awaitStormRunning()
   awaitStormEffects()
   run("leave server for Gridmap", "Leaving the server and loading Gridmap; you will be disconnected.", function(ctx)
     requireStorm(ctx)

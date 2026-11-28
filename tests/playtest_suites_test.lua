@@ -87,12 +87,20 @@ for _, step in ipairs(settingsSteps) do
     step.poll(ctx)
     if sent and sent.weather == "thunderstorm" then
       stormSettings = stormSettings + 1
+      if step.name:find("#73 map change", 1, true) then
+        assert(sent.runnerCountdownSeconds == 0 and sent.headStartSeconds == 0, "map change must start promptly")
+      end
       assert(sent.lightningMinSeconds == 2 and sent.lightningMaxSeconds == 2,
         step.name .. " must set a two-second lightning cadence")
     end
   end
 end
 assert(stormSettings == 3, "check all three thunderstorm settings steps")
+local mapRunning
+for _, step in ipairs(settingsSteps) do
+  if step.name == "#73 map change / storm chase running" then mapRunning = step end
+end
+assert(mapRunning, "map change must wait for a running chase")
 
 local emitterId = 1
 local game = setmetatable({
@@ -108,9 +116,24 @@ local function indexOf(name)
   for i, step in ipairs(steps) do if step.name == name then return i end end
   error("missing step " .. name)
 end
+local mapRunStep = steps[indexOf("#73 map change / storm chase running")]
+local mapCtx = {state = {panel = {phase = "headstart"}}, t = 0, fail = function(_, why) error(why) end}
+assert(not mapRunStep.poll(mapCtx), "map change waits through headstart")
+mapCtx.state.panel.phase = "running"
+assert(mapRunStep.poll(mapCtx), "map change continues once the storm chase is running")
+
 local rigSpawn = steps[indexOf("#12 spectating with a rig / spawn rig")]
 local rigAsk = steps[indexOf("#12 spectating with a rig / hitch spawned rig")]
 assert(rigSpawn.description and rigAsk.timeout == 300, "spawn and hitch steps must guide the player")
+local missingPrompt = steps[indexOf("#12 spectating with a rig / replace missing car")]
+local skippedPrompt
+local promptCtx = {state = {}, t = 0, skip = function(_, detail) skippedPrompt = detail end}
+game.be = {getPlayerVehicle = function() return {} end}
+missingPrompt.enter(promptCtx)
+assert(missingPrompt.poll(promptCtx) and skippedPrompt == "player car is present", "skip the replacement prompt when a car exists")
+game.be.getPlayerVehicle = function() return nil end
+missingPrompt.enter(promptCtx)
+assert(not missingPrompt.poll(promptCtx), "wait for an answer when the car is missing")
 local deleted = {}
 game.be = {getObjectByID = function(_, id) return {getID = function() return id end, delete = function() deleted[id] = true end} end}
 steps.cleanup({state = {spawnedTruckId = 51, spawnedTrailerId = 52, spareId = 53}, fail = function(_, why) error(why) end})
@@ -122,6 +145,7 @@ function vector.__add(a, b) return setmetatable({x = a.x + b.x, y = a.y + b.y, z
 function vector.__sub(a, b) return setmetatable({x = a.x - b.x, y = a.y - b.y, z = a.z - b.z}, vector) end
 function vector.__unm(a) return setmetatable({x = -a.x, y = -a.y, z = -a.z}, vector) end
 function vector.__mul(a, b) return setmetatable({x = a.x * b, y = a.y * b, z = a.z * b}, vector) end
+function vector:distance(b) return math.sqrt((self.x-b.x)^2 + (self.y-b.y)^2 + (self.z-b.z)^2) end
 function vector:normalized() local n = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) return self * (1 / n) end
 function vector:cross(b) return setmetatable({x = self.y * b.z - self.z * b.y, y = self.z * b.x - self.x * b.z, z = self.x * b.y - self.y * b.x}, vector) end
 game.vec3 = function(x, y, z) return setmetatable({x = x, y = y, z = z}, vector) end
@@ -150,10 +174,32 @@ rigCtx.fail = function(_, why) failedReason = why end
 steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
 assert(failedReason == "rig not hitched" and rigCtx.state.failedGroup == "#12 spectating with a rig", "reject an uncoupled rig and skip its group")
 
-local aiCommands, teleported, released = {}, nil, {}
+local rigDeletes = {}
+truck.getJBeamFilename = function() return "us_semi" end
+trailer.getJBeamFilename = function() return "dryvan" end
+trailer.getPosition = function() return game.vec3(15, -13, 3) end
+trailer.getDirectionVector = function() return direction end
+truck.delete = function() rigDeletes[101] = true end
+trailer.delete = function() rigDeletes[102] = true end
+game.be.getPlayerVehicle = function() return truck end
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}} end
+rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
+  truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
+  trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
+rigCtx.check = function() end
+steps[indexOf("#12 spectating with a rig / inspect restored rig")].enter(rigCtx)
+assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs")
+steps.cleanup(rigCtx)
+assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
+
+local aiCommands, teleported, released, penalties = {}, nil, {}, {}
 local runner = {getID = function() return 201 end, queueLuaCommand = function(_, cmd) aiCommands[201] = cmd end}
 local cop = {getID = function() return 202 end, queueLuaCommand = function(_, cmd) aiCommands[202] = cmd end}
 local ai = {objects = function() return {{obj = runner, role = "runner", id = 1}, {obj = cop, role = "cop", id = 2}} end,
+  penalty = function(id) penalties[id] = (penalties[id] or 0) + 1 end,
   releaseRunner = function() released.runner = true end, releaseCops = function(id) released.cop = id end}
 local savedRequire, savedBe = game.require, game.be
 game.require = function(name) if name == "copsAndRobbers/ai" then return ai end return require(name) end
@@ -161,10 +207,30 @@ player.getID = function() return 99 end
 game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) return id == 201 and runner or id == 202 and cop end}
 game.castRayStatic = function(origin, direction, distance) assert(origin.z == 22 and direction.z == -1 and distance == 100) return 19 end
 game.spawn = {safeTeleport = function(obj, pos, rot) teleported = {obj = obj, pos = pos, rot = rot} end}
-local aiCtx = {state = {}, fail = function(_, why) error(why) end}
+local aiCtx = {state = {}, t = 0, fail = function(_, why) error(why) end}
+local releasedPoll = steps[indexOf("#12 night sight / AI released")]
+assert(releasedPoll.timeout == 15, "AI readiness has a 15-second timeout")
+local readyEntries = {{obj = cop, role = "cop", id = 2, reported = false}}
+local originalObjects = ai.objects
+ai.objects = function() return readyEntries end
+local readyCtx = {state = {releaseSeen = true, panel = {phase = "running"}}, t = 0, fail = function(_, why) error(why) end}
+assert(not releasedPoll.poll(readyCtx), "wait for AI registration after release")
+readyEntries[1].reported = true
+assert(releasedPoll.poll(readyCtx), "continue when released cops are reported")
+local dayPoll = steps[indexOf("#12 daylight sight / AI released")]
+assert(dayPoll.timeout == 15 and not dayPoll.poll(readyCtx), "daylight waits for the runner")
+readyEntries[#readyEntries + 1] = {obj = runner, role = "runner", id = 1, reported = false}
+assert(not dayPoll.poll(readyCtx), "daylight waits for runner registration")
+readyEntries[2].reported = true
+assert(dayPoll.poll(readyCtx), "daylight continues when the runner is reported")
+ai.objects = originalObjects
 steps[indexOf("#12 daylight sight / freeze AI")].enter(aiCtx)
 assert(teleported.obj == runner and teleported.pos.y == -260 and teleported.pos.z == 3.5 and teleported.rot.y == 1, "position the runner behind the player on the ground")
 assert(aiCommands[201] == 'ai.setMode("disabled") controller.setFreeze(1)' and aiCommands[202] == aiCommands[201], "freeze runner and cops")
+assert(penalties[1] == 1 and penalties[2] == 1, "use the game penalty mechanism to reassert freeze")
+aiCtx.t = 1
+steps[indexOf("#12 daylight sight / look back")].poll(aiCtx)
+assert(penalties[1] == 2 and penalties[2] == 2, "reassert freeze during the sight prompt")
 steps.cleanup(aiCtx)
 assert(aiCommands[201] == "controller.setFreeze(0)" and aiCommands[202] == "controller.setFreeze(0)" and released.runner and released.cop == 99, "cleanup restores AI control")
 aiCommands, released = {}, {}
@@ -281,20 +347,25 @@ local prefStep = steps[indexOf("#73 reload / local preferences kept after reload
 local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
 local originalRequire, originalGame = game.require, game.copsAndRobbers
 local prefs = {lightning = false, hudHidden = true, route = "never"}
+local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
 local settingsModule = {FILE = "prefs.json", load = function(raw) return raw end}
 game.require = function(name) if name == "copsAndRobbers/playerSettings" then return settingsModule end return require(name) end
-game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = false, hudHidden = true, route = "never"} end
-game.copsAndRobbers = {onUpdate = function() return prefs end}
+game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route} end
+game.copsAndRobbers = {onUpdate = function() return prefs end, ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end}
 game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
 local prefResult
 local prefCtx = {state = {panel = {phase = "running"}}, t = 0, check = function(name, ok) assert(name == "local preferences kept after reload") prefResult = ok end,
   fail = function(_, why) error(why) end, note = function() end}
 reloadUnload.enter(prefCtx)
+assert(prefCtx.state.reloadRoute == "never" and savedPrefs.route == "always", "test a non-default route preference")
 prefStep.enter(prefCtx)
 assert(prefResult == true, "compare loaded preferences with the saved file")
-prefs = {lightning = false, hudHidden = false, route = "never"}
+prefs = {lightning = false, hudHidden = false, route = "always"}
 prefStep.enter(prefCtx)
 assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")
+prefCtx.state.unloaded = nil
+steps.cleanup(prefCtx, true)
+assert(savedPrefs.route == "never", "cleanup restores the route preference")
 game.require, game.copsAndRobbers = originalRequire, originalGame
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
