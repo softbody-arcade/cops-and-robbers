@@ -1,0 +1,168 @@
+local function nonempty(text)
+  return type(text) == "string" and text:match("%S")
+end
+
+local helperSteps = {}
+local function helper(name, fields)
+  assert(nonempty(name), "helper needs a step name")
+  fields.name = name
+  helperSteps[fields] = true
+  return fields
+end
+
+local helpers = {}
+function helpers.action(name, fn)
+  assert(type(fn) == "function", "action needs a callback")
+  return helper(name, {enter = fn})
+end
+function helpers.wait(name, seconds)
+  assert(type(seconds) == "number" and seconds > 0, "wait needs a positive duration")
+  return helper(name, {poll = function(ctx) return ctx.elapsed() >= seconds end})
+end
+function helpers.ask(name, question, timeout)
+  assert(nonempty(question), "ask needs a question")
+  assert(type(timeout) == "number" and timeout > 0, "ask needs a positive timeout")
+  return helper(name, {question = question, timeout = timeout, ask = true,
+    onTimeout = function(ctx) ctx.skip(name, "no answer") end})
+end
+
+local function loadSuite(name, env)
+  local path = "probes/playtest/suites/" .. name .. ".lua"
+  local chunk
+  if setfenv then
+    chunk = setfenv(assert(loadfile(path)), env)
+  else
+    chunk = assert(loadfile(path, "t", env))
+  end
+  local factory = chunk()
+  assert(type(factory) == "function", name .. " needs a factory")
+  return factory(helpers)
+end
+
+for _, name in ipairs({"cnr_step3", "cnr_71"}) do
+  local function unexpected(_, key)
+    error(name .. " accessed global " .. key .. " while loading")
+  end
+  local steps = loadSuite(name, setmetatable({}, {__index = unexpected, __newindex = unexpected}))
+  assert(type(steps) == "table" and #steps > 0, name .. " needs steps")
+  assert(type(steps.cleanup) == "function", name .. " needs cleanup")
+  local seen = {}
+  for _, step in ipairs(steps) do
+    assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
+    seen[step.name] = true
+    assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
+    for _, field in ipairs({"enter", "poll", "onTimeout"}) do
+      assert(step[field] == nil or type(step[field]) == "function", step.name .. " has invalid " .. field)
+    end
+  end
+end
+
+local emitterId = 1
+local game = setmetatable({
+  scenetree = {
+    getAllObjects = function() return {"cnr_thunder_1"} end,
+    findObject = function() return {getID = function() return emitterId end} end,
+  },
+  arcade = {conditions = {weather = function() return "thunderstorm" end}},
+  copsAndRobbers = {ui = function() end},
+}, {__index = _G})
+local steps = loadSuite("cnr_step3", game)
+local function indexOf(name)
+  for i, step in ipairs(steps) do if step.name == name then return i end end
+  error("missing step " .. name)
+end
+local checks, skips, commands = {}, {}, {}
+local elapsed = 0
+local ctx = {
+  state = {panel = {phase = "running"}}, t = 0,
+  elapsed = function() return elapsed end,
+  send = function(_, payload) commands[#commands + 1] = payload.text end,
+  check = function(name, ok) checks[name] = ok end,
+  skip = function(name, why) assert(not skips[name], name) skips[name] = why end,
+  fail = function(_, why) error(why) end,
+}
+local storm = steps[indexOf("#73 thunderstorm / flashes disabled for 60 s")]
+storm.enter(ctx)
+elapsed, ctx.t = 60, 60
+assert(storm.poll(ctx) and checks["flashes disabled for 60 s"] == false, "an existing emitter must not count")
+storm.enter(ctx)
+emitterId, ctx.t = 2, 120
+assert(storm.poll(ctx) and checks["flashes disabled for 60 s"], "reused emitter name with a new ID must count as new thunder")
+
+local skyAsk = indexOf("#73 prep sky / observe original sky")
+local recordSky = indexOf("#73 prep sky / record sky")
+assert(skyAsk < recordSky, "sample the original sky after the maintainer observes it")
+local settled = false
+for i = indexOf("#73 prep sky / practice prep") + 1, recordSky - 1 do
+  if steps[i].name:find("wait", 1, true) then
+    elapsed = 3.9
+    assert(not steps[i].poll(ctx), "let the initial sky blend finish")
+    elapsed = 4
+    settled = steps[i].poll(ctx)
+  end
+end
+assert(settled, "wait four seconds before sampling the original sky")
+
+local rainAsk = steps[indexOf("#73 rain / rain under cover")]
+ctx.state.round = true
+rainAsk.onTimeout(ctx)
+assert(skips[rainAsk.name] and #commands == 0, "an unanswered ask must leave the round running")
+local change = indexOf("#73 rain / weather changes from rain")
+steps[change].onTimeout(ctx)
+assert(commands[1] == "stop", "a weather timeout must stop the round")
+game.be = {getGroundModel = function() return {data = {staticFrictionCoefficient = 1, slidingFrictionCoefficient = 1}} end}
+game.core_environment = {canChange = function() return true end}
+game.scenetree.getAllObjects = function() return {} end
+ctx.state.static, ctx.state.sliding, ctx.state.panel.phase = 1, 1, "idle"
+local waited = false
+for i = change + 1, indexOf("#73 rain restoration / dry environment") do
+  local step = steps[i]
+  if step.enter then step.enter(ctx) end
+  elapsed = 0
+  if step.poll and not step.poll(ctx) then
+    elapsed = 4
+    assert(step.poll(ctx), step.name)
+    waited = true
+  end
+  if step.name:find("#73 rain / ", 1, true) then
+    assert(skips[step.name] == "skipped after " .. steps[change].name .. " failed", step.name)
+  end
+end
+assert(waited and checks["grip after rain"] and checks["scene cleanup"] and checks["environment after rain"], "always verify rain cleanup after settling")
+local grid = steps[indexOf("#73 map change / Gridmap loaded")]
+local hasCar, mission = false, "/levels/gridmap_v2/info.json"
+game.getMissionFilename = function() return mission end
+game.be.getPlayerVehicle = function() return hasCar end
+game.extensions = {isExtensionLoaded = function() return true end}
+game.arcade.conditions.weather = function() return nil end
+ctx.pass = function() end
+assert(not grid.poll(ctx), "mission filename arrives before the world")
+mission, game.scenetree.MissionGroup, hasCar = "levels/gridmap_v2/info.json", {}, true
+assert(not grid.poll(ctx), "allow time for mission cleanup")
+ctx.t = ctx.t + 2.9
+assert(not grid.poll(ctx), "settle for three seconds")
+ctx.t = ctx.t + 0.2
+assert(grid.poll(ctx) and checks["round weather cleared"], "accept Gridmap paths without a leading slash")
+
+local game71 = setmetatable({AddEventHandler = true, TriggerServerEvent = true,
+  MPConfig = {getNickname = function() return "Driver" end}}, {__index = _G})
+steps = loadSuite("cnr_71", game71)
+local listeners, events = {}, {}
+ctx = {state = {}, t = 1, listen = function(event, fn) listeners[event] = fn events[event] = {} end,
+  events = function(event) return events[event] end, send = function() end, toast = function() end,
+  pass = function() end, fail = function(_, why) assert(why == "first notice", why) end}
+local function emit(event, data)
+  local rows = events[event]
+  rows[#rows + 1] = {at = ctx.t, data = data}
+  if listeners[event] then listeners[event](data) end
+end
+local open = steps[indexOf("panel opens")]
+open.enter(ctx)
+emit("cnr_panelState", {phase = "idle", settings = {autoNextDelaySeconds = 15, carMode = "random"}})
+assert(open.poll(ctx))
+local start = steps[indexOf("check 1: round starts")]
+start.enter(ctx)
+emit("cnr_notice", {msg = "first notice", tone = "warn"})
+emit("cnr_panelReply", {text = "later reply", tone = "info"})
+assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
+print("playtest suite shapes and regressions passed")
