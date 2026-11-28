@@ -17,6 +17,128 @@ end
 
 local TIMES = { sunrise = 0.775, morning = 0.825, noon = 0, afternoon = 0.175, sunset = 0.245, night = 0.5 }
 
+local function installScene(fake)
+  local byId, missionObjects = {}, {}
+  local storage = setmetatable({}, { __mode = "k" })
+  local getter = { getID = true, getName = true, getPosition = true, getField = true }
+  fake.nextObjectId, fake.deadTouches = 1, 0
+  fake.onEffect = function() end
+
+  _G.createObject = function(class)
+    local data = { class = class, fields = {}, writes = {} }
+    local id, registeredName, deleted = 0, nil, false
+    local obj = setmetatable({}, {
+      __index = function(_, key)
+        local value = data[key]
+        if type(value) ~= "function" then return value end
+        return function(self, ...)
+          if deleted then fake.deadTouches = fake.deadTouches + 1; return end
+          if not getter[key] then fake.onEffect("call", self, key, ...) end
+          return value(self, ...)
+        end
+      end,
+      __newindex = function(self, key, value)
+        if deleted then fake.deadTouches = fake.deadTouches + 1; return end
+        fake.onEffect("field", self, key, value)
+        rawset(data, key, value)
+      end,
+    })
+    storage[obj] = data
+    function data:getID() return id end
+    function data:getName() return data.name end
+    function data:getPosition() return data.pos end
+    function data:getField(name)
+      if name == "numDrops" and data.numDrops then return tostring(data.numDrops) end
+      return data.fields[name]
+    end
+    function data:setField(name, _, value)
+      data.fields[name] = value
+      data.writes[#data.writes + 1] = name
+    end
+    function data:postApply() data.writes[#data.writes + 1] = "postApply" end
+    function data:play()
+      rawset(data, "playing", true)
+      fake.played[#fake.played + 1] = obj
+    end
+    function data:stop() rawset(data, "playing", false) end
+    function data:setVolumePitchCT(v) rawset(data, "volume", v) end
+    function data:setTransform() end
+    function data:setPosition(p) rawset(data, "pos", v3(p.x, p.y, p.z)) end
+    function data:setPosRot(x, y, z, qx, qy, qz, qw)
+      rawset(data, "pos", v3(x, y, z))
+      data.rot = { x = qx, y = qy, z = qz, w = qw }
+      data.moves = (data.moves or 0) + 1
+    end
+    function data:setScale(v) data.scale = v3(v.x, v.y, v.z) end
+    function data:registerObject(name)
+      if id == 0 then
+        id = fake.nextObjectId
+        fake.nextObjectId = id + 1
+        byId[id] = obj
+      end
+      if fake.objects[registeredName] == obj then fake.objects[registeredName] = nil end
+      registeredName = name
+      rawset(data, "name", name)
+      if name then fake.objects[name] = obj end
+    end
+    function data:delete()
+      deleted = true
+      byId[id] = nil
+      if registeredName then
+        if fake.objects[registeredName] == obj then fake.objects[registeredName] = nil end
+        fake.deleted[#fake.deleted + 1] = registeredName
+      end
+      if data.inMission then
+        for i, member in ipairs(missionObjects) do
+          if member == obj then table.remove(missionObjects, i); break end
+        end
+        rawset(data, "inMission", false)
+      end
+    end
+    return obj
+  end
+  _G.Sim = { upcast = function(obj) return obj end }
+  _G.MatrixF = function() return {} end
+  local group = {}
+  function group:addObject(obj)
+    local data = storage[obj]
+    if data.inMission then return end
+    rawset(data, "inMission", true)
+    missionObjects[#missionObjects + 1] = obj
+  end
+  function group:deleteAllObjects()
+    local members = missionObjects
+    missionObjects = {}
+    for _, obj in ipairs(members) do obj:delete() end
+  end
+  _G.scenetree = {
+    findObject = function(name) return fake.objects[name] end,
+    findObjectById = function(id) return byId[id] end,
+    MissionGroup = group,
+  }
+  function fake.endMission(hooks)
+    for _, hook in ipairs(hooks) do hook() end
+    group:deleteAllObjects()
+  end
+end
+
+local function installThunderFakes(fake)
+  fake.runtime, fake.triangles = 0, 0
+  _G.Engine = { Platform = { getRuntime = function() return fake.runtime end } }
+  _G.loadJsonMaterialsFile = function(path)
+    if path == "/art/shapes/cnrLightning/main.materials.json" then fake.objects.cnrLightningBoltRod = {} end
+  end
+  _G.color = _G.color or function() return 0 end
+  _G.debugDrawer = {
+    drawTriSolid = function() fake.triangles = fake.triangles + 1 end,
+    drawSphere = function() end,
+  }
+  package.loaded["utils/debugDraw"] = package.loaded["utils/debugDraw"] or {
+    drawTriSolid = function(...) debugDrawer:drawTriSolid(...) end,
+    Sphere = function(...) debugDrawer:drawSphere(...) end,
+  }
+end
+
 function fakeEnvironment(opts)
   opts = opts or {}
   _G.vec3 = _G.vec3 or v3
@@ -99,45 +221,7 @@ function fakeEnvironment(opts)
     setGroundWind = function(_, v) fake.groundWinds[#fake.groundWinds + 1] = v end,
   }
 
-  _G.createObject = function(class)
-    local obj = { class = class, fields = {}, writes = {} }
-    function obj:setField(name, _, value)
-      self.fields[name] = value
-      self.writes[#self.writes + 1] = name
-    end
-    function obj:postApply() self.writes[#self.writes + 1] = "postApply" end
-    function obj:getField(name)
-      if name == "numDrops" and self.numDrops then return tostring(self.numDrops) end
-      return self.fields[name]
-    end
-    function obj:play()
-      self.playing = true
-      fake.played[#fake.played + 1] = self
-    end
-    function obj:stop() self.playing = false end
-    function obj:setVolumePitchCT(v) self.volume = v end
-    function obj:setTransform() end
-    function obj:setPosition(p) self.pos = { x = p.x, y = p.y, z = p.z } end
-    function obj:setPosRot(x, y, z, qx, qy, qz, qw)
-      self.pos = { x = x, y = y, z = z }
-      self.rot = { x = qx, y = qy, z = qz, w = qw }
-      self.moves = (self.moves or 0) + 1
-    end
-    function obj:setScale(v) self.scale = { x = v.x, y = v.y, z = v.z } end
-    function obj:registerObject(name) self.name = name; fake.objects[name] = self end
-    function obj:delete()
-      if self.name then
-        fake.objects[self.name] = nil
-        fake.deleted[#fake.deleted + 1] = self.name
-      end
-    end
-    return obj
-  end
-  _G.Sim = { upcast = function(obj) return obj end }
-  _G.MatrixF = function() return {} end
-  _G.scenetree = {
-    findObject = function(name) return fake.objects[name] end,
-    MissionGroup = { addObject = function(_, obj) obj.inMission = true end },
-  }
+  installScene(fake)
+  installThunderFakes(fake)
   return fake
 end

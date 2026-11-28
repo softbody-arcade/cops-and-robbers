@@ -215,3 +215,116 @@ test("a file-backed extension shares its module until unload", function()
   assert(_G.copsAndRobbers ~= env.M)
   assertEq(require("copsAndRobbers"), _G.copsAndRobbers)
 end)
+
+test("field writes reach the effect hook in order", function()
+  local fake, effects = fakeEnvironment(), {}
+  local obj = createObject("Precipitation")
+  fake.onEffect = function(kind, target, key, value)
+    assertEq(target, obj)
+    effects[#effects + 1] = table.concat({kind, key, value}, " ")
+  end
+  obj.numDrops = 120
+  obj.numDrops = 300
+  assertEq(obj:getField("numDrops"), "300")
+  assertEq(table.concat(effects, ","), "field numDrops 120,field numDrops 300")
+end)
+
+test("scene calls keep their arguments and only registration assigns an id", function()
+  local fake, calls = fakeEnvironment(), {}
+  local obj = createObject("SFXEmitter")
+  assertEq(obj:getID(), 0)
+  fake.onEffect = function(kind, target, method, ...)
+    assertEq(kind, "call")
+    assertEq(target, obj)
+    calls[#calls + 1] = table.concat({method, ...}, " ")
+  end
+  local id = fake.nextObjectId
+  obj:registerObject("sound")
+  assertEq(obj:getID(), id)
+  assertEq(obj:getName(), "sound")
+  assertEq(scenetree.findObjectById(id), obj)
+  scenetree.MissionGroup:addObject(obj)
+  obj:setPosRot(1, 2, 3, 0, 0, 0, 1)
+  assertEq(obj:getPosition().y, 2)
+  obj:setVolumePitchCT(0.5, 1)
+  obj:play()
+  assertEq(obj.playing, true)
+  assertEq(obj.volume, 0.5)
+  assertEq(obj.inMission, true)
+  assertEq(table.concat(calls, ","), "registerObject sound,setPosRot 1 2 3 0 0 0 1,setVolumePitchCT 0.5 1,play")
+  fake.onEffect = function() end
+  local nextObj = createObject("SimObject")
+  nextObj:registerObject("other")
+  assert(nextObj:getID() > id)
+  assertEq(obj:getID(), id)
+end)
+
+test("deleted objects count touches", function()
+  local fake = fakeEnvironment()
+  local obj = createObject("Precipitation")
+  obj:registerObject("rain")
+  local id = obj:getID()
+  obj.numDrops = 100
+  obj:delete()
+  local effects = 0
+  fake.onEffect = function() effects = effects + 1 end
+  obj.numDrops = 200
+  obj:play()
+  assertEq(fake.deadTouches, 2)
+  assertEq(obj.numDrops, 100)
+  assertEq(#fake.played, 0)
+  assertEq(obj:getID(), nil)
+  assertEq(fake.deadTouches, 3)
+  assertEq(effects, 0)
+  assertEq(scenetree.findObject("rain"), nil)
+  assertEq(scenetree.findObjectById(id), nil)
+end)
+
+test("end mission runs the hooks before deleting the mission objects", function()
+  local fake, order = fakeEnvironment(), {}
+  local kept, removed, unnamed = createObject("SimObject"), createObject("TSStatic"), createObject("TSStatic")
+  kept:registerObject("outside")
+  removed:registerObject("rod")
+  local id = removed:getID()
+  scenetree.MissionGroup:addObject(removed)
+  fake.endMission({
+    function()
+      assertEq(scenetree.findObjectById(id), removed)
+      order[#order + 1] = "game"
+      scenetree.MissionGroup:addObject(unnamed)
+    end,
+    function()
+      assertEq(scenetree.findObject("rod"), removed)
+      order[#order + 1] = "manager"
+    end,
+  })
+  assertEq(table.concat(order, ","), "game,manager")
+  assertEq(scenetree.findObjectById(id), nil)
+  assertEq(scenetree.findObject("rod"), nil)
+  assertEq(scenetree.findObject("outside"), kept)
+  scenetree.MissionGroup:deleteAllObjects()
+  assertEq(fake.deadTouches, 0)
+  unnamed:play()
+  removed:play()
+  assertEq(fake.deadTouches, 2)
+end)
+
+test("each frame sees the harness runtime and each boot has its own thunder fakes", function()
+  for _ = 1, 2 do
+    local env = bootClient()
+    local times = {}
+    env.M.onUpdate = function() times[#times + 1] = Engine.Platform.getRuntime() end
+    env.tick(0.5, 0.25)
+    assertEq(times[1], 0.25)
+    assertEq(times[2], 0.5)
+    assertEq(Engine.Platform.getRuntime(), 0.5)
+    assertEq(env.sky.triangles, 0)
+    require("utils/debugDraw").drawTriSolid(vec3(), vec3(), vec3(), color(1, 2, 3, 4), true)
+    assertEq(env.sky.triangles, 1)
+    assertEq(scenetree.findObject("cnrLightningBoltRod"), nil)
+    local path = "/art/shapes/cnrLightning/main.materials.json"
+    loadJsonMaterialsFile(path)
+    assert(scenetree.findObject("cnrLightningBoltRod"))
+    assertEq(env.materials[#env.materials], path)
+  end
+end)

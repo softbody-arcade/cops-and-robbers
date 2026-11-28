@@ -5748,21 +5748,11 @@ local function withThunder(fn)
   local previousScene = package.loaded["copsAndRobbers/lightningScene"]
   local previousStrikes = package.loaded["copsAndRobbers/strikes"]
   local env = bootClient({files = {["settings/cnr_settings.json"] = {sound = false}}})
-  local oldCamera, oldColor, oldDraw, oldCast = core_camera, color, package.loaded["utils/debugDraw"], castRayStatic
-  local loadMaterials = loadJsonMaterialsFile
-  local triangles = 0
-  _G.core_camera = {getPosition = function() return vec3(0, 0, 0) end}
-  _G.color = function() return 0 end
-  _G.loadJsonMaterialsFile = function(path)
-    if path == "/art/shapes/cnrLightning/main.materials.json" then env.sky.objects.cnrLightningBoltRod = {} end
-    return loadMaterials(path)
-  end
-  package.loaded["utils/debugDraw"] = {drawTriSolid = function() triangles = triangles + 1 end}
+  local camera, cast = core_camera.getPosition, castRayStatic
   local strikes = require("copsAndRobbers/strikes")
   local events = strikes.between(strikes.new(55), thunderSky(), 0, 100)
-  local ok, err = pcall(fn, env, events, function() return triangles end)
-  _G.core_camera, _G.color, package.loaded["utils/debugDraw"], _G.castRayStatic = oldCamera, oldColor, oldDraw, oldCast
-  _G.loadJsonMaterialsFile = loadMaterials
+  local ok, err = pcall(fn, env, events, function() return env.sky.triangles end)
+  core_camera.getPosition, _G.castRayStatic = camera, cast
   package.loaded["copsAndRobbers/lightning"] = previousLightning
   package.loaded["copsAndRobbers/lightningScene"] = previousScene
   package.loaded["copsAndRobbers/strikes"] = previousStrikes
@@ -5824,83 +5814,73 @@ end)
 test("a countdown player and delayed spectator render the same pulse on the server clock", function()
   for _, spectator in ipairs({false, true}) do
     withThunder(function(env, _, glow)
-      local previousEngine = Engine
       local serverAt = spectator and 9.8 or 0.1
       local uptime = spectator and 3000 or 500
-      _G.Engine = {Platform = {getRuntime = function() return uptime + serverAt end}}
-      local ok, err = pcall(function()
-        local sky = thunderSky(spectator and 8.9 or nil, 55, 5, 5)
-        sky.lightningClockSync = true
-        if spectator then
-          spectate(env, {phase = "running", sky = sky})
-        else
-          local d = copy(SETUP)
-          d.sky = sky
-          env.fire("cnr_roundSetup", d)
-          env.fire("cnr_countdown", {seconds = 3})
-        end
-        env.M.onUpdate(0.016)
-        local probe = env.lastSent("cnr_lightningClock")
-        assertEq(probe and probe.seed, 55)
-        local oneWay = spectator and 0.04 or 0.012
-        local sampledAt = serverAt + oneWay
-        serverAt = sampledAt + oneWay
-        env.fire("cnr_lightningClock", {seed = probe.seed, id = probe.id, elapsed = sampledAt})
-        if not spectator then
-          serverAt = 5.01
-          env.M.onUpdate(0.3)
-          assert(glow() > 0)
-        end
-        serverAt = 9.99
-        env.M.onUpdate(0.011)
-        assertEq(env.sky.objects.cnr_lightning_flash, nil)
-        if spectator then assertEq(thunderPlays(env), 0) end
-        serverAt = 10.02
-        env.M.onUpdate(0.017)
-        local light = env.sky.objects.cnr_lightning_flash
-        assertEq(light and light.fields.isEnabled, "1")
-      end)
-      _G.Engine = previousEngine
-      assert(ok, err)
+      env.sky.runtime = uptime + serverAt
+      local sky = thunderSky(spectator and 8.9 or nil, 55, 5, 5)
+      sky.lightningClockSync = true
+      if spectator then
+        spectate(env, {phase = "running", sky = sky})
+      else
+        local d = copy(SETUP)
+        d.sky = sky
+        env.fire("cnr_roundSetup", d)
+        env.fire("cnr_countdown", {seconds = 3})
+      end
+      env.M.onUpdate(0.016)
+      local probe = env.lastSent("cnr_lightningClock")
+      assertEq(probe and probe.seed, 55)
+      local oneWay = spectator and 0.04 or 0.012
+      local sampledAt = serverAt + oneWay
+      env.sky.runtime = uptime + sampledAt + oneWay
+      env.fire("cnr_lightningClock", {seed = probe.seed, id = probe.id, elapsed = sampledAt})
+      if not spectator then
+        env.sky.runtime = uptime + 5.01
+        env.M.onUpdate(0.3)
+        assert(glow() > 0)
+      end
+      env.sky.runtime = uptime + 9.99
+      env.M.onUpdate(0.011)
+      assertEq(env.sky.objects.cnr_lightning_flash, nil)
+      if spectator then assertEq(thunderPlays(env), 0) end
+      env.sky.runtime = uptime + 10.02
+      env.M.onUpdate(0.017)
+      local light = env.sky.objects.cnr_lightning_flash
+      assertEq(light and light.fields.isEnabled, "1")
     end)
   end
 end)
 
 test("expired clock samples and older replies cannot rewind a storm or replay past strikes", function()
   withThunder(function(env, _, glow)
-    local previousEngine, uptime = Engine, 300
-    _G.Engine = {Platform = {getRuntime = function() return uptime end}}
-    local ok, err = pcall(function()
-      local p = thunderSky(2, 55, 5, 5)
-      p.lightningClockSync = true
-      spectate(env, {phase = "running", sky = p})
-      env.M.onUpdate(0.01)
-      local first = assert(env.lastSent("cnr_lightningClock"))
-      uptime = 310
-      env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 4.99})
-      env.M.onUpdate(8)
-      local second = assert(env.lastSent("cnr_lightningClock"))
-      assertEq(second.id ~= first.id, true)
-      assertEq(glow(), 0)
-      env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 50})
-      env.fire("cnr_lightningClock", {seed = 1, id = second.id, elapsed = 50})
-      uptime = 310.04
-      env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 14.72})
-      uptime = 310.29
-      env.M.onUpdate(0.25)
-      assertEq(glow(), 0)
-      assertEq(thunderPlays(env), 0)
-      uptime = 310.31
-      env.M.onUpdate(0.02)
-      assert(glow() > 0)
-      local seen = glow()
-      env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 9})
-      uptime = 310.9
-      env.M.onUpdate(0.59)
-      assertEq(glow(), seen)
-    end)
-    _G.Engine = previousEngine
-    assert(ok, err)
+    env.sky.runtime = 300
+    local p = thunderSky(2, 55, 5, 5)
+    p.lightningClockSync = true
+    spectate(env, {phase = "running", sky = p})
+    env.M.onUpdate(0.01)
+    local first = assert(env.lastSent("cnr_lightningClock"))
+    env.sky.runtime = 310
+    env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 4.99})
+    env.M.onUpdate(8)
+    local second = assert(env.lastSent("cnr_lightningClock"))
+    assertEq(second.id ~= first.id, true)
+    assertEq(glow(), 0)
+    env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 50})
+    env.fire("cnr_lightningClock", {seed = 1, id = second.id, elapsed = 50})
+    env.sky.runtime = 310.04
+    env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 14.72})
+    env.sky.runtime = 310.29
+    env.M.onUpdate(0.25)
+    assertEq(glow(), 0)
+    assertEq(thunderPlays(env), 0)
+    env.sky.runtime = 310.31
+    env.M.onUpdate(0.02)
+    assert(glow() > 0)
+    local seen = glow()
+    env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 9})
+    env.sky.runtime = 310.9
+    env.M.onUpdate(0.59)
+    assertEq(glow(), seen)
   end)
 end)
 

@@ -149,13 +149,13 @@ local function installExtensions(env)
   end
   function env.tick(seconds, step)
     step = step or 0.1
-    for _ = 1, math.max(1, math.floor(seconds / step + 0.5)) do runHooks("onUpdate", step) end
+    for _ = 1, math.max(1, math.floor(seconds / step + 0.5)) do
+      env.sky.runtime = env.sky.runtime + step
+      runHooks("onUpdate", step)
+    end
   end
   function env.endMission()
-    runHooks("onClientEndMission")
-    for _, obj in pairs(env.sky.objects) do
-      if obj.inMission then obj:delete() end
-    end
+    env.sky.endMission({ function() runHooks("onClientEndMission") end })
   end
   function env.serverLeave() runHooks("onBeamMPServerLeave") end
 end
@@ -313,7 +313,6 @@ function bootClient(opts)
     env.files[path] = data
     return true
   end
-  _G.loadJsonMaterialsFile = function(path) env.materials[#env.materials + 1] = path end
   _G.TriggerServerEvent = function(ev, data) env.sent[#env.sent + 1] = { ev = ev, data = data } end
   installHandlers(env)
   _G.getCurrentLevelIdentifier = function() return "west_coast_usa" end
@@ -360,6 +359,11 @@ function bootClient(opts)
     end,
   }
   env.sky = fakeEnvironment()
+  local loadMaterials = loadJsonMaterialsFile
+  _G.loadJsonMaterialsFile = function(path)
+    env.materials[#env.materials + 1] = path
+    loadMaterials(path)
+  end
   env.entered = {}
   _G.be.enterVehicle = function(_, _, veh)
     env.player = veh
