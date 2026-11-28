@@ -16,7 +16,7 @@ end
 test("joining registers the server events", function()
   local env = bootClient()
   for _, ev in ipairs({ "cnr_roundSetup", "cnr_countdown", "cnr_runnerGo", "cnr_release", "cnr_state", "cnr_roundEnd", "cnr_panelState", "cnr_panelReply" }) do
-    assertEq(type(env.handlers[ev]), "function", ev)
+    assertEq(env.handlerCount(ev), 1, ev)
   end
 end)
 
@@ -2621,6 +2621,31 @@ test("a mid-chase joiner starts with the weather in effect and no notice for a c
   assertEq(notices.n, 0)
 end)
 
+test("hudfeed adds the helicopter text to the forecast (pin)", function()
+  local function line(from, to, on)
+    local env = bootClient()
+    env.fire("cnr_rules", { helicopter = on })
+    local sky = rainToStorm()
+    sky.weather, sky.changes[1].to = from, to
+    chaseWith(env, sky)
+    env.tick(1)
+    local forecast = env.hud().status.forecast
+    assertEq(forecast.from, nil); assertEq(forecast.to, nil)
+    return forecast.heli
+  end
+  assertEq(line("rain", "storm", true), "(helicopter grounded)")
+  assertEq(line("rain", "thunderstorm", true), "(helicopter grounded)")
+  assertEq(line("cloudy", "fog", true), "(helicopter grounded)")
+  assertEq(line("cloudy", "snow", true), "(helicopter grounded)")
+  assertEq(line("fog", "clear", true), "(helicopter returns)")
+  assertEq(line("storm", "rain", true), "(helicopter returns)")
+  assertEq(line("thunderstorm", "rain", true), "(helicopter returns)")
+  assertEq(line("thunderstorm", "cloudy", true), "(helicopter returns)")
+  assertEq(line("clear", "cloudy", true), nil)
+  assertEq(line("rain", "storm", false), nil)
+  assertEq(line("fog", "clear", false), nil)
+end)
+
 test("the forecast reaches the HUD under the timer, with the helicopter hint when it is on", function()
   local env = bootClient()
   env.fire("cnr_rules", { helicopter = true })
@@ -2646,7 +2671,7 @@ end)
 test("a weather forecast is computed only when the HUD is pushed", function()
   local env = bootClient()
   chaseWith(env, rainToStorm())
-  local sky = require("copsAndRobbers/sky")
+  local sky = require("arcade/sky")
   local forecast = sky.forecast
   local calls = 0
   sky.forecast = function(...)
@@ -2736,7 +2761,7 @@ end)
 
 test("a distance that rounds to 1000 m shows in km", function()
   bootClient()
-  local units = require("copsAndRobbers/units")
+  local units = require("arcade/units")
   assertEq(units.distance(999.5), "1.0 km")
   assertEq(units.distance(999.4), "999 m")
   assertEq(units.distance(1000), "1.0 km")
@@ -5721,7 +5746,7 @@ test("round result, leave, mission end and unload release the lightning scene", 
   for _, exit in ipairs(exits) do
     local env = bootClient()
     startCop(env)
-    local lightning = assert(package.loaded["copsAndRobbers/lightning"])
+    local lightning = assert(package.loaded["arcade/lightning"])
     local clear, calls = lightning.clear, 0
     lightning.clear = function(s) calls = calls + 1; return clear(s) end
     local ok, err = pcall(exit, env)
@@ -5731,10 +5756,28 @@ test("round result, leave, mission end and unload release the lightning scene", 
   end
 end)
 
+test("the strike clock sends an encoded request and nothing when offline", function()
+  local env = bootClient()
+  local strikeClock = require("arcade/strikeClock")
+  local encode, send = jsonEncode, TriggerServerEvent
+  local before = #env.sent
+  local ok, err = pcall(function()
+    _G.jsonEncode = function(p) return "encoded:" .. p.seed .. ":" .. p.id end
+    strikeClock.frame(strikeClock.new(55))
+    assertEq(#env.sent, before + 1)
+    assertEq(env.lastSent("cnr_lightningClock"), "encoded:55:1")
+    _G.TriggerServerEvent, _G.jsonEncode = nil, nil
+    strikeClock.frame(strikeClock.new(55))
+    assertEq(#env.sent, before + 1)
+  end)
+  _G.jsonEncode, _G.TriggerServerEvent = encode, send
+  assert(ok, err)
+end)
+
 local function thunderSky(clock, seed, minimum, maximum)
   local p = {weather = "thunderstorm", lightningSeed = seed or 55, clockSeconds = clock, driving = false,
     lightningMinSeconds = minimum, lightningMaxSeconds = maximum, lightningPositions = {}}
-  local schedule = require("cnr.strikeSchedule")
+  local schedule = require("arcade.strikeSchedule")
   for _, event in ipairs(schedule.between(schedule.new(p.lightningSeed), p, 0, 700)) do
     local angle = math.rad(event.bearing)
     p.lightningPositions[#p.lightningPositions + 1] = {id = event.id, at = event.at,
@@ -5744,28 +5787,18 @@ local function thunderSky(clock, seed, minimum, maximum)
 end
 
 local function withThunder(fn)
-  local previousLightning = package.loaded["copsAndRobbers/lightning"]
-  local previousScene = package.loaded["copsAndRobbers/lightningScene"]
-  local previousStrikes = package.loaded["copsAndRobbers/strikes"]
+  local previousLightning = package.loaded["arcade/lightning"]
+  local previousScene = package.loaded["arcade/lightningScene"]
+  local previousStrikes = package.loaded["arcade/strikes"]
   local env = bootClient({files = {["settings/cnr_settings.json"] = {sound = false}}})
-  local oldCamera, oldColor, oldDraw, oldCast = core_camera, color, package.loaded["utils/debugDraw"], castRayStatic
-  local loadMaterials = loadJsonMaterialsFile
-  local triangles = 0
-  _G.core_camera = {getPosition = function() return vec3(0, 0, 0) end}
-  _G.color = function() return 0 end
-  _G.loadJsonMaterialsFile = function(path)
-    if path == "/art/shapes/cnrLightning/main.materials.json" then env.sky.objects.cnrLightningBoltRod = {} end
-    return loadMaterials(path)
-  end
-  package.loaded["utils/debugDraw"] = {drawTriSolid = function() triangles = triangles + 1 end}
-  local strikes = require("copsAndRobbers/strikes")
+  local camera, cast = core_camera.getPosition, castRayStatic
+  local strikes = require("arcade/strikes")
   local events = strikes.between(strikes.new(55), thunderSky(), 0, 100)
-  local ok, err = pcall(fn, env, events, function() return triangles end)
-  _G.core_camera, _G.color, package.loaded["utils/debugDraw"], _G.castRayStatic = oldCamera, oldColor, oldDraw, oldCast
-  _G.loadJsonMaterialsFile = loadMaterials
-  package.loaded["copsAndRobbers/lightning"] = previousLightning
-  package.loaded["copsAndRobbers/lightningScene"] = previousScene
-  package.loaded["copsAndRobbers/strikes"] = previousStrikes
+  local ok, err = pcall(fn, env, events, function() return env.sky.triangles end)
+  core_camera.getPosition, _G.castRayStatic = camera, cast
+  package.loaded["arcade/lightning"] = previousLightning
+  package.loaded["arcade/lightningScene"] = previousScene
+  package.loaded["arcade/strikes"] = previousStrikes
   assert(ok, err)
 end
 
@@ -5789,7 +5822,7 @@ test("GO and joined lightning frames use the shared sky for each role", function
   for _, role in ipairs({"runner", "cop", "spectator", "AI spectator", "missing runner"}) do
     withThunder(function(env)
       local sky = thunderSky(613.4)
-      local lightning = require("copsAndRobbers/lightning")
+      local lightning = require("arcade/lightning")
       local frame
       lightning.tick = function(_, p, lo, hi, flashes, covered, intersects)
         frame = {p = p, lo = lo, hi = hi, flashes = flashes, covered = covered, intersects = intersects}
@@ -5824,83 +5857,73 @@ end)
 test("a countdown player and delayed spectator render the same pulse on the server clock", function()
   for _, spectator in ipairs({false, true}) do
     withThunder(function(env, _, glow)
-      local previousEngine = Engine
       local serverAt = spectator and 9.8 or 0.1
       local uptime = spectator and 3000 or 500
-      _G.Engine = {Platform = {getRuntime = function() return uptime + serverAt end}}
-      local ok, err = pcall(function()
-        local sky = thunderSky(spectator and 8.9 or nil, 55, 5, 5)
-        sky.lightningClockSync = true
-        if spectator then
-          spectate(env, {phase = "running", sky = sky})
-        else
-          local d = copy(SETUP)
-          d.sky = sky
-          env.fire("cnr_roundSetup", d)
-          env.fire("cnr_countdown", {seconds = 3})
-        end
-        env.M.onUpdate(0.016)
-        local probe = env.lastSent("cnr_lightningClock")
-        assertEq(probe and probe.seed, 55)
-        local oneWay = spectator and 0.04 or 0.012
-        local sampledAt = serverAt + oneWay
-        serverAt = sampledAt + oneWay
-        env.fire("cnr_lightningClock", {seed = probe.seed, id = probe.id, elapsed = sampledAt})
-        if not spectator then
-          serverAt = 5.01
-          env.M.onUpdate(0.3)
-          assert(glow() > 0)
-        end
-        serverAt = 9.99
-        env.M.onUpdate(0.011)
-        assertEq(env.sky.objects.cnr_lightning_flash, nil)
-        if spectator then assertEq(thunderPlays(env), 0) end
-        serverAt = 10.02
-        env.M.onUpdate(0.017)
-        local light = env.sky.objects.cnr_lightning_flash
-        assertEq(light and light.fields.isEnabled, "1")
-      end)
-      _G.Engine = previousEngine
-      assert(ok, err)
+      env.sky.runtime = uptime + serverAt
+      local sky = thunderSky(spectator and 8.9 or nil, 55, 5, 5)
+      sky.lightningClockSync = true
+      if spectator then
+        spectate(env, {phase = "running", sky = sky})
+      else
+        local d = copy(SETUP)
+        d.sky = sky
+        env.fire("cnr_roundSetup", d)
+        env.fire("cnr_countdown", {seconds = 3})
+      end
+      env.M.onUpdate(0.016)
+      local probe = env.lastSent("cnr_lightningClock")
+      assertEq(probe and probe.seed, 55)
+      local oneWay = spectator and 0.04 or 0.012
+      local sampledAt = serverAt + oneWay
+      env.sky.runtime = uptime + sampledAt + oneWay
+      env.fire("cnr_lightningClock", {seed = probe.seed, id = probe.id, elapsed = sampledAt})
+      if not spectator then
+        env.sky.runtime = uptime + 5.01
+        env.M.onUpdate(0.3)
+        assert(glow() > 0)
+      end
+      env.sky.runtime = uptime + 9.99
+      env.M.onUpdate(0.011)
+      assertEq(env.sky.objects.cnr_lightning_flash, nil)
+      if spectator then assertEq(thunderPlays(env), 0) end
+      env.sky.runtime = uptime + 10.02
+      env.M.onUpdate(0.017)
+      local light = env.sky.objects.cnr_lightning_flash
+      assertEq(light and light.fields.isEnabled, "1")
     end)
   end
 end)
 
 test("expired clock samples and older replies cannot rewind a storm or replay past strikes", function()
   withThunder(function(env, _, glow)
-    local previousEngine, uptime = Engine, 300
-    _G.Engine = {Platform = {getRuntime = function() return uptime end}}
-    local ok, err = pcall(function()
-      local p = thunderSky(2, 55, 5, 5)
-      p.lightningClockSync = true
-      spectate(env, {phase = "running", sky = p})
-      env.M.onUpdate(0.01)
-      local first = assert(env.lastSent("cnr_lightningClock"))
-      uptime = 310
-      env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 4.99})
-      env.M.onUpdate(8)
-      local second = assert(env.lastSent("cnr_lightningClock"))
-      assertEq(second.id ~= first.id, true)
-      assertEq(glow(), 0)
-      env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 50})
-      env.fire("cnr_lightningClock", {seed = 1, id = second.id, elapsed = 50})
-      uptime = 310.04
-      env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 14.72})
-      uptime = 310.29
-      env.M.onUpdate(0.25)
-      assertEq(glow(), 0)
-      assertEq(thunderPlays(env), 0)
-      uptime = 310.31
-      env.M.onUpdate(0.02)
-      assert(glow() > 0)
-      local seen = glow()
-      env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 9})
-      uptime = 310.9
-      env.M.onUpdate(0.59)
-      assertEq(glow(), seen)
-    end)
-    _G.Engine = previousEngine
-    assert(ok, err)
+    env.sky.runtime = 300
+    local p = thunderSky(2, 55, 5, 5)
+    p.lightningClockSync = true
+    spectate(env, {phase = "running", sky = p})
+    env.M.onUpdate(0.01)
+    local first = assert(env.lastSent("cnr_lightningClock"))
+    env.sky.runtime = 310
+    env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 4.99})
+    env.M.onUpdate(8)
+    local second = assert(env.lastSent("cnr_lightningClock"))
+    assertEq(second.id ~= first.id, true)
+    assertEq(glow(), 0)
+    env.fire("cnr_lightningClock", {seed = 55, id = first.id, elapsed = 50})
+    env.fire("cnr_lightningClock", {seed = 1, id = second.id, elapsed = 50})
+    env.sky.runtime = 310.04
+    env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 14.72})
+    env.sky.runtime = 310.29
+    env.M.onUpdate(0.25)
+    assertEq(glow(), 0)
+    assertEq(thunderPlays(env), 0)
+    env.sky.runtime = 310.31
+    env.M.onUpdate(0.02)
+    assert(glow() > 0)
+    local seen = glow()
+    env.fire("cnr_lightningClock", {seed = 55, id = second.id, elapsed = 9})
+    env.sky.runtime = 310.9
+    env.M.onUpdate(0.59)
+    assertEq(glow(), seen)
   end)
 end)
 
@@ -6001,7 +6024,7 @@ end)
 
 test("same-seed sky and repeated setup keep the schedule and pending thunder", function()
   withThunder(function(env, expected)
-    local strikes = require("copsAndRobbers/strikes")
+    local strikes = require("arcade/strikes")
     local between, observed = strikes.between, {}
     strikes.between = function(...)
       local events = between(...)
@@ -6658,7 +6681,7 @@ test("Practice shares runner conditions and lighting and gives rebuilt cars new 
     local env, camera, rays = sightFixture()
     practice(env, "cop", 400)
     local conditions = require("copsAndRobbers/sightConditions")
-    local street = require("copsAndRobbers/streetLights")
+    local street = require("arcade/streetLights")
     local calls, lights = 0, 0
     local day = 1
     conditions.sample = function(runner)
@@ -6726,7 +6749,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
   for _, exit in ipairs({"onClientEndMission", "onBeamMPServerLeave", "onExtensionUnloaded"}) do
     withCamera(function()
       local env = sightFixture()
-      local street = require("copsAndRobbers/streetLights")
+      local street = require("arcade/streetLights")
       local advances, scans = 0, 0
       local advance, find = street.advance, scenetree.findClassObjects
       street.advance = function() advances = advances + 1; advance() end

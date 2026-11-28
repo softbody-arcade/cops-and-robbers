@@ -1,4 +1,4 @@
-local MODULE = "copsAndRobbers/lightningScene"
+local MODULE = "arcade/lightningScene"
 local MATERIAL = "cnrLightningBoltRod"
 local SHAPE = "/art/shapes/cnrLightning/cnrLightningRod.dae"
 local MATERIALS = "/art/shapes/cnrLightning/main.materials.json"
@@ -14,6 +14,7 @@ local shape = {
 
 local function withScene(fn)
   local env, saved = {objects = {}, created = {}, triangles = {}, logs = {}, materialLoads = 0}, {}
+  local byId, nextId = {}, 1
   local loadedScene, loadedDraw = package.loaded[MODULE], package.loaded["utils/debugDraw"]
   local stubs = {
     vec3 = point,
@@ -37,6 +38,7 @@ local function withScene(fn)
     },
     CloudLayer = {volumetricEnabled = true},
     scenetree = {
+      findObjectById = function(id) return byId[id] end,
       findObject = function(name) return env.objects[name] end,
       MissionGroup = {addObject = function(_, obj) obj.inMission = true end},
     },
@@ -51,8 +53,13 @@ local function withScene(fn)
       local obj = {class = class, fields = {}, ordinal = #env.created + 1}
       env.created[obj.ordinal] = obj
       function obj:setField(field, _, value) self.fields[field] = value end
+      function obj:getID() return self.id or 0 end
       function obj:registerObject(name)
         if env.failRegister == self.ordinal then return false end
+        if not self.id then
+          self.id, byId[nextId] = nextId, self
+          nextId = nextId + 1
+        end
         self.name = name
         env.objects[name] = self
       end
@@ -63,6 +70,7 @@ local function withScene(fn)
       end
       function obj:delete()
         self.deletes = (self.deletes or 0) + 1
+        if self.id then byId[self.id] = nil end
         if self.name then env.objects[self.name] = nil end
       end
       return obj

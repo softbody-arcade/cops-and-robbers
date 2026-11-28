@@ -23,7 +23,7 @@
   - **The maintainer's own branches:** run `make start-test SHA=<reviewed-sha>`.
   - **A contributor's PR:** staging it runs its Makefile, packaging and server Lua under the maintainer's account, and no recipe on that account makes this safe. Agents never stage a contributor's PR. Until an isolated test server exists (#40), the maintainer decides per PR, after reviewing the whole diff, whether to playtest it and how.
   - **`develop` itself:** to test several merged tickets together, run `make start-test`. Their PRs are merged, so record the session as an `In-game check` issue that lists the tickets and checks (`board new in-game-check <priority> "<title>" --body-file F`, then `board move <n> playtest`), and report it with `board result <n> pass|fail`; skip `--staged`.
-  - When staging a single PR, record its head SHA from the maintainer's checkout of `develop` (not the snapshot) with `scripts/board move <n> playtest --staged <sha>`. The maintainer handles game and launcher restarts.
+  - When staging a single PR, record its head SHA from the maintainer's checkout of `develop` with `scripts/board move <n> playtest --staged <sha>`. The maintainer handles game and launcher restarts.
 - **Engine probes (maintainer-only).**
   - Use a temporary GE extension in the game's user folder (`current/lua/ge/extensions/`), and read its tagged output in `current/beamng.log`.
   - Give the maintainer one comment-free GE console line, with statements separated by `;`.

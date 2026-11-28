@@ -61,7 +61,7 @@ fi
 check 'install-server replaced a missing config.json beside its recovery file' test ! -e "$installed/config.json"
 check 'the recovery file changed' grep -Fxq 'last good config' "$installed/config.json.saving-backup"
 check 'the refusal does not name the recovery file' grep -Fq 'config.json.saving-backup' "$tmp/out"
-check 'the refusal does not say to copy the restored config into the snapshot' grep -Fq 'copy that file to server/CopsAndRobbers/config.json in the snapshot' "$tmp/out"
+check 'the refusal does not say to copy the restored config into the snapshot' grep -Fq 'then run the start command again' "$tmp/out"
 cp "$installed/config.json.saving-backup" "$tmp/recovered"
 
 snapshot="$tmp/snap shot"

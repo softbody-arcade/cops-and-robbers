@@ -9,6 +9,7 @@ test:
 	$(LUA) tests/playtest_suites_test.lua
 	python3 -I tests/privacy_check_test.py
 	bash tests/board_test.sh
+	bash tests/condition_names_test.sh
 	bash tests/release_test.sh
 	bash tests/doctor_test.sh
 	bash tests/install_server_test.sh
@@ -47,7 +48,7 @@ package: clean
 install-server: package
 	@installed="$(SERVER)/Resources/Server/CopsAndRobbers"; \
 	if [ -e "$$installed/config.json.saving-backup" ] && [ ! -e "$$installed/config.json" ]; then \
-		echo "install-server: config.json is missing but config.json.saving-backup holds the last good copy. In $$installed, rename config.json.saving-backup to config.json; copy that file to server/CopsAndRobbers/config.json in the snapshot you install from; then install again." >&2; \
+		echo "install-server: config.json is missing but config.json.saving-backup holds the last good copy. In $$installed, rename config.json.saving-backup to config.json; then run the start command again." >&2; \
 		exit 1; \
 	fi
 	mkdir -p "$(SERVER)/Resources/Client" "$(SERVER)/Resources/Server/CopsAndRobbers"
@@ -67,8 +68,12 @@ version:
 	./scripts/version.sh "$$RELEASE_VERSION"
 
 .PHONY: start start-test stop server-log
+start start-test: export SHA := $(value SHA)
+start start-test: export PLAYTEST := $(value PLAYTEST)
+start start-test: export ARCADE_BASE := $(value ARCADE_BASE)
+start start-test: export BEAMNG_USER := $(value BEAMNG_USER)
 start start-test stop:
-	SHA="$(SHA)" PLAYTEST="$(PLAYTEST)" ARCADE_BASE="$(ARCADE_BASE)" BEAMNG_USER="$(BEAMNG_USER)" ./scripts/server $@
+	./scripts/server $@
 
 server-log:
 	./scripts/server log

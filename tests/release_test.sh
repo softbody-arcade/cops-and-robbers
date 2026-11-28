@@ -247,24 +247,41 @@ find "$pkg/client" "$pkg/server" -exec touch -h -d '2001-02-03 04:05:06' {} +
 TZ=Asia/Tokyo SOURCE_DATE_EPOCH=1 make -s -C "$pkg" package >/dev/null
 check "repackaging the same source gives the same checksums" 'cmp -s "$tmp/first" "$pkg/dist/release/SHA256SUMS"'
 check "packaging leaves file times in dist/Server alone" '[[ $(stat -c %Y "$pkg/dist/Server/CopsAndRobbers/main.lua") == $(stat -c %Y "$pkg/server/CopsAndRobbers/main.lua") ]]'
+archive="$pkg/dist/release/CopsAndRobbers.zip"
+unzip -Z1 "$archive" > "$tmp/client-files"
+check "the client zip holds the mod folders" 'grep -Fxq "mod_info/CopsAndRobbers/info.json" "$tmp/client-files"'
+check "the client zip has the arcade mod script" 'grep -Fxq "scripts/arcade/modScript.lua" "$tmp/client-files"'
+check "the arcade mod script loads the manager and keeps it loaded" '[[ "$(unzip -p "$archive" scripts/arcade/modScript.lua)" == "$(printf '"'"'load("arcade")\nsetExtensionUnloadMode("arcade", "manual")'"'"')" ]]'
+check "the client zip omits the old game mod script" '! grep -Fxq "scripts/copsAndRobbers/modScript.lua" "$tmp/client-files"'
+check "the client zip has the manager extension" 'grep -Fxq "lua/ge/extensions/arcade.lua" "$tmp/client-files"'
+check "the client zip has the game extension" 'grep -Fxq "lua/ge/extensions/copsAndRobbers.lua" "$tmp/client-files"'
+
+shared_module_matches() {
+  local entry="lua/ge/extensions/$1"
+  unzip -Z -l "$archive" "$entry" | grep -q '^-' &&
+    cmp -s <(unzip -p "$archive" "$entry") "$pkg/server/CopsAndRobbers/$2"
+}
+check "the client zip holds the shared strikeSchedule module as a regular file" 'shared_module_matches arcade/strikeSchedule.lua arcade/strikeSchedule.lua'
+check "the client zip holds the shared groundingWeather module as a regular file" 'shared_module_matches copsAndRobbers/groundingWeather.lua cnr/groundingWeather.lua'
 package_clean() {
-  ! unzip -Z1 "$1/CopsAndRobbers.zip" | grep -Eiq '(^|/)(probes|playtest)(/|$)' &&
-    ! tar -tzf "$1/CopsAndRobbers-server.tar.gz" | grep -Eiq '(^|/)(probes|playtest)(/|$)'
+  local zip_list tar_list
+  zip_list=$(unzip -Z1 "$1/CopsAndRobbers.zip") || return 1
+  tar_list=$(tar -tzf "$1/CopsAndRobbers-server.tar.gz") || return 1
+  ! grep -Eiq "probe|playtest" <<< "$zip_list" && ! grep -Eiq "probe|playtest" <<< "$tar_list"
 }
 check "release packages exclude probes and playtest paths" 'package_clean "$pkg/dist/release"'
-mkdir -p "$tmp/tainted/probes"
-printf probe > "$tmp/tainted/probes/check"
-cp -r "$pkg/dist/release" "$tmp/tainted/release"
-(cd "$tmp/tainted" && zip -q release/CopsAndRobbers.zip probes/check)
-check "the release guard rejects a probe in the client zip" '! package_clean "$tmp/tainted/release"'
-cp "$pkg/dist/release/CopsAndRobbers.zip" "$tmp/tainted/release/"
-gzip -dc "$tmp/tainted/release/CopsAndRobbers-server.tar.gz" > "$tmp/tainted/server.tar"
-tar -rf "$tmp/tainted/server.tar" -C "$tmp/tainted" probes/check
-gzip -c "$tmp/tainted/server.tar" > "$tmp/tainted/release/CopsAndRobbers-server.tar.gz"
-check "the release guard rejects a probe in the server tarball" '! package_clean "$tmp/tainted/release"'
-check "the client zip holds the mod folders" 'unzip -Z1 "$pkg/dist/release/CopsAndRobbers.zip" | grep -x "mod_info/CopsAndRobbers/info.json" >/dev/null'
-for module in strikeSchedule groundingWeather; do
-  check "the client zip holds the shared $module module" 'cmp -s <(unzip -p "$pkg/dist/release/CopsAndRobbers.zip" lua/ge/extensions/copsAndRobbers/$module.lua) "$pkg/server/CopsAndRobbers/cnr/$module.lua"'
+for path in probes/check arcadePlaytest.lua arcadePlaytest/runner.lua ui/modules/apps/ArcadePlaytest/app.json; do
+  mkdir -p "$tmp/tainted/$(dirname "$path")"
+  printf probe > "$tmp/tainted/$path"
+  rm -rf "$tmp/tainted/release"
+  cp -r "$pkg/dist/release" "$tmp/tainted/release"
+  (cd "$tmp/tainted" && zip -q release/CopsAndRobbers.zip "$path")
+  check "the release guard rejects $path in the client zip" '! package_clean "$tmp/tainted/release"'
+  cp "$pkg/dist/release/CopsAndRobbers.zip" "$tmp/tainted/release/"
+  gzip -dc "$tmp/tainted/release/CopsAndRobbers-server.tar.gz" > "$tmp/tainted/server.tar"
+  tar -rf "$tmp/tainted/server.tar" -C "$tmp/tainted" "$path"
+  gzip -c "$tmp/tainted/server.tar" > "$tmp/tainted/release/CopsAndRobbers-server.tar.gz"
+  check "the release guard rejects $path in the server tarball" '! package_clean "$tmp/tainted/release"'
 done
 umask_pkg="$tmp/package-umask"
 mkdir -p "$umask_pkg"

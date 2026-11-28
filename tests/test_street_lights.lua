@@ -1,4 +1,4 @@
-local streetLights = require("copsAndRobbers/streetLights")
+local streetLights = require("arcade/streetLights")
 
 local function point(x, y, z)
   return {x = x, y = y, z = z}

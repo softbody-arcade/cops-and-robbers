@@ -1,9 +1,9 @@
-local wind = require("copsAndRobbers/wind")
-local surfaces = require("copsAndRobbers/surfaces")
-local rain = require("copsAndRobbers/rain")
-local skyChanges = require("copsAndRobbers/skyChanges")
-local strikeClock = require("copsAndRobbers/strikeClock")
-local units = require("copsAndRobbers/units")
+local wind = require("arcade/wind")
+local surfaces = require("arcade/surfaces")
+local rain = require("arcade/rain")
+local skyChanges = require("arcade/skyChanges")
+local strikeClock = require("arcade/strikeClock")
+local units = require("arcade/units")
 
 local M = {}
 
@@ -226,14 +226,15 @@ local function runningDay(state, start, daySeconds, at)
 end
 
 function M.apply(p, prep)
+  local newRound = round == nil
   frameLo = nil
   if prep then started = false end
   if not setsSomething(p) then
     if round then M.restore(true) end
-    return
+    return newRound
   end
   local env = core_environment
-  if not env then return end
+  if not env then return newRound end
   if not saved then
     if restoring then
       saved, wasLocked = restoring.state, restoring.wasLocked
@@ -244,7 +245,6 @@ function M.apply(p, prep)
       wasLocked = not env.canChange()
     end
   end
-  local newRound = round == nil
   local at = started and roundTime or tonumber(p.clockSeconds) or 0
   local state, curveNow = roundState(env, p, at)
   local from, to, progress, index = skyChanges.at(p, at)
@@ -288,6 +288,7 @@ function M.apply(p, prep)
     lockTimer, restoring = nil, nil
     log("E", "cnr_sky", tostring(err))
   end
+  return newRound
 end
 
 function M.startClock(clockSeconds)
@@ -441,6 +442,10 @@ function M.update(dt, hasVisualTail)
   return change
 end
 
+function M.busy()
+  return round ~= nil or restoring ~= nil or lockTimer ~= nil
+end
+
 function M.weather()
   if weatherProgress and weatherProgress < 1 and M.isBadWeather(weatherFrom) and not M.isBadWeather(weatherTo) then
     return weatherFrom
@@ -452,9 +457,9 @@ function M.weatherBlend()
   return weatherFrom, weatherTo, weatherProgress and skyChanges.smooth(weatherProgress)
 end
 
-function M.forecast(heliOn)
+function M.forecast()
   if not (round and started) then return nil end
-  return skyChanges.forecast(round, roundTime, heliOn)
+  return skyChanges.forecast(round, roundTime)
 end
 
 function M.restore(immediate)
