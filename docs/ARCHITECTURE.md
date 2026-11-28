@@ -68,7 +68,7 @@ Two client symlinks share the server's Lua source.
 
 ## References
 
-- [Step 1 design — arcade manager](https://github.com/softbody-arcade/arcade-base/blob/7a4edbf52faf86ca2517615d37e67a4afe5e7301/docs/superpowers/specs/2026-11-27-arcade-manager-design.md)
+- [Arcade manager design (arcade-base), the authority for the split](https://github.com/softbody-arcade/arcade-base/blob/7a4edbf52faf86ca2517615d37e67a4afe5e7301/docs/superpowers/specs/2026-11-27-arcade-manager-design.md)
 - [Step 2 design — the server contract](superpowers/specs/2026-11-28-server-contract-design.md#the-contract)
 - [Arcade-base manager issue (arcade-base#1)](https://github.com/softbody-arcade/arcade-base/issues/1)
 - [Cops and Robbers split issue (#69)](https://github.com/softbody-arcade/cops-and-robbers/issues/69)
