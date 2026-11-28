@@ -181,7 +181,7 @@ return function(helpers)
     end)
   end
   local function chase(prefix)
-    add(prefix .. ": GO", 60, "Waiting up to one minute to press GO and start the chase.", nil, function(ctx)
+    add(prefix .. ": GO", 60, "The suite presses GO itself as soon as the round allows it; nothing to do.", nil, function(ctx)
       local p = ctx.state.panel
       if p.can and p.can.go and not p.goBlocked then
         command(ctx, "go")

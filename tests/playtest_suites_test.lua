@@ -51,7 +51,7 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   local seen = {}
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
-    assert(nonempty(step.description), step.name .. " needs a description")
+    assert(nonempty(step.description), tostring(step.name) .. " needs a description")
     assert(not step.generic or not (step.ask or step.timeout and step.timeout > 20 or (waitDurations[step] or 0) > 20), step.name .. " needs a specific description")
     seen[step.name] = true
     assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
@@ -99,7 +99,7 @@ local roundCtx = {
   listen = function(event, fn) roundListeners[event] = fn end,
   send = function() end,
   fail = function(name, why) failures[name] = why end,
-  skip = function() end,
+  skip = function(name, why) skips[name] = why end,
 }
 game.AddEventHandler, game.TriggerServerEvent = true, true
 game.extensions = {isExtensionLoaded = function() return true end}
@@ -111,6 +111,34 @@ roundListeners.cnr_roundEnd({reason = "caught"})
 assert(weatherStep.poll(roundCtx), "round end should finish the weather step immediately")
 assert(failures[weatherStep.name] == "round ended: caught", "round end should report its reason")
 assert(roundCtx.state.failedGroup == "#73 rain", "round end should skip the rest of the group")
+local skipped = steps[indexOf("#73 rain / weather notice")]
+skipped.enter(roundCtx)
+assert(skips[skipped.name]:find("round ended: caught", 1, true), "skip should preserve the round-end reason")
+skips[skipped.name] = nil
+
+local lines = {}
+local sayCtx = {state = {panel = {phase = "running"}}, t = 0, say = function(line) lines[#lines + 1] = line end}
+game.arcade.conditions.weather = function() return "rain" end
+weatherStep.enter(sayCtx)
+weatherStep.poll(sayCtx)
+sayCtx.t = 6
+weatherStep.poll(sayCtx)
+assert(#lines == 1, "unchanged progress should be reported only once")
+
+game.arcade.conditions.weather = function() return "thunderstorm" end
+local askStep = steps[indexOf("#73 rain roof / rain under cover")]
+roundCtx.state.failedGroup, roundCtx.state.unexpectedRoundEnd, roundCtx.state.round = nil, nil, true
+askStep.enter(roundCtx)
+roundListeners.cnr_roundEnd({reason = "escaped"})
+assert(askStep.poll(roundCtx), "an ask must finish on round end")
+assert(failures[askStep.name] == "round ended: escaped", "an ask must report the reason")
+for _, mode in ipairs({"end", "stop"}) do
+  local finish = steps[indexOf(mode == "end" and "#73 rain roof / end round" or "#73 thunderstorm / stop round")]
+  roundCtx.state.failedGroup, roundCtx.state.unexpectedRoundEnd, roundCtx.state.expectedRoundEnd, roundCtx.state.round = nil, nil, nil, true
+  finish.enter(roundCtx)
+  roundListeners.cnr_roundEnd({reason = "called"})
+  assert(not roundCtx.state.unexpectedRoundEnd, "expected " .. mode .. " must not fail the round")
+end
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
@@ -126,7 +154,7 @@ for i = indexOf("#73 prep sky / practice prep") + 1, recordSky - 1 do
 end
 assert(settled, "wait four seconds before sampling the original sky")
 
-local rainAsk = steps[indexOf("#73 rain / rain under cover")]
+local rainAsk = steps[indexOf("#73 rain roof / rain under cover")]
 ctx.state.round = true
 rainAsk.onTimeout(ctx)
 assert(skips[rainAsk.name] and #commands == 0, "an unanswered ask must leave the round running")

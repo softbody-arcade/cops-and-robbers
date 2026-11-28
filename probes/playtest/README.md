@@ -14,7 +14,7 @@ Join the server on West Coast USA as host, stop any running round, and add the A
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_step3")
 ```
 
-`cnr_step3` covers #73's extension loading, rain, weather changes, lightning, prep sky, mid-round reload and mission cleanup. It also covers #12's solo rig, traffic, throttle, helicopter, HUD and sight checks. Follow the app prompts to drive, park a hitched rig or judge sights and sounds. The optional `cnrCopSightProbe` adds sight range readings. The last check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. These are weather, time of day and, if the host used evolving cars, `carMode`.
+`cnr_step3` covers #73's extension loading, rain, weather changes, lightning, prep sky, mid-round reload and mission cleanup. It also covers #12's solo rig, traffic, throttle, helicopter, HUD and sight checks. Follow the app prompts to drive, park a hitched rig or judge sights and sounds. The optional `cnrCopSightProbe` adds sight range readings. The last check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
 
 ```lua
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
