@@ -23,10 +23,11 @@ Moving them gives the client a manager extension with real services in it. #110 
 - **Round conditions are manager services on both sides.**
   - **Server:** `arcade.sky`, `arcade.weather`, `arcade.climate` and `arcade.strikeSchedule`, plus a conditions service on `ctx`.
   - **Client:** the sky, weather changes, rain, ground grip, wind, the strike clock, lightning, street lights, temperature units and the roof check, all under `arcade/`.
-- **The manager's cleanup doesn't depend on the game.** The condition services are reset, even if the game's cleanup never ran or threw, at three points:
+- **The manager's cleanup doesn't depend on the game.** The condition services are reset, even if the game's cleanup never ran or threw, at four points:
   - when the manager unloads the game;
   - when the manager itself unloads;
-  - at mission end, for the sky. Lightning objects go with the mission, and the service drops its handles to them (see "Mission end").
+  - at mission end, for the sky. Lightning objects go with the mission, and the service drops its handles to them (see "Mission end");
+  - when a game attaches its hooks (`setGameHooks`), so a newly loaded game never inherits a previous instance's round. At a normal load the conditions are idle and this does nothing.
 - **Client traces:** golden files of the engine effects the client produces for fixed event sequences. They are recorded before any move and stay byte-identical through this step.
 - **Players see, hear and feel nothing different.**
 
@@ -128,7 +129,8 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
 - **The game's lifecycle hooks never throw.** BeamNG calls `onExtensionUnloaded` and `onClientEndMission` unprotected.
   - **Unload:** a throw in `onExtensionUnloaded` abandons the unload, and the extension stays registered (`extensions.lua:237-276`). A later `extensions.load` then returns the old instance without running `onExtensionLoaded` (`:511-515`).
   - **Mission end:** a throw in `onClientEndMission` can stop the other extensions' hooks and the engine's `MissionGroup:deleteAllObjects()` that follows (`ge/server/server.lua:18`).
-  - **So the game's three hooks are protected:** `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave` each run today's cleanup body under `pcall`, and log any error with the `cnr` tag.
+  - **So the game's three hooks are protected:** `onExtensionUnloaded`, `onClientEndMission` and `onBeamMPServerLeave` run today's cleanup steps, each step under its own `pcall`, in today's order, and log any error with the `cnr` tag. A failing step doesn't skip the steps after it.
+  - **The game's unload runs once per load.** On BeamNG's batch unload the game's hook can be reached twice: once from the engine, and once through the manager's nested unload. A guard, reset when the game loads, makes the second call do nothing.
   - **Only `onExtensionUnloaded` detaches the game's callbacks,** and it does so first: its BeamMP handlers, and its `cnr_sky` gate and listener on the manager. After a mission end or a server leave the game stays loaded and keeps listening, as today; existing tests fire events on the same client after both. (In game, BeamMP also reloads Lua on every server leave.)
   - **Protecting the manager against other games' hooks** is step 5's (#75), which adds `pcall` around game calls.
 - **The manager unloads the game** in its own `onExtensionUnloaded`:
@@ -142,7 +144,7 @@ Engine facts from the base's engine probes (arcade-base#32, results on arcade-ba
   8. clears its `arcade/` modules.
 
   Loading the game again afterwards gives a fresh instance with fresh module state and exactly one handler per event.
-- **An outside unload of the game** (from the console, for example) runs the game's hook the same way, which detaches its callbacks and ends the round. Whether the manager is also told is engine assumption 3. Either way, the gate is gone, so `cnr_sky` isn't applied, and the next round's apply or the manager's own unload resets anything left.
+- **An outside unload of the game** (from the console, for example) runs the game's hook the same way, which detaches its callbacks and ends the round. Whether the manager is also told is engine assumption 3. Either way, the gate is gone, so `cnr_sky` isn't applied. The next game to attach, the next round's apply or the manager's own unload resets anything left.
 - **Reset without the game:** each condition service has `reset()`.
   - In today's `endRound(true)` order, it clears lightning first, then does the immediate sky restore (`sky.restore(true)`).
   - It finishes a restore blend still in progress, and makes no engine call when nothing is applied.
@@ -367,7 +369,7 @@ The spec reviews (Codex and Claude, 2026-11-28) raised these points, and the bui
 ## Where this differs from the authority
 
 - **Who drives the conditions in a round:** the spec has the manager set the conditions for a round and restore them after. In 2.x the game drives pick, apply and restore through the manager's services (decision 2). The manager takes them over when the round cycle moves fully into the base.
-- **When the manager resets without the game:** the spec has the manager reset the services when a round ends or the game fails. Here the manager resets on its own unload, when it unloads the game, and at mission end. Round end stays in the game's `endRound`. A failing game in mid-round is step 5's (#75), which adds the `pcall` around game calls and the cleanup without the game. In 2.x the game protects its own lifecycle hooks instead.
+- **When the manager resets without the game:** the spec has the manager reset the services when a round ends or the game fails. Here the manager resets on its own unload, when it unloads the game, at mission end, and when a game attaches. Round end stays in the game's `endRound`. A failing game in mid-round is step 5's (#75), which adds the `pcall` around game calls and the cleanup without the game. In 2.x the game protects its own lifecycle hooks instead.
 - **The world-change registry** comes in #110 (decision 6).
 - **The lightning flashes setting** stays a game player setting until #110.
 
