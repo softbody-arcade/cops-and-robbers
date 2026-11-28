@@ -16,7 +16,7 @@ end
 test("joining registers the server events", function()
   local env = bootClient()
   for _, ev in ipairs({ "cnr_roundSetup", "cnr_countdown", "cnr_runnerGo", "cnr_release", "cnr_state", "cnr_roundEnd", "cnr_panelState", "cnr_panelReply" }) do
-    assertEq(type(env.handlers[ev]), "function", ev)
+    assertEq(env.handlerCount(ev), 1, ev)
   end
 end)
 

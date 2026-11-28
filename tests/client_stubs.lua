@@ -29,11 +29,144 @@ local function fakeVehicle(env, id, pos)
   return veh
 end
 
+local function installHandlers(env)
+  local handlers = {}
+  env.dispatchErrors = {}
+  _G.AddEventHandler = function(event, fn, source)
+    if type(event) ~= "string" or event == "" or type(fn) ~= "function" or fn == nop then return end
+    source = source or debug.getinfo(2).source
+    if source == "" then return end
+    local calls = handlers[event] or {}
+    handlers[event] = calls
+    for i, call in ipairs(calls) do
+      if call.source == source then
+        calls[i] = calls[#calls]
+        if #calls > 1 then calls[#calls] = nil end
+        break
+      end
+    end
+    calls[#calls + 1] = { source = source, func = fn }
+  end
+  _G.RemoveEventHandler = function(event, source)
+    source = source or debug.getinfo(2).source
+    local calls = handlers[event]
+    if not calls then return end
+    for i, call in ipairs(calls) do
+      if call.source == source then
+        calls[i] = calls[#calls]
+        calls[#calls] = nil
+        return
+      end
+    end
+  end
+  function env.handlerCount(event) return #(handlers[event] or {}) end
+  function env.handlerSources(event)
+    local sources = {}
+    for i, call in ipairs(handlers[event] or {}) do sources[i] = call.source end
+    return sources
+  end
+  function env.dispatch(event, data, firstFailure)
+    local count = 0
+    for _, call in ipairs(handlers[event] or {}) do
+      count = count + 1
+      local ok, err = pcall(call.func, data)
+      if not ok then
+        env.dispatchErrors[#env.dispatchErrors + 1] = err == nil and "handler raised nil" or err
+        if firstFailure and not firstFailure.caught then
+          firstFailure.caught, firstFailure.error = true, err
+        end
+      end
+    end
+    return count
+  end
+  function env.fire(event, data)
+    local firstFailure = {}
+    local count = env.dispatch(event, data, firstFailure)
+    assert(count == 1, event .. ": expected one handler, dispatched " .. count)
+    if firstFailure.caught then error(firstFailure.error, 0) end
+  end
+end
+
+local function removeValue(list, value)
+  for i, item in ipairs(list) do
+    if item == value then table.remove(list, i) return end
+  end
+end
+
+local function installExtensions(env)
+  for name, instance in pairs(_G.extensions or {}) do
+    if type(instance) == "table" and _G[name] == instance then _G[name] = nil end
+  end
+  local api = { hook = function() end }
+  _G.extensions = api
+  local order, unloading = {}, {}
+  env.extensionFiles, env.loadHookCalls, env.manualExtensions = {}, {}, {}
+  function api.isExtensionLoaded(name) return type(api[name]) == "table" end
+  function api.load(name)
+    if api.isExtensionLoaded(name) then return end
+    local instance
+    if env.extensionFiles[name] then
+      instance = env.extensionFiles[name]()
+    else
+      local path = package.searchpath(name, "client/lua/ge/extensions/?.lua", "/", "/")
+      if not path then return end
+      instance = package.loaded[name] or assert(loadfile(path))()
+      package.loaded[name] = instance
+    end
+    api[name], _G[name] = instance, instance
+    order[#order + 1] = name
+    if instance.onExtensionLoaded then
+      env.loadHookCalls[name] = (env.loadHookCalls[name] or 0) + 1
+      instance.onExtensionLoaded()
+    end
+  end
+  function api.unload(name)
+    local instance = api[name]
+    if not instance then return end
+    if not unloading[name] then
+      unloading[name] = true
+      if instance.onExtensionUnloaded then instance.onExtensionUnloaded() end
+    end
+    if package.loaded[name] == instance then package.loaded[name] = nil end
+    unloading[name], api[name], _G[name] = nil, nil, nil
+    removeValue(order, name)
+  end
+  _G.setExtensionUnloadMode = function(name, mode)
+    if mode == "manual" then
+      for _, value in ipairs(env.manualExtensions) do
+        if value == name then return end
+      end
+      table.insert(env.manualExtensions, name)
+    elseif mode == "auto" then
+      removeValue(env.manualExtensions, name)
+    end
+  end
+  local function runHooks(hook, ...)
+    for _, name in ipairs({ table.unpack(order) }) do
+      local instance = api[name]
+      if instance and instance[hook] then instance[hook](...) end
+    end
+  end
+  function env.tick(seconds, step)
+    step = step or 0.1
+    for _ = 1, math.max(1, math.floor(seconds / step + 0.5)) do runHooks("onUpdate", step) end
+  end
+  function env.endMission()
+    runHooks("onClientEndMission")
+    for _, obj in pairs(env.sky.objects) do
+      if obj.inMission then obj:delete() end
+    end
+  end
+  function env.serverLeave() runHooks("onBeamMPServerLeave") end
+end
+
 function bootClient(opts)
   opts = opts or {}
-  local env = { actionFilter = {}, handlers = {}, sent = {}, triggers = {}, toasts = {}, objects = {}, replaced = {}, spawned = {}, nextId = 200, removedFiles = {} }
+  local env = { actionFilter = {}, sent = {}, triggers = {}, toasts = {}, objects = {}, replaced = {}, spawned = {}, nextId = 200, removedFiles = {} }
   for name in pairs(package.loaded) do
-    if name:find("^copsAndRobbers") then package.loaded[name] = nil end
+    if name == "copsAndRobbers" or name:match("^copsAndRobbers/") or name == "arcade" or name:match("^arcade/") then
+      package.loaded[name] = nil
+    end
   end
   math.atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
   _G.vec3 = v3
@@ -167,7 +300,7 @@ function bootClient(opts)
     getPart = function(_, name) return env.jbeamParts[name] end,
     getCompatiblePartNamesForSlot = function() return {} end,
   }
-  _G.extensions = { hook = function() end, load = function() end }
+  installExtensions(env)
   _G.FS = {
     fileExists = function() return true end,
     removeFile = function(_, path) env.removedFiles[#env.removedFiles + 1] = path end,
@@ -182,7 +315,7 @@ function bootClient(opts)
   end
   _G.loadJsonMaterialsFile = function(path) env.materials[#env.materials + 1] = path end
   _G.TriggerServerEvent = function(ev, data) env.sent[#env.sent + 1] = { ev = ev, data = data } end
-  _G.AddEventHandler = function(ev, fn) env.handlers[ev] = fn end
+  installHandlers(env)
   _G.getCurrentLevelIdentifier = function() return "west_coast_usa" end
   _G.ui_appLayouts = opts.layouts and opts.layouts.api or nil
   _G.freeroam_facilities, _G.freeroam_gasStations, _G.freeroam_bigMapMode = nil, nil, nil
@@ -232,12 +365,6 @@ function bootClient(opts)
     env.player = veh
     env.entered[#env.entered + 1] = veh:getID()
   end
-  env.M = assert(loadfile("client/lua/ge/extensions/copsAndRobbers.lua"))()
-  function env.fire(ev, data) return env.handlers[ev](data) end
-  function env.tick(seconds, step)
-    step = step or 0.1
-    for _ = 1, math.max(1, math.floor(seconds / step + 0.5)) do env.M.onUpdate(step) end
-  end
   function env.lastTrigger(name)
     for i = #env.triggers, 1, -1 do
       if env.triggers[i].name == name then return env.triggers[i].data, env.triggers[i].extra end
@@ -249,6 +376,8 @@ function bootClient(opts)
     end
   end
   function env.hud() return env.lastTrigger("CnRHud") end
-  env.M.onExtensionLoaded()
+  if opts.beforeLoad then opts.beforeLoad(env) end
+  extensions.load(opts.entry or "copsAndRobbers")
+  env.M = _G.copsAndRobbers
   return env
 end
