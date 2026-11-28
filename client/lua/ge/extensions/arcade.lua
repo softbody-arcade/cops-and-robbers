@@ -1,17 +1,22 @@
 local sky = require("arcade/sky")
 local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
+local streetLights = require("arcade/streetLights")
 
 local conditions = {
   label = sky.label, prepLabel = sky.prepLabel, weather = sky.weather,
   weatherBlend = sky.weatherBlend, isNight = sky.isNight, isBadWeather = sky.isBadWeather,
   forecast = sky.forecast, WEATHER = sky.WEATHER, startClock = sky.startClock,
-  apply = sky.apply, restore = sky.restore, drop = sky.drop,
+  restore = sky.restore, drop = sky.drop,
 }
 local M = { conditions = conditions }
 local lightningState = lightning.new()
 local gameHooks
 local registeredEvents = {}
+
+function conditions.apply(p, prep)
+  if sky.apply(p, prep) then lightning.clear(lightningState) end
+end
 
 function conditions.update(dt)
   return sky.update(dt, lightning.hasVisualTail(lightningState))
@@ -85,6 +90,11 @@ function M.onExtensionLoaded()
   setExtensionUnloadMode("copsAndRobbers", "manual")
 end
 
+function M.onClientEndMission()
+  conditions.drop()
+  streetLights.clear()
+end
+
 function M.onExtensionUnloaded()
   setExtensionUnloadMode("copsAndRobbers", "auto")
   pcall(extensions.unload, "copsAndRobbers")
@@ -95,6 +105,7 @@ function M.onExtensionUnloaded()
     if name:find("^copsAndRobbers") then package.loaded[name] = nil end
   end
   conditions.reset()
+  streetLights.clear()
   conditions.clearGameHooks()
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do RemoveEventHandler(name, "arcade") end

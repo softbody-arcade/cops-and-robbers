@@ -347,10 +347,17 @@ test("scene calls keep their arguments and only registration assigns an id", fun
   local fake, calls = fakeEnvironment(), {}
   local obj = createObject("SFXEmitter")
   assertEq(obj:getID(), 0)
+  local position = vec3(4, 5, 6)
   fake.onEffect = function(kind, target, method, ...)
     assertEq(kind, "call")
     assertEq(target, obj)
-    calls[#calls + 1] = table.concat({method, ...}, " ")
+    if method == "setPosition" then
+      assertEq(select("#", ...), 1)
+      assertEq(..., position)
+      calls[#calls + 1] = method
+    else
+      calls[#calls + 1] = table.concat({method, ...}, " ")
+    end
   end
   local id = fake.nextObjectId
   obj:registerObject("sound")
@@ -360,12 +367,16 @@ test("scene calls keep their arguments and only registration assigns an id", fun
   scenetree.MissionGroup:addObject(obj)
   obj:setPosRot(1, 2, 3, 0, 0, 0, 1)
   assertEq(obj:getPosition().y, 2)
+  obj:setPosition(position)
+  assertEq(obj:getPosition().y, 5)
   obj:setVolumePitchCT(0.5, 1)
   obj:play()
   assertEq(obj.playing, true)
+  obj:stop()
+  assertEq(obj.playing, false)
   assertEq(obj.volume, 0.5)
   assertEq(obj.inMission, true)
-  assertEq(table.concat(calls, ","), "registerObject sound,setPosRot 1 2 3 0 0 0 1,setVolumePitchCT 0.5 1,play")
+  assertEq(table.concat(calls, ","), "registerObject sound,setPosRot 1 2 3 0 0 0 1,setPosition,setVolumePitchCT 0.5 1,play,stop")
   fake.onEffect = function() end
   local nextObj = createObject("SimObject")
   nextObj:registerObject("other")
@@ -400,6 +411,8 @@ test("end mission runs the hooks before deleting the mission objects", function(
   kept:registerObject("outside")
   removed:registerObject("rod")
   local id = removed:getID()
+  local deletedInHook = createObject("SimObject")
+  scenetree.MissionGroup:addObject(deletedInHook)
   scenetree.MissionGroup:addObject(removed)
   fake.endMission({
     function()
@@ -409,6 +422,7 @@ test("end mission runs the hooks before deleting the mission objects", function(
     end,
     function()
       assertEq(scenetree.findObject("rod"), removed)
+      deletedInHook:delete()
       order[#order + 1] = "manager"
     end,
   })

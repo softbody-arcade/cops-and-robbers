@@ -25,11 +25,22 @@ function M.hide(s)
   for _, item in ipairs(s.awaiting) do item.visible = false end
   for _, visual in ipairs(s.visuals) do lightningScene.remove(visual.scene) end
   remove(s.light)
-  s.light, s.enabled = nil, nil
+  s.light, s.lightId, s.enabled = nil, nil, nil
   s.visuals = {}
 end
 
+function M.dropDead(s)
+  if s.light and not scenetree.findObjectById(s.lightId) then
+    s.light, s.lightId, s.enabled = nil, nil, nil
+  end
+  for _, visual in ipairs(s.visuals) do lightningScene.dropDead(visual.scene) end
+  for index, slot in pairs(s.playing) do
+    if not scenetree.findObjectById(slot.id) then s.playing[index] = nil end
+  end
+end
+
 function M.clear(s)
+  M.dropDead(s)
   M.hide(s)
   for _, slot in pairs(s.playing) do remove(slot.obj) end
   s.seed, s.cursor = nil, nil
@@ -43,7 +54,7 @@ local function report(s, part, err)
 end
 
 local function create(s, class, name, configure, arrival)
-  local obj
+  local obj, id
   local ok, err = pcall(function()
     assert(not scenetree.findObject(name), name .. " is already in use")
     obj = createObject(class)
@@ -52,13 +63,14 @@ local function create(s, class, name, configure, arrival)
     obj.canSave = false
     obj:registerObject(name)
     assert(scenetree.findObject(name), name .. " did not register")
+    id = obj:getID()
     scenetree.MissionGroup:addObject(obj)
     if arrival then
       obj:setVolumePitchCT(arrival.volume, 1, 0, 0)
       obj:play()
     end
   end)
-  if ok then return obj end
+  if ok then return obj, id end
   remove(obj)
   report(s, class, err)
 end
@@ -84,8 +96,8 @@ local function serviceSound(s, now)
     reapSounds(s, arrival.dueAt)
     for index = 1, SOUND_SLOTS do
       if not s.playing[index] then
-        local obj = create(s, "SFXEmitter", "cnr_thunder_" .. index, emitterFields, arrival)
-        if obj then s.playing[index] = {obj = obj, endsAt = now + arrival.clip.seconds} end
+        local obj, id = create(s, "SFXEmitter", "cnr_thunder_" .. index, emitterFields, arrival)
+        if obj then s.playing[index] = {obj = obj, id = id, endsAt = now + arrival.clip.seconds} end
         break
       end
     end
@@ -102,7 +114,7 @@ end
 
 local function updateLight(s, cam, winner, strength)
   if winner then
-    if not s.light then s.light = create(s, "PointLight", LIGHT_NAME, lightFields) end
+    if not s.light then s.light, s.lightId = create(s, "PointLight", LIGHT_NAME, lightFields) end
     if not s.light then return end
     s.light:setPosition(winner.shadowPos or vec3(cam.x, cam.y, cam.z + LIGHT_DISTANCE))
     s.light:setField("castShadows", 0, winner.shadowPos and "1" or "0")
@@ -202,7 +214,7 @@ local function render(s, now, cam)
   local ok, err = pcall(updateLight, s, cam, winner, strongest)
   if not ok then
     remove(s.light)
-    s.light, s.enabled = nil, nil
+    s.light, s.lightId, s.enabled = nil, nil, nil
     report(s, "PointLight", err)
   end
 end

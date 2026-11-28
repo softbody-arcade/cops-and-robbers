@@ -299,6 +299,16 @@ test("pin: map change then round setup keeps one handler per event", function()
   assertHandlers(env, 1)
 end)
 
+local function assertSavedSky(actual, saved)
+  for key, value in pairs(saved) do
+    if key == "groundWind" then
+      for _, axis in ipairs({ "x", "y", "z" }) do assertEq(actual[key][axis], value[axis], axis) end
+    else
+      assertEq(actual[key], value, key)
+    end
+  end
+end
+
 for _, phase in ipairs({ "mid-round thunderstorm", "locked sky restore blend" }) do
   test("unloading with a throwing game cleanup still resets the conditions: " .. phase, function()
     local env = bootClient()
@@ -328,13 +338,7 @@ for _, phase in ipairs({ "mid-round thunderstorm", "locked sky restore blend" })
     assertEq(#sky.setStates, writes + 1)
     assertEq(sky.lerps[#sky.setStates], nil)
     assertEq(sky.locked, locked)
-    for key, value in pairs(saved) do
-      if key == "groundWind" then
-        for _, axis in ipairs({ "x", "y", "z" }) do assertEq(sky.state[key][axis], value[axis], axis) end
-      else
-        assertEq(sky.state[key], value, key)
-      end
-    end
+    assertSavedSky(sky.state, saved)
     assertEq(asphalt.staticFrictionCoefficient, 0.98)
     assertEq(asphalt.slidingFrictionCoefficient, 0.70)
     for name in pairs(sky.objects) do
@@ -389,4 +393,154 @@ test("manager reports when the engine leaves the game registered", function()
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
   assertEq(#errors, 1)
   assert(errors[1]:find("copsAndRobbers", 1, true))
+end)
+
+local function missionEndEffects(fixture, managerFirst)
+  local first
+  local lines = clientTraceRun({ steps = function(env, effects)
+    local fake = env.sky
+    local locked = fixture == "locked blend"
+    fake.locked = locked
+    local saved = core_environment.getState()
+    saved.groundWind = vec3(saved.groundWind.x, saved.groundWind.y, saved.groundWind.z)
+    setupRound(env, { weather = "rain", time = "night" })
+    env.tick(4, 1)
+    assert(fake.objects.cnr_precipitation)
+    if fixture ~= "rain applied" then
+      env.fire("cnr_roundEnd", { reason = "called", runnerId = 1, runnerName = "Bob", survivedSeconds = 4 })
+      env.tick(1, 1)
+      assertEq(core_environment.canChange(), true)
+    end
+    first = #effects + 1
+    local beforeWrites = #fake.setStates
+    local game = env.M.onClientEndMission
+    local manager = env.manager.onClientEndMission or function() end
+    fake.endMission(managerFirst and { manager, game } or { game, manager })
+    local writes = 0
+    for i = first, #effects do
+      if effects[i]:match("^core_environment%.setState ") then writes = writes + 1 end
+    end
+    assertEq(writes, locked and 1 or 0)
+    assertEq(#fake.setStates - beforeWrites, writes)
+    if locked then assertSavedSky(fake.setStates[#fake.setStates], saved) end
+    assertEq(core_environment.canChange(), not locked)
+  end })
+  return table.concat(lines, "\n", first)
+end
+
+for _, fixture in ipairs({ "rain applied", "unlocked blend", "locked blend" }) do
+  test("pin: mission end has the same effects in either hook order with " .. fixture, function()
+    assertEq(missionEndEffects(fixture, false), missionEndEffects(fixture, true))
+  end)
+end
+
+for _, hook in ipairs({ "endMission", "unload" }) do
+  test("the manager clears the street-light index at " .. hook, function()
+    local env = bootClient()
+    extensions.unload("copsAndRobbers")
+    local lights = require("arcade/streetLights")
+    local scans = 0
+    scenetree.findClassObjects = function() scans = scans + 1; return {} end
+    lights.beginMissionIndex()
+    local first = scans
+    assert(first > 0)
+    if hook == "endMission" then env.endMission() else unloadManager() end
+    lights.beginMissionIndex()
+    assertEq(scans, 2 * first)
+  end)
+end
+
+local function interruptedStorm()
+  local state
+  local env = bootClient({ beforeLoad = function()
+    local lightning = require("arcade/lightning")
+    local new = lightning.new
+    lightning.new = function()
+      state = new()
+      return state
+    end
+  end })
+  setupRound(env, {
+    weather = "thunderstorm", lightningSeed = 55, lightningMinSeconds = 1, lightningMaxSeconds = 1,
+    lightningPositions = {
+      { id = 1198924488, at = 1, x = 0, y = 0, z = 0 },
+      { id = 775890826, at = 3, x = 3430, y = 0, z = 0 },
+    },
+  })
+  env.tick(3, 0.25)
+  local fake = env.sky
+  assert(fake.objects.cnr_lightning_flash)
+  assert(state.visuals[1].scene.segments[1].obj.inMission)
+  assert(fake.objects.cnr_thunder_1.playing)
+  assertEq(#state.pending, 1)
+  assertEq(state.pending[1].dueAt, 13)
+  assertEq(#state.awaiting, 1)
+  assertEq(state.awaiting[1].event.id, 91816196)
+  assert(state.cursor)
+  require("copsAndRobbers/ai").remove = failCleanup
+  local errors = recordErrors("cnr")
+  env.endMission()
+  assertEq(#errors, 1)
+  assert(errors[1]:find("injected cleanup failure", 1, true))
+  assertEq(fake.objects.cnr_lightning_flash, nil)
+  assertEq(fake.objects.cnr_thunder_1, nil)
+  return env, state
+end
+
+for _, nextSky in ipairs({ "same seed", "no sky" }) do
+  for _, tickFirst in ipairs({ true, false }) do
+    local timing = tickFirst and "after an ordinary tick" or "before the next tick"
+    test("a game that throws at mission end leaves no lightning on the next map: " .. nextSky .. " " .. timing, function()
+      local env, state = interruptedStorm()
+      local fake = env.sky
+      local plays = #fake.played
+      if tickFirst then env.tick(0.1) end
+      local sky
+      if nextSky == "same seed" then
+        sky = { weather = "thunderstorm", lightningSeed = 55, lightningMinSeconds = 30, lightningMaxSeconds = 30 }
+      end
+      setupRound(env, sky)
+      assertEq(#state.pending, 0, "pending thunder at setup")
+      assertEq(#state.awaiting, 0, "strikes awaiting positions at setup")
+      assertEq(state.cursor, nil, "schedule cursor at setup")
+      assertEq(#state.visuals, 0, "old visual tail at setup")
+      env.fire("cnr_lightningPositions", { lightningSeed = 55, positions = {
+        { id = 91816196, at = 2, x = 343, y = 0, z = 0 },
+      } })
+      env.tick(0.25, 0.25)
+      assertEq(#state.pending, 0, "delayed position queued old thunder")
+      env.tick(14, 0.25)
+      assertEq(fake.deadTouches, 0)
+      for i = plays + 1, #fake.played do
+        assert(not fake.peekName(fake.played[i]):match("^cnr_thunder_"), "old thunder played")
+      end
+      assertEq(fake.objects.cnr_lightning_flash, nil)
+    end)
+  end
+end
+
+test("the manager drops the applied sky when the game is absent at mission end", function()
+  local env = bootClient()
+  extensions.unload("copsAndRobbers")
+  local c = env.manager.conditions
+  c.apply({ weather = "rain" }, true)
+  c.update(4)
+  assertEq(core_environment.canChange(), false)
+  env.endMission()
+  assertEq(c.weather(), nil)
+  assertEq(core_environment.canChange(), true)
+end)
+
+test("sky apply reports whether a round was already applied even on early returns", function()
+  bootClient()
+  local sky = require("arcade/sky")
+  assertEq(sky.apply(nil, true), true)
+  assertEq(sky.apply({ weather = "rain" }), true)
+  assertEq(sky.apply({ weather = "snow" }), false)
+  assertEq(sky.apply(nil, true), false)
+  local previous = core_environment
+  core_environment = nil
+  local newRound = sky.apply({ weather = "rain" })
+  core_environment = previous
+  assertEq(newRound, true)
 end)

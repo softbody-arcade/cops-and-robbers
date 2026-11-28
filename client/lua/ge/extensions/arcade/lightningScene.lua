@@ -147,6 +147,7 @@ local function addChannel(scene, prefix, points, landing, diameter, isBranch)
     obj:setField("decalType", 0, "None")
     obj.hidden, obj.canSave = true, false
     assert(obj:registerObject(name) ~= false and scenetree.findObject(name), name .. " did not register")
+    segment.id = obj:getID()
     assert(scenetree.MissionGroup:addObject(obj) ~= false, name .. " could not join MissionGroup")
     obj:setScale(scale)
     obj:setPosRot(segment.x, segment.y, segment.z, rot.x, rot.y, rot.z, rot.w)
@@ -266,6 +267,13 @@ local function drawGlow(glow, cam, level, air)
         previous = vertex
       end
     end
+  end
+end
+
+function M.dropDead(scene)
+  if not scene then return end
+  for i = #scene.segments, 1, -1 do
+    if not scenetree.findObjectById(scene.segments[i].id) then table.remove(scene.segments, i) end
   end
 end
 
