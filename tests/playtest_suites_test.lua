@@ -52,6 +52,9 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
     assert(nonempty(step.description), tostring(step.name) .. " needs a description")
+    if name == "cnr_step3" and (waitDurations[step] or 0) > 5 then
+      error(step.name .. " has an unnecessary long fixed wait")
+    end
     assert(not step.generic or not (step.ask or step.timeout and step.timeout > 20 or (waitDurations[step] or 0) > 20), step.name .. " needs a specific description")
     seen[step.name] = true
     assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
@@ -117,6 +120,17 @@ storm.enter(ctx)
 emitterId, ctx.t = 2, 40
 assert(storm.poll(ctx) and checks["flashes disabled for 20 s"], "reused emitter name with a new ID must count as new thunder")
 
+local lightningDetail
+local lightningCtx = {state = {panel = {phase = "running"}}, t = 0,
+  check = function(_, ok, detail) assert(ok) lightningDetail = detail end,
+  fail = function(_, why) error(why) end}
+local lightning = steps[indexOf("#73 thunderstorm / lightning and thunder")]
+game.scenetree.getAllObjects = function() return {"cnr_lightning_bolt_1_1", "cnr_lightning_bolt_1_2", "cnr_lightning_bolt_2_1", "cnr_thunder_1"} end
+lightning.enter(lightningCtx)
+assert(lightning.poll(lightningCtx), "lightning scan should finish once both effects appear")
+assert(lightningDetail == "2 bolts (3 segments), 1 thunders", "report bolt serials and segment counts")
+game.scenetree.getAllObjects = function() return {"cnr_thunder_1"} end
+
 local roundListeners, failures = {}, {}
 local roundCtx = {
   state = {}, t = 0,
@@ -164,6 +178,29 @@ for _, mode in ipairs({"end", "stop"}) do
   assert(not roundCtx.state.unexpectedRoundEnd, "expected " .. mode .. " must not fail the round")
 end
 
+local blended
+local weatherCtx = {state = {panel = {phase = "running"}}, t = 0,
+  pass = function(_, detail) blended = detail end, fail = function(_, why) error(why) end}
+game.arcade.conditions.weather = function() return "rain" end
+game.arcade.conditions.weatherBlend = function() return "rain", "clear", 0.1 end
+weatherStep.enter(weatherCtx)
+assert(weatherStep.poll(weatherCtx) and blended == "rain -> clear", "pass when the rain blend starts")
+game.arcade.conditions.weatherBlend = nil
+game.arcade.conditions.weather = function() return "thunderstorm" end
+
+local effectStep = steps[indexOf("#73 reload / storm effects ready")]
+local objects, scans = {}, 0
+local effectCtx = {state = {}, t = 0, fail = function(_, why) error(why) end}
+game.scenetree.getAllObjects = function() scans = scans + 1 return objects end
+game.scenetree.findObject = function(name) if name == "cnr_precipitation" then return {} end return {getID = function() return 42 end} end
+effectStep.enter(effectCtx)
+assert(not effectStep.poll(effectCtx), "wait for bolt and thunder")
+objects = {"cnr_lightning_bolt_1_1", "cnr_thunder_1"}
+effectCtx.t = 0.1
+assert(not effectStep.poll(effectCtx) and scans == 1, "limit storm scans to four per second")
+effectCtx.t = 0.25
+assert(effectStep.poll(effectCtx), "continue when rain, bolt and thunder exist")
+
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
 assert(skyAsk < recordSky, "sample the original sky after the maintainer observes it")
@@ -188,6 +225,8 @@ assert(commands[1] == "stop", "a weather timeout must stop the round")
 game.be = {getGroundModel = function() return {data = {staticFrictionCoefficient = 1, slidingFrictionCoefficient = 1}} end}
 game.core_environment = {canChange = function() return true end}
 game.scenetree.getAllObjects = function() return {} end
+local rainPresent = true
+game.scenetree.findObject = function(name) return rainPresent and name == "cnr_precipitation" and {} or nil end
 ctx.state.static, ctx.state.sliding, ctx.state.panel.phase = 1, 1, "idle"
 local waited = false
 for i = change + 1, indexOf("#73 rain restoration / dry environment") do
@@ -195,7 +234,7 @@ for i = change + 1, indexOf("#73 rain restoration / dry environment") do
   if step.enter then step.enter(ctx) end
   elapsed = 0
   if step.poll and not step.poll(ctx) then
-    elapsed = 4
+    rainPresent = false
     assert(step.poll(ctx), step.name)
     waited = true
   end

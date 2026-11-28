@@ -138,6 +138,24 @@ local function names(set)
   return table.concat(list, ", ")
 end
 
+local function boltCounts(bolts)
+  local serials, segments = {}, 0
+  for name in pairs(bolts) do
+    segments = segments + 1
+    local serial = name:match("^cnr_lightning_bolt_(%d+)_")
+    if serial then serials[serial] = true end
+  end
+  local count = 0
+  for _ in pairs(serials) do count = count + 1 end
+  return count, segments
+end
+
+local function countSet(set)
+  local count = 0
+  for _ in pairs(set) do count = count + 1 end
+  return count
+end
+
 local function remainingObjects(ctx, all)
   local left = {}
   for _, name in ipairs(scenetree.getAllObjects()) do
@@ -337,11 +355,10 @@ return function(helpers)
       end
     end)
   end
-  local function finishRound(how, seconds)
+  local function finishRound(how, ready)
     run(how .. " round", "Ending the round with " .. how .. ".", function(ctx) ctx.state.expectedRoundEnd = true command(ctx, how) end)
-    if seconds then wait(seconds, nil, "Waiting " .. seconds .. " seconds for the round to finish restoring the scene.") end
-    poll("back to idle after " .. how, 30, "Waiting up to 30 seconds for the round to end and the server to return to idle.", function(ctx)
-      if idle(ctx) then
+    poll("back to idle after " .. how, 20, ready and "Waiting up to 20 seconds for the round to end and the rig to return to its original position." or "Waiting up to 20 seconds for the round to end and the server to return to idle.", function(ctx)
+      if idle(ctx) and (not ready or ready(ctx)) then
         ctx.state.round = nil
         cleanup(ctx, true)
         return true
@@ -417,18 +434,27 @@ return function(helpers)
     runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0})
   practice("cop", false)
   go()
-  poll("weather changes from rain", 200, "The round starts in rain; wait about 130 seconds after GO for the weather to clear, while driving or parked.", function(ctx)
+  poll("weather changes from rain", 120, "Waiting up to two minutes for the rain to start clearing, about 70 seconds after GO.", function(ctx)
     local weather = arcade.conditions.weather()
     if ctx.say then ctx.say("Weather: " .. tostring(weather) .. "; phase: " .. tostring(ctx.state.panel.phase)) end
-    if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
-      ctx.pass("weather change", "rain -> " .. weather)
+    local target
+    if arcade.conditions.weatherBlend then
+      local from
+      from, target = arcade.conditions.weatherBlend()
+    end
+    if ctx.state.panel.phase == "running" and ((target and target ~= "rain") or (weather and weather ~= "rain")) then
+      ctx.pass("weather change", "rain -> " .. tostring(target or weather))
       return true
     end
   end)
   ask("weather notice", "Did a weather-change notice show on the HUD?", "Check whether the weather-change notice appeared, then answer within five minutes.")
   finishRound("end")
   group = "#73 rain restoration"
-  wait(4, nil, "Waiting four seconds for rain effects and road grip to reset.")
+  poll("rain cleanup settled", 10, "Waiting up to ten seconds for dry grip, rain cleanup and environment control to return.", function(ctx)
+    local a, b = grip()
+    if a == ctx.state.static and b == ctx.state.sliding and not scenetree.findObject("cnr_precipitation")
+        and not scenetree.findObject("cnr_rain_sound") and core_environment.canChange() then return true end
+  end)
   run("dry environment", "Checking that the rain effects and road grip have reset.", function(ctx)
     checkDry(ctx, "grip after rain")
     remainingObjects(ctx, false)
@@ -459,6 +485,17 @@ return function(helpers)
       return true
     end
   end)
+  local function awaitStormEffects()
+    local nextScan, seenBolts, seenThunder = 0, {}, {}
+    poll("storm effects ready", 30, "Waiting up to 30 seconds for rain, a lightning bolt and thunder before continuing.", function(ctx)
+      if ctx.t < nextScan then return end
+      nextScan = ctx.t + 0.25
+      local bolts, thunder = stormObjects()
+      recordNew(seenBolts, bolts)
+      recordNew(seenThunder, thunder)
+      if scenetree.findObject("cnr_precipitation") and next(seenBolts) and next(seenThunder) then return true end
+    end, function() nextScan, seenBolts, seenThunder = 0, {}, {} end)
+  end
   local function stormSample(off)
     local bolts, thunder, baseBolts, baseThunder, nextScan
     local label = off and "flashes disabled for 20 s" or "lightning and thunder"
@@ -471,7 +508,8 @@ return function(helpers)
       requireStorm(ctx)
       if ctx.say then ctx.say("Bolts: " .. (next(bolts) and names(bolts) or "none yet") .. "; thunder: " .. (next(thunder) and names(thunder) or "none yet")) end
       if off and ctx.elapsed() >= 20 or not off and next(bolts) and next(thunder) then
-        local detail = "bolts=[" .. names(bolts) .. "], thunder=[" .. names(thunder) .. "]"
+        local count, segments = boltCounts(bolts)
+        local detail = string.format("%d bolts (%d segments), %d thunders", count, segments, countSet(thunder))
         ctx.check(label, (not off or not next(bolts)) and next(thunder) ~= nil, detail)
         return true
       end
@@ -517,7 +555,7 @@ return function(helpers)
   settings({weather = "thunderstorm", lightningMinSeconds = 2, lightningMaxSeconds = 2})
   practice("cop", true)
   go()
-  wait(25, nil, "Waiting 25 seconds in the thunderstorm before unloading the extensions.")
+  awaitStormEffects()
   run("unload arcade", "Unloading the arcade extension during the storm.", function(ctx)
     requireStorm(ctx)
     ctx.state.unloaded = true
@@ -558,8 +596,15 @@ return function(helpers)
   end)
   practice("cop", true)
   go()
-  wait(30, nil, "Watching the spectator chase for 30 seconds before ending the round.")
-  finishRound("end", 8)
+  wait(5, nil, "Watching the spectator chase for five seconds before ending the round.")
+  finishRound("end", function(ctx)
+    local truck = be:getPlayerVehicle(0)
+    local trailer = trailerOf(truck)
+    local function matches(car, saved)
+      return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 0.5
+    end
+    return matches(truck, ctx.state.truckPose) and matches(trailer, ctx.state.trailerPose)
+  end)
   run("inspect restored rig", "Checking the restored truck and trailer.", function(ctx)
     local truck = be:getPlayerVehicle(0)
     local trailer = trailerOf(truck)
@@ -586,7 +631,12 @@ return function(helpers)
   end)
   settings({trafficPerPlayer = 3})
   practice("cop", false)
-  wait(12, nil, "Waiting 12 seconds for the practice vehicles and traffic to spawn.")
+  poll("round vehicles ready", 30, "Waiting up to 30 seconds for at least two other round vehicles to spawn.", function(ctx)
+    local car = be:getPlayerVehicle(0)
+    local trailer, spare = be:getObjectByID(ctx.state.trailerId), be:getObjectByID(ctx.state.spareId)
+    local others = be:getObjectCount() - (car and 1 or 0) - (trailer and 1 or 0) - (spare and 1 or 0)
+    return car and others >= 2
+  end)
   run("inspect round vehicles", "Checking the vehicles spawned for the round.", function(ctx)
     local s = ctx.state
     local car = be:getPlayerVehicle(0)
@@ -599,8 +649,8 @@ return function(helpers)
     ctx.check("AI and traffic vehicles", others >= 2, others .. " other vehicles")
   end)
   go()
-  wait(20, nil, "Waiting 20 seconds during the chase before ending the round.")
-  finishRound("end", 8)
+  wait(5, nil, "Waiting five seconds during the chase before ending the round.")
+  finishRound("end")
   run("inspect player's round car", "Checking that the player kept the round car.", function(ctx)
     local car = be:getPlayerVehicle(0)
     local id = car and car:getID()
@@ -608,7 +658,7 @@ return function(helpers)
   end)
 
   group = "#12 throttle"
-  local dusk = {weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 3, headStartSeconds = 7}
+  local dusk = {weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 1, headStartSeconds = 2}
   settings(dusk)
   practice("cop", false)
   local hold = 'input.event("throttle", 1, 2) input.event("parkingbrake", 0, 2) input.event("brake", 0, 2)'
@@ -622,9 +672,9 @@ return function(helpers)
     s.jump = nil
     car:queueLuaCommand(hold)
   end)
-  poll("hold from go", 30, "Holding your car throttle and recording its position for 25 seconds after GO; do not touch the controls.", function(ctx)
+  poll("hold from go", 20, "Holding the throttle until five seconds after release or movement; do not touch the controls.", function(ctx)
     local s = ctx.state
-    if ctx.say then ctx.say("Sampling throttle: " .. math.max(0, math.ceil(25 - (ctx.t - s.goAt))) .. " seconds left") end
+    if ctx.say then ctx.say("Sampling throttle and vehicle position.") end
     local car = assert(be:getObjectByID(s.throttleId), "held vehicle disappeared")
     car:queueLuaCommand(hold)
     local pos = car:getPosition()
@@ -640,7 +690,9 @@ return function(helpers)
     end
     s.maxFrame = math.max(s.maxFrame, moved)
     s.lastPos, s.lastFrameAt = pos, ctx.t
-    if ctx.t - s.goAt < 25 then return end
+    local sampleStart = released and released.at or (s.firstMove and s.goAt + s.firstMove)
+    if s.firstMove and released then sampleStart = math.min(released.at, s.goAt + s.firstMove) end
+    if not sampleStart or ctx.t - sampleStart < 5 then return end
     local release = released and released.at - s.goAt
     ctx.check("held in slot until cop release", release and s.beforeRelease <= 0.1,
       string.format("maximum displacement %.3f m before release at %s s", s.beforeRelease, tostring(release)))
@@ -712,7 +764,7 @@ return function(helpers)
   end)
   practice("cop", true)
   go()
-  wait(20, nil, "Waiting 20 seconds in the storm before leaving for Gridmap.")
+  awaitStormEffects()
   run("leave server for Gridmap", "Leaving the server and loading Gridmap; you will be disconnected.", function(ctx)
     requireStorm(ctx)
     local s = ctx.state
