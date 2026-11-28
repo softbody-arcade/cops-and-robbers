@@ -120,6 +120,7 @@ The step 3 decisions on #73 that this step builds on:
 
 **The UI bridge.**
 - **The calls:** the apps call `copsAndRobbers.ui(...)` in two places, the helper `client/ui/modules/copsAndRobbers/hud.js` and the panel's Close button (`client/ui/modules/apps/CopsAndRobbersPanel/app.vue:161`). Both call `arcade.ui(...)` instead.
+- **With no game attached, `arcade.ui` does nothing.** Today the calls are guarded with `if copsAndRobbers then`, so a manually placed panel left after a game unload can't change a layout or the help flag.
 - **The manager does its part first:**
   - for `setting`: store the key if it's valid and changed, write the file, and for `lightning` turned off, hide the lightning visuals;
   - for `toggleApp`: toggle the app;
@@ -148,10 +149,14 @@ The registry holds three kinds of entry, each undone by data alone. Every object
   - calls the game's `setup(obj)` under `pcall` to set fields before registration;
   - registers it under `name`, checks the registration, adds it to `MissionGroup`, records it, and returns the handle.
 
-  If any step throws or the registration check fails, the registry deletes the object under `pcall`, records nothing, and returns `nil` and the error. The game logs it with its own tag, as today.
+  If any step throws or the registration check fails, the registry deletes the object under `pcall` and returns `nil` and the error. The game logs it with its own tag, as today.
 - **Each module's exact call sequence is kept, so the traces don't change.** That includes the emitter's `Sim.upcast` straight after creation (`heliSound.lua:65`), and the order of field writes, `canSave`, registration, the registration check and `addObject`. `create` takes options for the parts that differ between modules. The builder chooses how.
-- `world.warmObject(class, name, setup)` is the transient variant the van's warm-up copy uses (`heliVan.lua:92-103`): create, set up, register, delete, all under `pcall`, with no `MissionGroup` add and no registration check, exactly as today. Nothing is recorded, because nothing outlives the call.
-- `world.removeObject(handleOrName)` deletes the object and drops its entry. Given a name, it also deletes an unlisted object of that name, for the modules' leftover sweeps (`heli.lua:102-103`, `heliSound.lua:43-44,162`, `heliVan.lua:123-124`). It's safe when the object is already gone.
+- `world.warmObject(class, name, setup)` is the transient variant the van's warm-up copy uses (`heliVan.lua:92-103`): create, set up, register, delete, all under `pcall`, with no `MissionGroup` add and no registration check, exactly as today.
+- `world.removeObject(handleOrName)` deletes the object, and returns whether it's gone. Given a name, it also deletes an unlisted object of that name, for the modules' leftover sweeps (`heli.lua:102-103`, `heliSound.lua:43-44,162`, `heliVan.lua:123-124`). It's safe when the object is already gone.
+- **An entry is dropped only once its object is gone.**
+  - A delete that throws, or an object still found afterwards, keeps the entry as a pending removal. That covers a failed create and a failed warm-up too.
+  - The next `removeObject` or reset retries it.
+  - The game sees the result and keeps its own retry, as the rotor sound does today with an emitter that survives several deletes (`heliSound.lua:47-55`, `tests/test_heli_sound.lua:469`).
 - **Users:** the searchlight (`SpotLight`, `heli.lua`), the rotor sound (`SFXEmitter`, `heliSound.lua`), and the van model and its warm-up copy (`TSStatic`, `heliVan.lua`). Each module calls the registry where it calls `createObject` and `delete` today, in the same order.
 - **What the game still does to its objects:** field writes and method calls on objects it created through the registry, including ones it finds again by their registered name. Examples: positions, the light's brightness, and the emitter's `play` and `setVolumePitchCT` (`heliSound.lua:144-146`, `heliVan.lua:243-249`).
 
@@ -159,14 +164,16 @@ The registry holds three kinds of entry, each undone by data alone. Every object
 - `world.setVehicle(car, key, command, undo)` sends `command` to the car. It records `undo` for that car and key, replacing any earlier entry for the same pair.
 - `world.clearVehicle(car, key, final)` sends `final` to the car whether or not an entry exists, then drops any entry for that car and key.
 - `world.undoVehicles(key)` sends the recorded undo to every remaining car with an entry under `key` that still exists, then drops those entries. With no entries, it makes no engine call.
+- `world.forgetVehicles(key)` drops those entries without sending anything.
 - **Entries are dropped** when their car is destroyed or replaced, through the engine callbacks. An undo never reaches a different car that reuses an id.
 - **The light-bar signal is the user.**
   - The game decides the signal from its rules (`ownLights.lightbarSignal`).
   - The cop's lights or siren go through `setVehicle` with key `lightbar`, today's commands (the siren command keeps its vehicle-side capability check) and undo `set_lightbar_signal(0)`.
   - The runner's forced "off", sent every patch tick today (`main:879-880`), goes through `cars.queue` with no entry. Off needs no undo.
-  - At round end the game calls `world.clearVehicle(own, "lightbar", set_lightbar_signal(0))` for a cop, at today's point (`main:684`), so the command is sent unconditionally as today. It then calls `world.undoVehicles("lightbar")`.
-    - **In a normal round** no other entry exists, and nothing more is sent.
-    - **If a cop's patched car survived a seat change,** that car now gets its undo. Today its light bar stays on. This is the same condition as gap 4, and is listed under "Behaviour change".
+  - At round end the game calls `world.clearVehicle(own, "lightbar", set_lightbar_signal(0))` for a cop, at today's point (`main:684`), so the command is sent unconditionally as today.
+  - **Other cars with an entry,** which exist only if a cop's patched car survived a seat change (gap 4's condition), depend on gap 4's in-game result (see "The cleanup gaps"):
+    - **if gap 4 is confirmed,** round end calls `world.undoVehicles("lightbar")`, and those cars are switched off;
+    - **otherwise,** round end drops those entries without sending anything (`world.forgetVehicles("lightbar")`), as today.
 
 **Temporary files.**
 - `world.writeFile(path, text, opts)` and `world.sweepFiles(dir, pattern, keep)` replace the helicopter's direct file calls (`heliVan.lua:40-50`, `:82-86`), with today's folder and name checks.
@@ -179,7 +186,10 @@ The registry holds three kinds of entry, each undone by data alone. Every object
 - deletes every recorded scene object that still exists, found by object id, inside `pcall`. A lookup that throws counts as alive, as in #73's lightning service;
 - sends every recorded vehicle undo to cars that still exist;
 - sweeps the recorded file patterns;
-- empties the object and vehicle lists, and keeps the file entries. It makes no call that changes anything when those lists are empty and no stray file exists.
+- drops the vehicle entries, and drops each object entry whose object is confirmed gone. An object that survived its delete stays pending for the next reset;
+- keeps the file entries.
+
+It makes no call that changes anything when the lists are empty and no stray file exists.
 
 At mission end the reset runs inside the mission-end hook, before the engine deletes `MissionGroup` (see "Cleanup"). So the registry never holds handles to objects the mission removed.
 
@@ -231,7 +241,11 @@ The service that holds the list is the builder's choice.
   - then it refreshes the app files and starts placement, which the game does today just before attaching (`main:1181-1182`).
 
   At a normal load the attach reset is idle, so the effects come out in today's order. A reload can't take the just-placed apps out again.
-- **Failed removals stay pending.** Today `apps.leave()` clears its bookkeeping even when a layout save fails (`apps.lua:165-176`, `placement.lua:98-143`). The manager keeps every auto-placed app whose removal failed on a pending list. The next reset retries it, and `apps` counts as idle only when that list is empty.
+- **Failed layout operations stay pending.**
+  - **Today,** `apps.leave()` clears its bookkeeping even when a step fails (`apps.lua:165-176`, `placement.lua:98-143`), and the user-file removal swallows its error (`apps.lua:79-81`).
+  - **What's tracked:** each leaving step is one operation per layout: removing an auto-placed app, resetting a stock layout the manager copied, and removing the user copy that hid a mod layout. Each reports whether it succeeded.
+  - **On failure,** the operation stays on a pending list. The next reset retries it with today's checks, including the comparison against the original layout, so a player's later edits to that layout are kept.
+  - **Idle:** `apps` counts as idle only when the list is empty.
 - **The frame:** `hudfeed` calls `apps.update` where it calls it today.
 - **The help flag:** the game's `cnr_mode` handler asks `apps` whether How to play was seen, where it reads the file today (`main:614-620`).
 - **The route marker:** `apps.setRoute(target)` and `apps.clearRoute()` wrap `core_groundMarkers.setPath`, and record whether a route is drawn. The game decides when to draw it, as today.
@@ -388,7 +402,7 @@ Reads stay allowed: `getObjectByID`, `getPlayerVehicle`, `MPVehicleGE`, `castRay
 |---|---|---|
 | `traffic` | deletes its traffic, clears its tags and round state, as `traffic.stop` does | nothing more |
 | `spectate` | drops the parked-car record and the hitch restore, as `endRound(true)` does | nothing more |
-| `locks` | releases every group, restores every wrapped function, and removes the recovery patch from each car it patched (gap 4) | nothing more |
+| `locks` | releases every group, restores every wrapped function, and removes the recovery patch from the cars still recorded (see gap 4 for which cars stay recorded after a normal round) | nothing more |
 | `tags` | clears hidden tags, as `hiding.clear` does. The pass-through minimap wrapper stays installed, as today | unwraps the minimap, as `hiding.unload` does |
 | `apps` | takes out the auto-placed apps, as `apps.leave` does, and clears a drawn route. Saved placements stay | resets placement deadlines (see "The clock") |
 | `cars` | unfreezes and forgets the round car, and deletes disposable cars | resets its timers |
@@ -405,7 +419,7 @@ Reads stay allowed: `getObjectByID`, `getPlayerVehicle`, `MPVehicleGE`, `castRay
 | Point | Owner and order | Level |
 |---|---|---|
 | Mission end | The manager's `onClientEndMission`: the game's `missionEnd` hook (the sky drop, then `leaveServer()`), then the #73 steps (the sky drop, which writes nothing a second time, and the street-light clear), then `leave()` | `leave()` |
-| Server leave | The manager's `onBeamMPServerLeave`: the game's `serverLeave` hook (`leaveServer()`), then `leave()` | `leave()` |
+| Server leave | The manager's `onBeamMPServerLeave`: the game's `serverLeave` hook (`leaveServer()`), then `leave()`, then #73's condition reset, which is idle after a normal leave | `leave()` |
 | The manager unloads the game | After `pcall(extensions.unload, ...)`; then the condition reset | `reset()` |
 | The game unloads by itself (from the console, for example) | The game's unload ends with a protected call to `arcade.gameUnloaded()`, the manager's own entry point, after its own cleanup attempt. The manager runs its resets and drops the hooks. No game code runs in them | `reset()` |
 | The manager unloads itself | As #73, with the new resets before the condition reset | `reset()` |
@@ -414,12 +428,20 @@ Reads stay allowed: `getObjectByID`, `getPlayerVehicle`, `MPVehicleGE`, `castRay
 - **The game stops registering `onClientEndMission` and `onBeamMPServerLeave` itself,** as it stops registering the vehicle callbacks. The effect order is then fixed, whichever extension BeamNG calls first.
   - After a normal game cleanup, the manager's steps are idle and add no effects.
   - After a game cleanup that threw, they undo what's left, before the engine deletes `MissionGroup`.
-- **The condition reset isn't run at mission end or server leave.** #73's manager leaves lightning to the mission teardown, and a test pins that (a deferred item on PR #111). The game's `endRound` clears lightning in its normal path.
+- **The condition reset isn't run at mission end.** #73's manager leaves lightning to the mission teardown there, and a test pins that (a deferred item on PR #111).
+- **At server leave the map stays,** so the manager runs its idle-aware condition reset after `leave()`. A leave hook that threw before `endRound` cleared the lightning and restored the sky can't leave rain, wet grip or the sky lock behind. After a normal leave the reset is idle, so #73's `server_leave.txt` stays byte-identical.
 
-**A round can't come back after a failed cleanup.** The game stays loaded across maps. If its `endRound` throws before it clears `active`, its next `onUpdate` would wrap the minimap again or run the helicopter, after the manager's reset (`main:660-706`, `main:1085-1092`).
-- `endRound` captures what it needs at its start: whether the player was a cop, and the own car. Then it clears `active`, `spectating`, `role` and its pending work (`pendingAISetup`, the bystander parking) before any step that can fail.
-- The later steps use the captured values. That changes the state order inside `endRound`, but no engine effect.
-- A test makes a mission-end cleanup throw midway, then runs the first frame on the next map, and checks that no effect follows.
+**A round can't come back after a failed cleanup.** The game stays loaded across maps. If its `endRound` throws before it clears its round state, its next `onUpdate` would bring the round back after the manager's reset (`main:660-706`, `main:1085-1092`). For example, it could:
+- wrap the minimap again;
+- run the helicopter;
+- send `cnr_change` for an evolving build (`main:487-504`);
+- keep the HUD publishing the old round.
+
+The fix:
+- **`endRound` captures what it needs at its start:** whether the player was a cop, and the own car.
+- **Then it clears its round state before any step that can fail:** `active`, `spectating` and `role`, and its pending work (`pendingAISetup`, the bystander parking, `buildBaselineAt` and `buildBaseline`, the reset lock and the pending placement). The later steps use the captured values. That changes the state order inside `endRound`, but no engine effect.
+- **`leaveServer()` runs each of its steps under its own `pcall`,** in today's order, as #73 did for the game's hooks. So `hudfeed.connect(false)` and the HUD's leave always run, even when `endRound` throws.
+- **A test** makes a mission-end cleanup throw midway, then runs the first frames on the next map, and checks that no effect follows and the HUD isn't published.
 
 **What outlives a game unload:** `prefs`, the app placements, the help flag and vehicle modes. They are the manager's state.
 
@@ -444,6 +466,12 @@ From a read-only inventory, not yet confirmed in game:
 - **A gap whose fix needs a decision** is filed as its own issue too.
 
 #110's "fixed or filed" holds for all four either way.
+
+**Gap 4 decides how a normal round treats earlier cars:**
+- **If it's confirmed,** round end removes the recovery patch from every car `locks` recorded, and switches off the light bar on every car `world` recorded.
+- **If it's not confirmed, or inconclusive,** round end keeps today's behaviour: the unpatch and the light-bar switch-off go only to the seated car, and the records for other cars are dropped without sending anything.
+
+The manager's failure path, a reset after a game cleanup that threw, undoes every car still recorded in both cases. That path has no equivalent today.
 
 ### Order of work
 
@@ -508,7 +536,7 @@ No new engine path is needed. The in-game checks confirm the assumptions this st
 - **The confirmed cleanup gaps,** fixed as described above. Which ones depends on the in-game results.
 - **The manager's safety net now also covers** traffic, parked cars, locks, tags, apps and the route, round cars, AI cars, headlights and the registry. Players see nothing unless the game's own cleanup fails.
 - **The manager ignores traffic, round-car and parking messages while no game is attached.** Today they reach no handler then either, since the game handles them.
-- **A cop's patched car that survives a seat change** gets its light bar switched off at round end. Today it stays on. That's the same rare condition as gap 4.
+- **A cop's patched car that survives a seat change** gets its recovery patch removed and its light bar switched off at round end, but only if gap 4 is confirmed in game. Otherwise a normal round keeps today's behaviour, and only the manager's failure path undoes those cars.
 - **A failed game cleanup** now always ends in the manager's resets, including at server leave and when the game is unloaded by itself.
 - **A stale game left loaded** is unloaded before a fresh load.
 - **Unknown keys in `cnr_settings.json`** are kept instead of dropped. Only a hand-edited file notices this.
@@ -571,19 +599,24 @@ Two playtest suites for the shared runner (arcade-base#44's contract, as #120's 
 - Each check gives a PASS, FAIL, SKIP or NOTE line. `ask` is used only for what needs a human: something to see or hear, or what the second client shows.
 - Each suite sets `steps.cleanup`, so it undoes its own changes however the run ends.
 
-**`cnr_110_gaps`:** one client, on develop after #73 merges, before any code moves. Each check records its precondition and its observation. An unmet precondition gives NOTE "inconclusive" with the reason:
+**`cnr_110_gaps`:** on develop after #73 merges, before any code moves. One client, except check 2, which needs the second. Each check records its precondition and its observation. An unmet precondition gives NOTE "inconclusive" with the reason:
 1. **Light bar:**
    - **Setup:** a practice round as runner, whose placed round car has a light bar. Round setup replaces the car you start in (`main:140`), so the check reads the placed car, not the one before it.
    - **Precondition:** the placed car's light bar is turned on and reads as on.
    - **Observation:** the signal on that same car, at round end and two seconds later.
 2. **Seat:**
-   - **Setup:** a watch-only AI practice, entered with no own car to park (the precondition), then cycling to an AI car.
+   - **Setup:** a spectator with no own car to park, cycling to a car that survives the round's end. AI practice cars are deleted at round end before anything else (`main:664`), so the watched car has to be another player's round car.
+   - **This check needs the second client.** The suite asks the human there to drive a round. Without a second client, the check is inconclusive.
    - **Observation:** at the round's end, which car the player sits in, or whether the free camera is on.
-3. **`isTraffic`:**
-   - **Setup:** a practice with traffic. Traffic start already writes the field (`traffic.lua:191`).
-   - **Precondition:** after the start, the field on the seated car is set to a known value and read back.
-   - **Observation:** at the stop, the field on that same car, and whether `gameplay_traffic` lists it.
-   - **Then repeat** as a spectator seated in an AI car.
+3. **`isTraffic`,** two separate checks:
+   - **3a, a participant at traffic stop:**
+     - **Setup:** a practice with traffic. Traffic start already writes the field (`traffic.lua:191`).
+     - **Precondition:** after the start, the field on the seated own car is set to a known value and read back.
+     - **Observation:** at the round's end, the field on that same car, and whether `gameplay_traffic` lists it.
+   - **3b, entering spectating:**
+     - **Setup:** spectator entry calls `traffic.removeOwn()` on the seated car (`main:382`). The server skips traffic for a watch-only AI setup (`server/CopsAndRobbers/cnr/game.lua:284`), so this check doesn't depend on traffic running.
+     - **Precondition:** the seated car is identified and its field set and read back before spectating begins.
+     - **Observation:** the field on that car right after spectating begins.
 4. **Recovery patch:**
    - **Precondition:** an own car is patched in a round, and then survives a seat change.
    - **Observation:** `cnrOrig` on that car after the round.
@@ -669,6 +702,15 @@ Round 2 (Codex and Claude, 2026-11-28) led to these:
 - **`world.undoVehicles` switches off surviving earlier cars** at round end.
 - **`cnr_roundCars` is ignored without hooks.**
 - **Inconclusive gaps are filed as issues.**
+
+Round 3 (Codex, 2026-11-28) led to these:
+- **`endRound` also clears its build tracking, reset lock and pending placement first,** and `leaveServer()` protects each step, so the HUD always disconnects.
+- **Server leave also runs the idle-aware condition reset.**
+- **Registry entries stay until their object is confirmed gone.**
+- **`arcade.ui` does nothing with no game attached.**
+- **Pending layout operations are tracked per layout,** with today's checks.
+- **Gap 4's result decides whether a normal round undoes earlier cars.**
+- **Gap check 2 needs the second client,** and the `isTraffic` check is split into a participant check and a spectator-entry check.
 
 ## Calls made for the maintainer to check
 
