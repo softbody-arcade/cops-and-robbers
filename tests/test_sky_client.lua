@@ -1,8 +1,8 @@
 dofile("tests/env_stubs.lua")
 local function load(opts)
   local fake = fakeEnvironment(opts)
-  for _, n in ipairs({ "copsAndRobbers/sky", "copsAndRobbers/rain", "copsAndRobbers/surfaces", "copsAndRobbers/wind", "copsAndRobbers/shelter" }) do package.loaded[n] = nil end
-  return require("copsAndRobbers/sky"), fake
+  for _, n in ipairs({ "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
+  return require("arcade/sky"), fake
 end
 local RAIN_NIGHT = { time = "night", weather = "rain", driving = true, windDir = 90, windSeed = 7 }
 
@@ -838,7 +838,7 @@ end)
 
 test("steady wind samples the current weather once before and after a change", function()
   local sky = started({ weather = "rain", driving = true, changes = { { at = 20, to = "storm" } } })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local at, samples = wind.at, {}
   wind.at = function(kind, ...)
     samples[#samples + 1] = kind
@@ -851,7 +851,7 @@ end)
 
 test("the wind cross-fades", function()
   local sky, fake = started({ weather = "rain", driving = true, changes = { { at = 20, to = "cloudy", forecastFrom = 0 } } })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local t = runFor(sky, 0, 50, 0.25)
   local g = fake.groundWinds[#fake.groundWinds]
   local x, y = wind.at("rain", 7, 90, 50)
@@ -872,7 +872,7 @@ end)
 
 test("the wind picks up over a change into a windy weather", function()
   local sky, fake = started({ driving = true })
-  local wind = require("copsAndRobbers/wind")
+  local wind = require("arcade/wind")
   local t = runFor(sky, 0, 19.75, 0.25)
   assertEq(#fake.groundWinds, 0)
   runFor(sky, t, 30.25, 0.25)
@@ -1153,13 +1153,13 @@ test("the forecast runs on the round clock from the countdown, and none before i
   local sky = load()
   local p = changing({ weather = "rain", changes = { { at = 500, to = "storm", forecastFrom = 430 } } })
   sky.apply(p)
-  assertEq(sky.forecast(true), nil)
+  assertEq(sky.forecast(), nil)
   sky.startClock(100)
-  local f = sky.forecast(true)
-  assertEq(f.text, "Forecast: a storm in 5-8 min"); assertEq(f.heli, "(helicopter grounded)")
-  assertEq(sky.forecast(false).heli, nil)
+  local f = sky.forecast()
+  assertEq(f.text, "Forecast: a storm in 5-8 min")
+  assertEq(f.from, "rain"); assertEq(f.to, "storm"); assertEq(f.heli, nil)
   sky.restore(true)
-  assertEq(sky.forecast(true), nil)
+  assertEq(sky.forecast(), nil)
 end)
 
 test("the prep label adds the first change's forecast to the sky label", function()
@@ -1224,4 +1224,19 @@ test("restore invalidates a started frame when the engine environment has gone a
   assertEq(sky.lightningFrame(), nil)
   sky.update(0.1)
   assertEq(sky.lightningFrame(), nil)
+end)
+
+test("sky stays busy until the restore blend re-locks the environment", function()
+  local sky, fake = load({ locked = true })
+  assertEq(sky.busy(), false)
+  sky.apply({ time = "night" }, true)
+  sky.update(4)
+  assertEq(sky.busy(), true)
+  sky.restore(false)
+  sky.update(3.25)
+  assertEq(fake.locked, false)
+  assertEq(sky.busy(), true)
+  sky.update(0.25)
+  assertEq(fake.locked, true)
+  assertEq(sky.busy(), false)
 end)

@@ -1,8 +1,11 @@
-local game = require("copsAndRobbers/game")
 local M = {}
 local RETRY_SECONDS = 2
 local REFRESH_SECONDS = 30
 local serial = 0
+
+local function sendProbe(payload)
+  if TriggerServerEvent then TriggerServerEvent("cnr_lightningClock", jsonEncode(payload)) end
+end
 
 function M.new(seed)
   return {seed = seed, nextProbe = 0}
@@ -13,7 +16,7 @@ function M.frame(clock)
   if now >= clock.nextProbe then
     serial = serial + 1
     clock.id, clock.sentAt, clock.nextProbe = serial, now, now + RETRY_SECONDS
-    game.sendServer("cnr_lightningClock", {seed = clock.seed, id = serial})
+    sendProbe({seed = clock.seed, id = serial})
   end
   if not clock.offset then return end
   local previous = clock.previous

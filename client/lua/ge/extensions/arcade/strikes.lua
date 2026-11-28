@@ -1,5 +1,5 @@
-local schedule = require("copsAndRobbers/strikeSchedule")
-local clips = require("copsAndRobbers/thunderClips")
+local schedule = require("arcade/strikeSchedule")
+local clips = require("arcade/thunderClips")
 local M = {new = schedule.new, between = schedule.between, weight = schedule.weight}
 
 local function channel(top, foot, levels, roughness, draw)

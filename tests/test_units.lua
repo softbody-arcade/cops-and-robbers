@@ -1,4 +1,4 @@
-local units = require("copsAndRobbers/units")
+local units = require("arcade/units")
 
 test("metric distance is unchanged", function()
   assertEq(units.distance(640, "metric"), "640 m")

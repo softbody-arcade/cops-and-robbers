@@ -9,6 +9,7 @@ test:
 	$(LUA) tests/playtest_suites_test.lua
 	python3 -I tests/privacy_check_test.py
 	bash tests/board_test.sh
+	bash tests/condition_names_test.sh
 	bash tests/release_test.sh
 	bash tests/doctor_test.sh
 	bash tests/install_local_test.sh
