@@ -358,7 +358,8 @@ return function(helpers)
 
   group = "#73 rain"
   settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
-    weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3, badWeatherChancePercent = 0})
+    weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3, badWeatherChancePercent = 0,
+    runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0})
   practice("cop", false)
   local nextRainCheck = 0
   poll("wet asphalt and rain objects", 20, function(ctx)
@@ -372,7 +373,7 @@ return function(helpers)
   end)
   go()
   ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?")
-  poll("weather changes from rain", 270, function(ctx)
+  poll("weather changes from rain", 330, function(ctx)
     local weather = arcade.conditions.weather()
     if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
       ctx.pass("weather change", "rain -> " .. weather)
@@ -393,7 +394,8 @@ return function(helpers)
   settings(function(s)
     return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false,
       weatherChangeMinMinutes = s.saved.weatherChangeMinMinutes, weatherChangeMaxMinutes = s.saved.weatherChangeMaxMinutes,
-      badWeatherChancePercent = s.saved.badWeatherChancePercent}
+      badWeatherChancePercent = s.saved.badWeatherChancePercent, runnerCountdownSeconds = s.saved.runnerCountdownSeconds,
+      headStartSeconds = s.saved.headStartSeconds, roundTimeLimitSeconds = s.saved.roundTimeLimitSeconds}
   end)
   run("enable flashes", function(ctx)
     ctx.state.prefChanged = true
