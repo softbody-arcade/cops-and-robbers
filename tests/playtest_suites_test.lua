@@ -126,11 +126,11 @@ local rigSpawn = steps[indexOf("#12 spectating with a rig / spawn rig")]
 local rigAsk = steps[indexOf("#12 spectating with a rig / hitch spawned rig")]
 assert(rigSpawn.description and rigAsk.timeout == 300, "spawn and hitch steps must guide the player")
 local missingPrompt = steps[indexOf("#12 spectating with a rig / replace missing car")]
-local skippedPrompt
-local promptCtx = {state = {}, t = 0, skip = function(_, detail) skippedPrompt = detail end}
+local notedPrompt, skippedPrompt
+local promptCtx = {state = {}, t = 0, note = function(text) notedPrompt = text end, skip = function(_, detail) skippedPrompt = detail end}
 game.be = {getPlayerVehicle = function() return {} end}
 missingPrompt.enter(promptCtx)
-assert(missingPrompt.poll(promptCtx) and skippedPrompt == "player car is present", "skip the replacement prompt when a car exists")
+assert(missingPrompt.poll(promptCtx) and notedPrompt and not skippedPrompt, "a present car is noted, not skipped")
 game.be.getPlayerVehicle = function() return nil end
 missingPrompt.enter(promptCtx)
 assert(not missingPrompt.poll(promptCtx), "wait for an answer when the car is missing")
@@ -190,8 +190,13 @@ rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
   truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
 rigCtx.check = function() end
-steps[indexOf("#12 spectating with a rig / inspect restored rig")].enter(rigCtx)
+rigCtx.pass = function() end
+rigCtx.t = 0
+local inspect = steps[indexOf("#12 spectating with a rig / inspect restored rig")]
+assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
 assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs")
+rigCtx.t = 1.5
+assert(inspect.poll(rigCtx), "inspect once the restored trailer is hitched and settled")
 steps.cleanup(rigCtx)
 assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
 
@@ -205,7 +210,7 @@ local savedRequire, savedBe = game.require, game.be
 game.require = function(name) if name == "copsAndRobbers/ai" then return ai end return require(name) end
 player.getID = function() return 99 end
 game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) return id == 201 and runner or id == 202 and cop end}
-game.castRayStatic = function(origin, direction, distance) assert(origin.z == 22 and direction.z == -1 and distance == 100) return 19 end
+game.castRayStatic = function(origin, direction, distance) assert(origin.z == 202 and direction.z == -1 and distance == 400) return 199 end
 game.spawn = {safeTeleport = function(obj, pos, rot) teleported = {obj = obj, pos = pos, rot = rot} end}
 local aiCtx = {state = {}, t = 0, fail = function(_, why) error(why) end}
 local releasedPoll = steps[indexOf("#12 night sight / AI released")]

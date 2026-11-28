@@ -58,6 +58,8 @@ local function freezeAI(ctx, entries)
   end
 end
 
+local restoredRig
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -92,6 +94,13 @@ local function cleanup(ctx, continuing)
       undo(key, function(id)
         local vehicle = be:getObjectByID(id)
         if vehicle and vehicle:getID() == id then vehicle:delete() end
+      end)
+    end
+    if s.truckPose and s.trailerPose then
+      pcall(function()
+        local truck, trailer = restoredRig(s)
+        if trailer then trailer:delete() end
+        if truck then truck:delete() end
       end)
     end
   end
@@ -218,7 +227,7 @@ local function pose(car)
   return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg(math.atan2(d.x, d.y))}
 end
 
-local function restoredRig(s)
+function restoredRig(s)
   local function matches(car, saved)
     return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 5
   end
@@ -300,12 +309,11 @@ return function(helpers)
     step.poll = function(ctx)
       if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
       if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
-        local ok = guarded(ctx, function(c)
+        guarded(ctx, function(c)
           local ai = require("copsAndRobbers/ai")
           for _, id in pairs(c.state.freezeEntries) do ai.penalty(id) end
           c.state.nextFreezeAt = c.t + 0.5
         end)
-        if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
       end
       if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
       if ctx.state.round and ctx.state.unexpectedRoundEnd then
@@ -543,12 +551,12 @@ return function(helpers)
       "expected an active thunderstorm chase, saw " .. tostring(phase) .. " / " .. tostring(weather))
   end
   local function awaitStormRunning()
-  poll("storm chase running", 30, "Waiting up to 30 seconds for the thunderstorm chase to start.", function(ctx)
-    if ctx.state.panel.phase == "running" then
-      requireStorm(ctx)
-      return true
-    end
-  end)
+    poll("storm chase running", 30, "Waiting up to 30 seconds for the thunderstorm chase to start.", function(ctx)
+      if ctx.state.panel.phase == "running" then
+        requireStorm(ctx)
+        return true
+      end
+    end)
   end
   awaitStormRunning()
   local function awaitStormEffects()
@@ -698,7 +706,7 @@ return function(helpers)
   local promptPoll, carPresent = carPrompt.poll, false
   carPrompt.enter = function(ctx)
     carPresent = be:getPlayerVehicle(0) ~= nil
-    if carPresent then ctx.skip(carPrompt.name, "player car is present") end
+    if carPresent then ctx.note("Player car is present after the reload; no replacement needed.") end
   end
   carPrompt.poll = function(ctx)
     if carPresent then return true end
@@ -745,14 +753,18 @@ return function(helpers)
     local truck, trailer = restoredRig(ctx.state)
     return truck ~= nil and trailer ~= nil
   end)
-  run("inspect restored rig", "Checking the restored truck and trailer.", function(ctx)
+  poll("inspect restored rig", 15, "Waiting up to 15 seconds for the game to hitch the restored trailer again, then checking the rig's position and angle.", function(ctx)
     local truck, trailer = restoredRig(ctx.state)
-    local coupled = trailerOf(truck)
     if truck and trailer then ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID() end
-    ctx.check("restored coupling", coupled ~= nil and trailer ~= nil and coupled:getID() == trailer:getID(),
-      coupled and (truck:getID() .. " -> " .. coupled:getID()) or "no trailer on player's truck")
+    local coupled = trailerOf(truck)
+    if not (coupled and trailer and coupled:getID() == trailer:getID()) then return end
+    ctx.state.coupledAt = ctx.state.coupledAt or ctx.t
+    if ctx.t - ctx.state.coupledAt < 1 then return end
+    ctx.state.coupledAt = nil
+    ctx.pass("restored coupling", truck:getID() .. " -> " .. coupled:getID())
     checkPose(ctx, "restored truck", truck, ctx.state.truckPose)
     checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
+    return true
   end)
   ask("pull away", "Drive the truck away: does the trailer follow?", "Drive the restored truck away and answer whether the trailer follows within five minutes.")
 
@@ -886,9 +898,9 @@ return function(helpers)
     local facing = car:getDirectionVector()
     local d = vec3(facing.x, facing.y, 0):normalized()
     local p = car:getPosition() - d * 260
-    local origin = vec3(p.x, p.y, p.z + 20)
-    local distance = castRayStatic(origin, vec3(0, 0, -1), 100)
-    assert(type(distance) == "number" and distance >= 0 and distance < 100, "no ground below AI runner")
+    local origin = vec3(p.x, p.y, p.z + 200)
+    local distance = castRayStatic(origin, vec3(0, 0, -1), 400)
+    assert(type(distance) == "number" and distance >= 0 and distance < 400, "no ground below AI runner")
     p.z = origin.z - distance + 0.5
     local rotation = quatFromDir(d, vec3(0, 0, 1))
     if spawn and spawn.safeTeleport then
@@ -956,7 +968,7 @@ return function(helpers)
   group = "#73 map change"
   run("enable flashes", "Enabling flashes for the map-change storm check.", function(ctx) ctx.state.prefChanged = true flashes(true) end)
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, runnerCountdownSeconds = 0, headStartSeconds = 0, carMode = s.saved.carMode == "evolving" and "random" or nil}
+    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, runnerCountdownSeconds = 0, headStartSeconds = 0, catchHoldSeconds = 3600, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end)
   practice("cop", true)
   go()
