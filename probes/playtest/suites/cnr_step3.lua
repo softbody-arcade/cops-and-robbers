@@ -47,6 +47,14 @@ local function cleanup(ctx, continuing)
     if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
+  if not s.rigComplete then
+    for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
+      undo(key, function(id)
+        local vehicle = be:getObjectByID(id)
+        if vehicle and vehicle:getID() == id then vehicle:delete() end
+      end)
+    end
+  end
   if s.changed and next(s.changed) then
     local values, detail = originals(ctx)
     ctx.note("Original settings for the host to verify: " .. detail)
@@ -586,7 +594,32 @@ return function(helpers)
   awaitIdle("reloaded practice idle")
 
   group = "#12 spectating with a rig"
-  ask("park rig", "Park a hitched truck and trailer at an angle beside a landmark, then press Pass.", "Park a hitched truck and trailer beside a landmark, then press Pass within ten minutes.", 600)
+  run("spawn rig", "Spawning a truck and a trailer lined up behind it next to your car.", function(ctx)
+    local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+    local direction = car:getDirectionVector()
+    local d = vec3(direction.x, direction.y, 0):normalized()
+    local p = car:getPosition() + d:cross(vec3(0, 0, 1)) * 15
+    local truck = assert(core_vehicles.spawnNewVehicle("us_semi", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "truck spawn failed")
+    ctx.state.spawnedTruckId = truck:getID()
+    local trailer = assert(core_vehicles.spawnNewVehicle("dryvan", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "trailer spawn failed")
+    ctx.state.spawnedTrailerId = trailer:getID()
+    local truckDirection = truck:getDirectionVector()
+    local dTruck = vec3(truckDirection.x, truckDirection.y, 0):normalized()
+    local truckPos = truck:getPosition()
+    local trailerPos = truckPos - dTruck * 13
+    trailerPos.z = truckPos.z + 1
+    local q = quatFromDir(-dTruck, vec3(0, 0, 1))
+    trailer:setPositionRotation(trailerPos.x, trailerPos.y, trailerPos.z, q.x, q.y, q.z, q.w)
+  end)
+  ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
+  run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
+    local truck = be:getPlayerVehicle(0)
+    local trailer = trailerOf(truck)
+    if not truck or truck:getID() ~= ctx.state.spawnedTruckId or not trailer or trailer:getID() ~= ctx.state.spawnedTrailerId then
+      error("rig not hitched", 0)
+    end
+    ctx.pass("rig hitched", "spawned truck and trailer are coupled")
+  end)
   run("record hitch and poses", "Recording the hitched rig and its position.", function(ctx)
     local truck = be:getPlayerVehicle(0)
     local trailer = trailerOf(truck)
@@ -655,6 +688,7 @@ return function(helpers)
     local car = be:getPlayerVehicle(0)
     local id = car and car:getID()
     ctx.check("kept round car", id == ctx.state.truckId, ctx.state.truckId .. " -> " .. tostring(id))
+    ctx.state.rigComplete = true
   end)
 
   group = "#12 throttle"

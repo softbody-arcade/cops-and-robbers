@@ -98,6 +98,48 @@ local function indexOf(name)
   for i, step in ipairs(steps) do if step.name == name then return i end end
   error("missing step " .. name)
 end
+local rigSpawn = steps[indexOf("#12 spectating with a rig / spawn rig")]
+local rigAsk = steps[indexOf("#12 spectating with a rig / hitch spawned rig")]
+assert(rigSpawn.description and rigAsk.timeout == 300, "spawn and hitch steps must guide the player")
+local deleted = {}
+game.be = {getObjectByID = function(_, id) return {getID = function() return id end, delete = function() deleted[id] = true end} end}
+steps.cleanup({state = {spawnedTruckId = 51, spawnedTrailerId = 52, spareId = 53}, fail = function(_, why) error(why) end})
+assert(deleted[51] and deleted[52] and deleted[53], "cleanup must delete all spawned rig vehicles")
+
+local vector = {}
+vector.__index = vector
+function vector.__add(a, b) return setmetatable({x = a.x + b.x, y = a.y + b.y, z = a.z + b.z}, vector) end
+function vector.__sub(a, b) return setmetatable({x = a.x - b.x, y = a.y - b.y, z = a.z - b.z}, vector) end
+function vector.__unm(a) return setmetatable({x = -a.x, y = -a.y, z = -a.z}, vector) end
+function vector.__mul(a, b) return setmetatable({x = a.x * b, y = a.y * b, z = a.z * b}, vector) end
+function vector:normalized() local n = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) return self * (1 / n) end
+function vector:cross(b) return setmetatable({x = self.y * b.z - self.z * b.y, y = self.z * b.x - self.x * b.z, z = self.x * b.y - self.y * b.x}, vector) end
+game.vec3 = function(x, y, z) return setmetatable({x = x, y = y, z = z}, vector) end
+local rotDirections, placement, spawned = {}, nil, {}
+game.quatFromDir = function(d) rotDirections[#rotDirections + 1] = d return {x = d.x, y = d.y, z = d.z, w = 1} end
+local position, direction = game.vec3(0, 0, 2), game.vec3(0, 1, 0)
+local player = {getPosition = function() return position end, getDirectionVector = function() return direction end}
+local truck = {getID = function() return 101 end, getPosition = function() return game.vec3(15, 0, 2) end, getDirectionVector = function() return direction end}
+local trailer = {getID = function() return 102 end, setPositionRotation = function(_, ...) placement = {...} end}
+game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) if id == 102 then return trailer end end}
+game.core_vehicles = {spawnNewVehicle = function(model, options) spawned[#spawned + 1] = {model = model, options = options} return model == "us_semi" and truck or trailer end}
+local rigCtx = {state = {}, fail = function(_, why) error(why) end}
+rigSpawn.enter(rigCtx)
+assert(spawned[1].model == "us_semi" and spawned[2].model == "dryvan", "spawn the requested rig")
+assert(spawned[1].options.pos.x == 15 and spawned[1].options.autoEnterVehicle == false, "spawn the truck beside the player")
+assert(placement[1] == 15 and placement[2] == -13 and placement[3] == 3 and rotDirections[3].y == -1, "place the trailer behind the truck with the measured rotation")
+assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track spawned IDs")
+game.core_trailerRespawn = {getTrailerData = function() return {[101] = {trailerId = 102}} end}
+game.be.getPlayerVehicle = function() return truck end
+rigCtx.pass = function() end
+steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
+assert(not rigCtx.state.failedGroup, "accept the spawned coupled rig")
+game.core_trailerRespawn.getTrailerData = function() return {} end
+local failedReason
+rigCtx.fail = function(_, why) failedReason = why end
+steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
+assert(failedReason == "rig not hitched" and rigCtx.state.failedGroup == "#12 spectating with a rig", "reject an uncoupled rig and skip its group")
+
 local checks, skips, commands = {}, {}, {}
 local elapsed = 0
 local ctx = {
