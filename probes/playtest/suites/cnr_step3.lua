@@ -20,6 +20,40 @@ local function originals(ctx)
   return values, table.concat(rows, ", ")
 end
 
+local function unfreezeAI(ctx)
+  local frozen = ctx.state.frozenAI
+  if not frozen then return end
+  local runners, cops = false, false
+  for id, role in pairs(frozen) do
+    local obj = be:getObjectByID(id)
+    if obj then
+      obj:queueLuaCommand("controller.setFreeze(0)")
+      if role == "runner" then runners = true elseif role == "cop" then cops = true end
+    end
+  end
+  if runners or cops then
+    local ai = require("copsAndRobbers/ai")
+    if runners then ai.releaseRunner() end
+    if cops then
+      local player = be:getPlayerVehicle(0)
+      ai.releaseCops(player and player:getID() or nil)
+    end
+  end
+  ctx.state.frozenAI = nil
+end
+
+local function freezeAI(ctx, entries)
+  local frozen = ctx.state.frozenAI or {}
+  ctx.state.frozenAI = frozen
+  for _, entry in ipairs(entries) do
+    if entry.role == "runner" or entry.role == "cop" then
+      local id = entry.obj:getID()
+      frozen[id] = entry.role
+      entry.obj:queueLuaCommand('ai.setMode("disabled") controller.setFreeze(1)')
+    end
+  end
+end
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -27,6 +61,7 @@ local function cleanup(ctx, continuing)
     local ok, err = pcall(fn, s[key])
     if ok then s[key] = nil else ctx.fail("cleanup " .. key, tostring(err)) end
   end
+  undo("frozenAI", function() unfreezeAI(ctx) end)
   undo("throttleId", function(id)
     local car = be:getObjectByID(id)
     if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
@@ -343,6 +378,7 @@ return function(helpers)
         s.sittingOut = spectator
         sitOut(spectator)
         s.round = true
+        s.releaseSeen = false
         s.expectedRoundEnd, s.unexpectedRoundEnd = nil, nil
         command(ctx, "test " .. role)
         sent = true
@@ -399,7 +435,7 @@ return function(helpers)
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
-    ctx.listen("cnr_release", function() end)
+    ctx.listen("cnr_release", function() s.releaseSeen = true end)
     ctx.listen("cnr_roundEnd", function(data)
       if s.round and not s.expectedRoundEnd then s.unexpectedRoundEnd = tostring(data and data.reason) end
     end)
@@ -780,15 +816,52 @@ return function(helpers)
   practice("cop", false)
   go()
   run("record sight lines", "Starting the daylight sight recording.", captureSight)
-  ask("look back", "Keep the AI runner about 260 m behind on an open straight. Look ahead, then directly back: does sight acquire on the look back?", "Position the runner behind you and look back to check sight acquisition, then answer within five minutes.")
-  ask("side street", "With the runner 200–400 m down an open side street, look toward them, then away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?", "Test sight along a side street and behind a wall, then answer within five minutes.")
+  ask("stop on straight", "Drive to an open straight road and stop, facing along it. Press Pass when stopped.", "Stop on an open straight road, then press Pass within five minutes.")
+  poll("AI released", 60, "Waiting up to one minute for the cops to be released before positioning and freezing the AI.", function(ctx)
+    return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+  end)
+  run("freeze AI", "Placing the AI runner behind you and freezing all AI cars.", function(ctx)
+    local ai = require("copsAndRobbers/ai")
+    local entries = ai.objects()
+    local runner
+    for _, entry in ipairs(entries) do if entry.role == "runner" then runner = entry.obj break end end
+    assert(runner, "AI runner missing")
+    local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+    local facing = car:getDirectionVector()
+    local d = vec3(facing.x, facing.y, 0):normalized()
+    local p = car:getPosition() - d * 260
+    local origin = vec3(p.x, p.y, p.z + 20)
+    local distance = castRayStatic(origin, vec3(0, 0, -1), 100)
+    assert(type(distance) == "number" and distance >= 0 and distance < 100, "no ground below AI runner")
+    p.z = origin.z - distance + 0.5
+    local rotation = quatFromDir(d, vec3(0, 0, 1))
+    if spawn and spawn.safeTeleport then
+      spawn.safeTeleport(runner, p, rotation)
+    else
+      runner:setPositionRotation(p.x, p.y, p.z, rotation.x, rotation.y, rotation.z, rotation.w)
+    end
+    freezeAI(ctx, entries)
+  end)
+  ask("look back", "The AI runner now stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?", "Look ahead and then back at the frozen runner, and answer within five minutes.")
+  ask("side street", "The AI runner is frozen. Drive to a spot where it stands 200–400 m down an open side street, then look toward it and away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?", "Test sight along a side street and behind a wall while the runner is frozen, then answer within five minutes.")
+  run("unfreeze AI", "Returning the AI cars to normal control.", unfreezeAI)
   finishRound("stop")
 
   group = "#12 night sight"
   settings({weather = "clear", timeOfDay = "night", sightMaxMeters = 400, dayLength = "off"})
   practice("runner", false)
   go()
-  run("record night sight lines", "Starting the night sight recording.", captureSight)
+  poll("AI released", 60, "Waiting up to one minute for AI cops to be released before freezing them.", function(ctx)
+    return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+  end)
+  run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
+    local entries = require("copsAndRobbers/ai").objects()
+    local cops = {}
+    for _, entry in ipairs(entries) do if entry.role == "cop" then cops[#cops + 1] = entry end end
+    assert(#cops > 0, "AI cops missing")
+    freezeAI(ctx, cops)
+  end)
+  run("record night sight lines", "Starting the night sight recording while the AI cops are frozen.", captureSight)
   ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
   local nightPrompt = helpers.ask(group .. " / night ranges",
     "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
@@ -806,6 +879,7 @@ return function(helpers)
   end)
   nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
   add(nightPrompt, true)
+  run("unfreeze AI", "Returning the AI cops to normal control.", unfreezeAI)
   finishRound("stop")
 
   group = "restore"

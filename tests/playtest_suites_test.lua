@@ -64,6 +64,16 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   end
 end
 
+local sightSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+for _, group in ipairs({"#12 daylight sight", "#12 night sight"}) do
+  local freeze, unfreeze
+  for _, step in ipairs(sightSteps) do
+    if step.name == group .. " / freeze AI" then freeze = true end
+    if step.name == group .. " / unfreeze AI" then unfreeze = true end
+  end
+  assert(freeze and unfreeze, group .. " must freeze and unfreeze AI")
+end
+
 local settingsSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
 local stormSettings = 0
 for _, step in ipairs(settingsSteps) do
@@ -139,6 +149,30 @@ local failedReason
 rigCtx.fail = function(_, why) failedReason = why end
 steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
 assert(failedReason == "rig not hitched" and rigCtx.state.failedGroup == "#12 spectating with a rig", "reject an uncoupled rig and skip its group")
+
+local aiCommands, teleported, released = {}, nil, {}
+local runner = {getID = function() return 201 end, queueLuaCommand = function(_, cmd) aiCommands[201] = cmd end}
+local cop = {getID = function() return 202 end, queueLuaCommand = function(_, cmd) aiCommands[202] = cmd end}
+local ai = {objects = function() return {{obj = runner, role = "runner", id = 1}, {obj = cop, role = "cop", id = 2}} end,
+  releaseRunner = function() released.runner = true end, releaseCops = function(id) released.cop = id end}
+local savedRequire, savedBe = game.require, game.be
+game.require = function(name) if name == "copsAndRobbers/ai" then return ai end return require(name) end
+player.getID = function() return 99 end
+game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) return id == 201 and runner or id == 202 and cop end}
+game.castRayStatic = function(origin, direction, distance) assert(origin.z == 22 and direction.z == -1 and distance == 100) return 19 end
+game.spawn = {safeTeleport = function(obj, pos, rot) teleported = {obj = obj, pos = pos, rot = rot} end}
+local aiCtx = {state = {}, fail = function(_, why) error(why) end}
+steps[indexOf("#12 daylight sight / freeze AI")].enter(aiCtx)
+assert(teleported.obj == runner and teleported.pos.y == -260 and teleported.pos.z == 3.5 and teleported.rot.y == 1, "position the runner behind the player on the ground")
+assert(aiCommands[201] == 'ai.setMode("disabled") controller.setFreeze(1)' and aiCommands[202] == aiCommands[201], "freeze runner and cops")
+steps.cleanup(aiCtx)
+assert(aiCommands[201] == "controller.setFreeze(0)" and aiCommands[202] == "controller.setFreeze(0)" and released.runner and released.cop == 99, "cleanup restores AI control")
+aiCommands, released = {}, {}
+steps[indexOf("#12 night sight / freeze AI")].enter(aiCtx)
+assert(not aiCommands[201] and aiCommands[202], "night sight freezes only the cops")
+steps[indexOf("#12 night sight / unfreeze AI")].enter(aiCtx)
+assert(released.cop == 99 and not released.runner and not aiCtx.state.frozenAI, "night sight restores cops")
+game.require, game.be, game.spawn = savedRequire, savedBe, nil
 
 local checks, skips, commands = {}, {}, {}
 local elapsed = 0
