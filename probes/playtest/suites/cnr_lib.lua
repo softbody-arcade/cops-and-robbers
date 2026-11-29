@@ -445,9 +445,10 @@ return function(helpers, areas)
   local condition
 
   local function when(cond, fn)
-    condition = cond
+    local outer = condition
+    condition = outer and function(ctx) return outer(ctx) and cond(ctx) end or cond
     fn()
-    condition = nil
+    condition = outer
   end
   local function onSpots() return currentSpots() ~= nil end
   local function noSpots() return currentSpots() == nil end
@@ -766,6 +767,9 @@ return function(helpers, areas)
       end
     end
     when(onSpots, function()
+      poll("wait for release", 15, "Waiting up to 15 seconds for the release, so the game keeps the move.", function(ctx)
+        return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+      end)
       run("place at covered spot", "Placing your car on level 2 of the parking garage, under a roof.", function(ctx) placePlayer(ctx, currentSpots().rainCovered) end)
       settle("settle under cover")
       run("check roof overhead", "Checking that the game sees a roof above your car.", roofCheck("under a roof", true))
@@ -777,6 +781,9 @@ return function(helpers, areas)
     when(onSpots, function()
       practice("cop", false)
       go()
+      poll("wait for release", 15, "Waiting up to 15 seconds for the release, so the game keeps the move.", function(ctx)
+        return ctx.state.releaseSeen and ctx.state.panel.phase == "running"
+      end)
       run("place at open spot", "Placing your car outside the garage, in the open, right after GO so the game keeps the move.", function(ctx) placePlayer(ctx, currentSpots().rainOpen) end)
       settle("settle in the open")
       run("check open sky", "Checking that the game sees no roof above your car.", roofCheck("open sky", false))
@@ -1288,9 +1295,10 @@ return function(helpers, areas)
       end)
     legRound("wall", "wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
       "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
-        local unseen = lastSightState(ctx, "human", ctx.state.sightMark) ~= "in" and sightSince(ctx, "cop human: runner in sight") == nil
-        ctx.check("wall sight", unseen, unseen and "cop human did not see the runner through the embankment"
-          or "cop human saw the runner through the embankment")
+        local reported = lastSightState(ctx, "human") ~= nil
+        local unseen = reported and lastSightState(ctx, "human", ctx.state.sightMark) ~= "in" and sightSince(ctx, "cop human: runner in sight") == nil
+        ctx.check("wall sight", unseen, not reported and "no human sight report arrived in this round"
+          or unseen and "cop human did not see the runner through the embankment" or "cop human saw the runner through the embankment")
       end)
   end
 
@@ -1434,6 +1442,7 @@ return function(helpers, areas)
           local night, spot = ctx.state.night, currentSpots().nightLit
           placeCars(ctx, {{obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = true}})
         end)
+        settle("settle after the turn")
         watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
       end)
     end)

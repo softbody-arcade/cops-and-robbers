@@ -608,7 +608,8 @@ do
     assert(step(name).active(c) == true, name .. " keeps its prompt on other levels")
   end
   for _, name in ipairs({"#12 daylight sight look-back / place at look-back spot", "#12 daylight sight wall / check wall sight",
-      "#73 rain roof / place at covered spot", "#12 helicopter at dusk / place at helicopter spot", "#12 night sight dark / measure night ranges"}) do
+      "#73 rain roof / place at covered spot", "#12 helicopter at dusk / place at helicopter spot", "#12 night sight dark / measure night ranges",
+      "#12 night sight dark / stop round", "#12 night sight dark / unfreeze AI", "#12 night sight lit / stop round"}) do
     assert(step(name).active(c) == false, name .. " is skipped without spots")
   end
   local before = #teleports
@@ -708,6 +709,13 @@ do
   assert(sightLeg("side", {OUT, IN}, "side sight") == false, "out then in is not acquire-then-lose")
   assert(sightLeg("side", {IN}, "side sight") == false, "sight that is never lost fails")
   assert(sightLeg("wall", {}, "wall sight") == true, "no sight behind the wall")
+  do
+    local wc = newCtx()
+    wc.state.sightRows = {}
+    start("#12 daylight sight wall / mark wall sight", wc)
+    start("#12 daylight sight wall / check wall sight", wc)
+    assert(wc.checks["wall sight"] == false, "a wall round without any human sight report cannot pass")
+  end
   assert(sightLeg("wall", {IN}, "wall sight") == false, "sight through the wall fails")
   assert(sightLeg("wall", {}, "wall sight", IN) == false, "sight acquired while settling and never lost fails the wall")
   assert(sightLeg("wall", {OUT}, "wall sight", IN) == false, "sight at the mark that is lost while orbiting still fails the wall")
@@ -746,6 +754,10 @@ do
   assert(before("#12 night sight dark", "go", "place at dark spot, lamps off") and before("#12 night sight lit", "go", "place at lit spot, lamps off"),
     "the dark and the lit spot each get their own round")
   assert(before("#73 rain roof open", "go", "place at open spot"), "the open rain spot gets its own round")
+  assert(before("#73 rain roof", "wait for release", "place at covered spot") and before("#73 rain roof open", "wait for release", "place at open spot"),
+    "the rain placements wait for the actual release")
+  assert(before("#12 night sight lit", "turn the cop toward you", "settle after the turn") and before("#12 night sight lit", "settle after the turn", "lit, lamps off: cop must see"),
+    "the cop's final position is checked after the turn, before the lit check")
   assert(before("#12 night sight", "record night sight lines", "go") and before("#12 night sight dark", "record night sight lines", "go")
     and before("#12 night sight lit", "record night sight lines", "go"), "night recording starts before GO, so earlier sight is known")
   local lastState = steps.lastSightState
