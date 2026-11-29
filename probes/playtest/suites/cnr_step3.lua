@@ -101,20 +101,17 @@ local function cleanup(ctx, continuing)
       end)
     end
     if not tracked and s.truckPose and s.trailerPose then
-      local found, truck, trailer = pcall(restoredRig, s)
+      local found, truck, trailer, matches = pcall(restoredRig, s)
       if not found then
-        ctx.fail("clean up restored rig", tostring(truck))
+        ctx.fail("clean up restored rig", tostring(truck) .. "; remove the test truck and trailer by hand")
       elseif truck then
-        for _, entry in ipairs({{"spawnedTrailerId", trailer}, {"spawnedTruckId", truck}}) do
-          local id = entry[2]:getID()
-          local ok, err = pcall(entry[2].delete, entry[2])
-          if ok then
-            s[entry[1]] = nil
-          else
-            s[entry[1]] = id
-            ctx.fail("clean up restored rig", "vehicle " .. id .. ": " .. tostring(err))
-          end
+        for _, car in ipairs({trailer, truck}) do
+          local id = car:getID()
+          local ok, err = pcall(car.delete, car)
+          if not ok then ctx.fail("clean up restored rig", "could not delete vehicle " .. id .. " (" .. tostring(err) .. "); remove it by hand") end
         end
+      elseif matches > 1 then
+        ctx.fail("clean up restored rig", matches .. " hitched rigs match the test rig's position; remove the test truck and trailer by hand")
       end
     end
   end
@@ -249,13 +246,18 @@ function restoredRig(s)
   local function owned(car)
     return not own or own(car:getID()) == true
   end
+  local foundTruck, foundTrailer, count = nil, nil, 0
   for i = 0, be:getObjectCount() - 1 do
     local truck = be:getObject(i)
     if matches(truck, s.truckPose) and owned(truck) then
       local trailer = trailerOf(truck)
-      if trailer and matches(trailer, s.trailerPose) and owned(trailer) then return truck, trailer end
+      if trailer and matches(trailer, s.trailerPose) and owned(trailer) then
+        foundTruck, foundTrailer, count = truck, trailer, count + 1
+      end
     end
   end
+  if count == 1 then return foundTruck, foundTrailer, 1 end
+  return nil, nil, count
 end
 
 local function checkPose(ctx, name, car, saved)

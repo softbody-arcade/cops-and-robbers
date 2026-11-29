@@ -299,12 +299,36 @@ rigDeletes = {}
 local failingCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end,
   fail = function(name, why) cleanupFailures[#cleanupFailures + 1] = name .. ": " .. tostring(why) end}
 steps.cleanup(failingCtx)
-assert(#cleanupFailures == 1 and cleanupFailures[1]:find("delete refused", 1, true), "a failed rig deletion is reported")
-assert(failingCtx.state.spawnedTruckId == 101, "the undeleted truck stays tracked for a retry")
 truck.delete = savedTruckDelete
+assert(#cleanupFailures == 1 and cleanupFailures[1]:find("delete refused", 1, true)
+  and cleanupFailures[1]:find("vehicle 101", 1, true) and cleanupFailures[1]:find("by hand", 1, true),
+  "a failed rig deletion names the vehicle to remove by hand")
+assert(rigDeletes[102], "the trailer is still deleted when the truck fails")
+
+local mineTruck = {getID = function() return 501 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(18.5, 0, 2) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[501] = true end}
+local mineTrailer = {getID = function() return 502 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(18.5, -13, 3) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[502] = true end}
+game.MPVehicleGE = {isOwn = function() return true end}
+game.be.getObjectCount = function() return 4 end
+game.be.getObject = function(_, index) return ({[0] = mineTruck, mineTrailer, truck, trailer})[index] end
+game.be.getObjectByID = function(_, id) return ({[101] = truck, [102] = trailer, [501] = mineTruck, [502] = mineTrailer})[id] end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [501] = {trailerId = 502}} end
 rigDeletes = {}
-steps.cleanup(failingCtx)
-assert(rigDeletes[101], "a later cleanup retries the tracked truck")
+local ambiguousFailures = {}
+local ambiguousCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, check = function() end, pass = function() end,
+  fail = function(name, why) ambiguousFailures[#ambiguousFailures + 1] = name .. ": " .. tostring(why) end}
+assert(not inspect.poll(ambiguousCtx) and ambiguousCtx.state.spawnedTruckId == 51, "two matching rigs are never tracked")
+steps.cleanup(ambiguousCtx)
+assert(not next(rigDeletes), "cleanup deletes nothing when two own rigs match the saved poses")
+assert(#ambiguousFailures == 1 and ambiguousFailures[1]:find("by hand", 1, true), "an ambiguous rig is reported for removal by hand")
+game.MPVehicleGE = nil
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+game.core_trailerRespawn.getTrailerData = coupledData
 
 local otherTruck = {getID = function() return 401 end, getJBeamFilename = function() return "us_semi" end,
   getPosition = function() return game.vec3(300, 0, 2) end, getDirectionVector = function() return direction end}
@@ -317,10 +341,16 @@ local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0
 steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(recordCtx)
 assert(recordCtx.state.truckPose.pos.x == 15 and recordCtx.state.trailerPose.pos.y == -13,
   "poses come from the verified spawned rig, not whatever the player drives now")
-game.core_trailerRespawn.getTrailerData = function() return {[401] = {trailerId = 402}} end
-local unhitchedRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end}
-local ok = pcall(steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter, unhitchedRecord)
-assert(not ok and not unhitchedRecord.state.truckPose, "no poses are recorded when the spawned pair is no longer hitched")
+local swapped = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(15, -13, 3) end, getDirectionVector = function() return direction end}
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 103 and swapped or id == 401 and otherTruck or id == 402 and otherTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}, [401] = {trailerId = 402}} end
+local recordFailure
+local wrongRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end,
+  fail = function(_, why) recordFailure = why end}
+steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(wrongRecord)
+assert(recordFailure and recordFailure:find("no longer hitched", 1, true), "a wrong trailer on the spawned truck is reported")
+assert(not wrongRecord.state.truckPose and not wrongRecord.state.trailerPose, "no poses are recorded from a wrong pair")
 game.be.getPlayerVehicle = function() return truck end
 game.core_trailerRespawn.getTrailerData = coupledData
 
