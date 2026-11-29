@@ -26,7 +26,30 @@ local function fakeVehicle(env, id, pos)
   function veh:queueLuaCommand(cmd) self.commands[#self.commands + 1] = cmd end
   function veh:delete() env.objects[self.id] = nil end
   env.objects[id] = veh
+  if env.onVehicle then env.onVehicle(veh) end
   return veh
+end
+
+function fakeLayouts()
+  local name = "/settings/ui_apps/layouts/beammp.uilayout.json"
+  local other = "/settings/ui_apps/layouts/alternate.uilayout.json"
+  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name }
+  L.api = {
+    getCurrentLayout = function() return { filename = L.current, apps = L.disk[L.current].apps, userFileExists = true } end,
+    setCurrentLayout = function() end,
+    getAvailableLayouts = function()
+      return { { filename = name, apps = L.disk[name].apps }, { filename = other, apps = L.disk[other].apps } }
+    end,
+    saveLayout = function(layout)
+      L.disk[layout.filename].apps = layout.apps
+      local last = layout.apps[#layout.apps]
+      if last then L.added[#L.added + 1] = last.placement end
+      return true
+    end,
+    removeApp = function(file, idx0) table.remove(L.disk[file].apps, idx0 + 1); return true end,
+  }
+  L.name, L.other = name, other
+  return L
 end
 
 local function installHandlers(env)
@@ -147,6 +170,8 @@ local function installExtensions(env)
       if instance and instance[hook] then instance[hook](...) end
     end
   end
+  env.engineHook = runHooks
+  function env.unload(name) api.unload(name) end
   function env.tick(seconds, step)
     step = step or 0.1
     for _ = 1, math.max(1, math.floor(seconds / step + 0.5)) do
@@ -162,6 +187,7 @@ end
 
 function bootClient(opts)
   opts = opts or {}
+  if opts.engineFakes and not opts.layouts then opts.layouts = fakeLayouts() end
   local env = { actionFilter = {}, sent = {}, triggers = {}, toasts = {}, objects = {}, replaced = {}, spawned = {}, nextId = 200, removedFiles = {} }
   for name in pairs(package.loaded) do
     if name == "copsAndRobbers" or name:match("^copsAndRobbers/") or name == "arcade" or name:match("^arcade/") then
@@ -380,6 +406,50 @@ function bootClient(opts)
     end
   end
   function env.hud() return env.lastTrigger("CnRHud") end
+  env.layouts = opts.layouts
+  function env.cars(n)
+    env.ownCars = env.ownCars or {}
+    local cars = {}
+    for i = 1, n do
+      env.nextId = env.nextId + 1
+      local veh = fakeVehicle(env, env.nextId, v3(10 * i, 0, 0))
+      env.ownCars[veh.id] = true
+      env.mpVehicles["1-" .. veh.id] = { gameVehicleID = veh.id, isSpawned = true }
+      cars[i] = veh
+    end
+    if cars[1] then env.mpPlayers[1] = { name = "Me", activeVehicleID = "1-" .. cars[1].id } end
+    return cars
+  end
+  function env.drawMinimap() ui_apps_minimap_vehicles.drawOtherVehicles() end
+  function env.pressReset(kind)
+    if kind == "place" then _G.resetGameplay() else spawn.teleportToLastRoad() end
+  end
+  if opts.engineFakes then
+    env.freeCamera = false
+    _G.commands = {
+      setFreeCamera = function() env.freeCamera = true end,
+      setGameCamera = function() env.freeCamera = false end,
+      isFreeCamera = function() return env.freeCamera end,
+    }
+    _G.freeroam_bigMapMode = { teleportToPoi = function() end }
+    _G.core_groundMarkers = { setPath = function(path) env.route = path end }
+    _G.ui_apps_minimap_vehicles = { drawOtherVehicles = function() end }
+    if opts.layouts then opts.layouts.api.resetLayout = opts.layouts.api.resetLayout or function() end end
+    env.fsFiles, env.directories = {}, {}
+    function FS.findFiles(_, dir, pattern)
+      local lua = "^" .. pattern:gsub("[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"):gsub("%*", ".*") .. "$"
+      local found = {}
+      for _, path in ipairs(env.fsFiles) do
+        local parent, name = path:match("^(.*)/([^/]+)$")
+        if parent .. "/" == dir and name:find(lua) then found[#found + 1] = path end
+      end
+      return found
+    end
+    function FS.directoryCreate(_, dir) env.directories[#env.directories + 1] = dir end
+    core_vehicles.attachedCouplers, core_vehicles.vehsCouplerCache = {}, {}
+    core_vehicles.vehsCouplerTags, core_vehicles.vehsCouplerOffset, core_vehicles.couplerTagsOptions = {}, {}, {}
+    _G.gameplay_parking = { getParkedCarsData = function() return {} end }
+  end
   if opts.beforeLoad then opts.beforeLoad(env) end
   extensions.load(opts.entry or "arcade")
   env.M = _G.copsAndRobbers

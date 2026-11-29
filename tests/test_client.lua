@@ -414,28 +414,6 @@ test("a random pick never takes an excluded model or the unicycle", function()
   assertEq(s.model, "bmodel"); assertEq(calls[1], 1)
 end)
 
-local function fakeLayouts()
-  local name = "/settings/ui_apps/layouts/beammp.uilayout.json"
-  local other = "/settings/ui_apps/layouts/alternate.uilayout.json"
-  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name }
-  L.api = {
-    getCurrentLayout = function() return { filename = L.current, apps = L.disk[L.current].apps, userFileExists = true } end,
-    setCurrentLayout = function() end,
-    getAvailableLayouts = function()
-      return { { filename = name, apps = L.disk[name].apps }, { filename = other, apps = L.disk[other].apps } }
-    end,
-    saveLayout = function(layout)
-      L.disk[layout.filename].apps = layout.apps
-      local last = layout.apps[#layout.apps]
-      if last then L.added[#L.added + 1] = last.placement end
-      return true
-    end,
-    removeApp = function(file, idx0) table.remove(L.disk[file].apps, idx0 + 1); return true end,
-  }
-  L.name, L.other = name, other
-  return L
-end
-
 local function names(L)
   local list = {}
   for _, a in ipairs(L.disk[L.name].apps) do list[#list + 1] = a.appName end

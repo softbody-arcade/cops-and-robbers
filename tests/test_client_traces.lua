@@ -228,3 +228,257 @@ test("unload", function()
   for _, line in ipairs(duringBlend) do midRound[#midRound + 1] = line end
   clientTraceCompare("unload", midRound)
 end)
+
+local function commandScenario(effects)
+  return {
+    entry = entry,
+    effects = effects,
+    steps = function(env)
+      env.veh:queueLuaCommand("first()")
+      env.veh:queueLuaCommand("second()")
+    end,
+  }
+end
+
+local function count(lines, fragment)
+  local n = 0
+  for _, line in ipairs(lines) do
+    if line:find(fragment, 1, true) then n = n + 1 end
+  end
+  return n
+end
+
+test("full effects record a vehicle command with a stable car label", function()
+  local lines = clientTraceRun(commandScenario("full"))
+  local first = effect(lines, 'veh:queueLuaCommand "car#1" "first()"')
+  effect(lines, 'veh:queueLuaCommand "car#1" "second()"', first)
+end)
+
+test("conditions effects ignore vehicle commands", function()
+  local lines = clientTraceRun(commandScenario())
+  assertEq(count(lines, "veh:queueLuaCommand"), 0)
+  assertEq(count(clientTraceRun(commandScenario("conditions")), "veh:queueLuaCommand"), 0)
+end)
+
+test("an unknown effect set is refused", function()
+  local ok, err = pcall(clientTraceRun, commandScenario("everything"))
+  assertEq(ok, false)
+  assert(tostring(err):find("everything", 1, true), tostring(err))
+end)
+
+test("a vehicle is a car label and a quaternion shows its data fields", function()
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      local pose = { pos = vec3(1, 2, 3), rot = quatFromDir(vec3(0, 1, 0), vec3(0, 0, 1)), vehicle = env.veh }
+      core_vehicles.replaceVehicle("pickup", pose)
+      core_vehicles.spawnNewVehicle("pickup", { pos = vec3(0, 0, 0) })
+      be:enterVehicle(0, env.veh)
+      pcall(be.enterVehicle, be, 0, nil)
+    end,
+  })
+  local replace = effect(lines, 'core_vehicles.replaceVehicle "pickup"')
+  assertEq(lines[replace],
+    'core_vehicles.replaceVehicle "pickup" {["pos"]={["x"]=1.0000,["y"]=2.0000,["z"]=3.0000},'
+    .. '["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},'
+    .. '["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["vehicle"]="car#1"}')
+  effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', replace)
+  local seat = effect(lines, 'be:enterVehicle 0.0000 "car#1"', replace)
+  effect(lines, 'be:enterVehicle 0.0000 "missing"', seat)
+end)
+
+test("the real reset hooks are recorded", function()
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      setup(env, nil, "prep")
+      roundEnd(env)
+    end,
+  })
+  local replaced = {}
+  for _, path in ipairs({ "resetGameplay", "spawn.teleportToLastRoad", "freeroam_bigMapMode.teleportToPoi" }) do
+    replaced[path] = effect(lines, 'replace "' .. path .. '"')
+  end
+  local lastReplace = math.max(replaced.resetGameplay, replaced["spawn.teleportToLastRoad"],
+    replaced["freeroam_bigMapMode.teleportToPoi"])
+  for path, at in pairs(replaced) do
+    assert(at <= lastReplace)
+    effect(lines, 'restore "' .. path .. '"', lastReplace)
+    assertEq(count(lines, 'replace "' .. path .. '"'), 1)
+    assertEq(count(lines, 'restore "' .. path .. '"'), 1)
+  end
+end)
+
+test("the reset drivers call the hooks a round installs", function()
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      setup(env, nil, "prep")
+      env.pressReset("place")
+      env.pressReset("road")
+      env.engineHook("onUpdate", 0.1)
+    end,
+  })
+  effect(lines, 'core_input_actionFilter.setGroup "cnr_locked"')
+  effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_locked" true')
+end)
+
+test("the minimap iterator swap is recorded", function()
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      env.fire("cnr_roundSetup", {
+        role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+        phase = "prep", runnerPos = { x = 0, y = 0, z = 0 },
+      })
+      env.mpVehicles["1-100"] = { gameVehicleID = 100, isSpawned = true }
+      env.mpVehicles["2-0"] = { gameVehicleID = 300, isSpawned = true }
+      env.fire("cnr_roundCars", { keys = { "1-100", "2-0" } })
+      env.tick(1.2)
+      env.drawMinimap()
+    end,
+  })
+  local tag = effect(lines, 'hideNametag "2-0" true')
+  local swap = effect(lines, 'replace "activeVehiclesIterator"', tag)
+  effect(lines, 'restore "activeVehiclesIterator"', swap)
+end)
+
+test("conditions effects leave the engine fakes off", function()
+  clientTraceRun({
+    entry = entry,
+    steps = function(env)
+      assertEq(rawget(_G, "commands"), nil)
+      assertEq(rawget(_G, "freeroam_bigMapMode"), nil)
+      assertEq(rawget(_G, "ui_apps_minimap_vehicles"), nil)
+      assertEq(rawget(_G, "core_groundMarkers"), nil)
+      assertEq(rawget(_G, "ui_appLayouts"), nil)
+      assertEq(FS.findFiles, nil)
+    end,
+  })
+end)
+
+test("scenario.boot turns the layout fake on without the full set", function()
+  local L = fakeLayouts()
+  clientTraceRun({
+    entry = entry,
+    boot = { layouts = L },
+    steps = function(env)
+      assertEq(env.layouts, L)
+      assertEq(ui_appLayouts, L.api)
+    end,
+  })
+end)
+
+test("the full set records layouts, files, traffic and the route", function()
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      assert(env.layouts and ui_appLayouts and commands and core_groundMarkers and gameplay_parking)
+      assertEq(commands.isFreeCamera(), false)
+      commands.setFreeCamera()
+      assertEq(commands.isFreeCamera(), true)
+      commands.setGameCamera()
+      assertEq(commands.isFreeCamera(), false)
+      core_groundMarkers.setPath(nil)
+      ui_appLayouts.setCurrentLayout("x")
+      ui_appLayouts.resetLayout("x")
+      ui_appLayouts.saveLayout({ filename = env.layouts.name, apps = {} })
+      jsonWriteFile("/a.json", { v = 1 })
+      writeFile("/b.txt", "text")
+      FS:directoryCreate("/dir")
+      assertEq(FS:findFiles("/dir/", "*.dae", 0, true, false)[1], nil)
+      FS:removeFile("/dir/x.dae")
+      gameplay_traffic.spawnTraffic(1, {})
+      gameplay_traffic.setTrafficVars({ a = 1 })
+      gameplay_traffic.removeTraffic(1)
+      gameplay_traffic.deleteVehicles()
+      extensions.hook("onFilesChanged", {})
+      env.cars(2)
+      local own = MPVehicleGE.getOwnMap()
+      local n = 0
+      for _ in pairs(own) do n = n + 1 end
+      assert(n >= 3, n)
+      commands.setFreeCamera()
+      env.unload(entry)
+    end,
+  })
+  for _, fragment in ipairs({
+    "commands.setFreeCamera", "commands.setGameCamera", "core_groundMarkers.setPath nil",
+    'ui_appLayouts.setCurrentLayout "x"', 'ui_appLayouts.resetLayout "x"', "ui_appLayouts.saveLayout {",
+    'jsonWriteFile "/a.json" {["v"]=1.0000}', 'writeFile "/b.txt" "text"', 'FS:directoryCreate "/dir"',
+    'FS:removeFile "/dir/x.dae"', "gameplay_traffic.spawnTraffic 1.0000", "gameplay_traffic.setTrafficVars {",
+    "gameplay_traffic.removeTraffic 1.0000", "gameplay_traffic.deleteVehicles", 'extensions.hook "onFilesChanged"',
+  }) do
+    effect(lines, fragment)
+  end
+end)
+
+local function probeRun(value, dir, body)
+  local path = dir .. "/probe.lua"
+  local probe = assert(io.open(path, "wb"))
+  probe:write('dofile("tests/client_trace.lua")\n', body, "\n")
+  assert(probe:close())
+  local status = os.execute((value and ("RECORD_CLIENT_TRACES=" .. value .. " ") or "")
+    .. "CLIENT_TRACE_DIR=" .. dir .. "/out lua tests/run.lua " .. path .. " >/dev/null 2>&1")
+  return status == true or status == 0
+end
+
+local function readAll(path)
+  local file = io.open(path, "rb")
+  if not file then return nil end
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+
+local function tempDir()
+  local dir = os.tmpname()
+  os.remove(dir)
+  assert(os.execute("mkdir -p " .. dir .. "/out"))
+  return dir
+end
+
+local WRITE_3B = 'test("w", function() clientTraceCompare("3b_probe", { "a", "b" }) end)'
+
+test("recording refuses a value other than 3b", function()
+  local dir = tempDir()
+  local accepted = probeRun("1", dir, WRITE_3B)
+  local written = readAll(dir .. "/out/3b_probe.txt")
+  os.execute("rm -rf " .. dir)
+  assertEq(accepted, false)
+  assertEq(written, nil)
+end)
+
+test("recording 3b writes a 3b file into CLIENT_TRACE_DIR", function()
+  local dir = tempDir()
+  local accepted = probeRun("3b", dir, WRITE_3B)
+  local written = readAll(dir .. "/out/3b_probe.txt")
+  local stray = readAll("tests/client_traces/3b_probe.txt")
+  os.execute("rm -rf " .. dir)
+  assertEq(accepted, true)
+  assertEq(written, "a\nb\n")
+  assertEq(stray, nil)
+end)
+
+test("3b recording never rewrites an earlier file", function()
+  local before = readAll("tests/client_traces/clear_day.txt")
+  local dir = tempDir()
+  local accepted = probeRun("3b", dir,
+    'test("w", function() clientTraceCompare("clear_day", { "changed" }) end)')
+  os.execute("rm -rf " .. dir)
+  assertEq(accepted, false)
+  assertEq(readAll("tests/client_traces/clear_day.txt"), before)
+end)
+
+test("replaying a 3b file compares against CLIENT_TRACE_DIR", function()
+  local dir = tempDir()
+  assertEq(probeRun("3b", dir, WRITE_3B), true)
+  assertEq(probeRun(nil, dir, WRITE_3B), true)
+  assertEq(probeRun(nil, dir, 'test("w", function() clientTraceCompare("3b_probe", { "a", "c" }) end)'), false)
+  os.execute("rm -rf " .. dir)
+end)
