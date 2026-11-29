@@ -793,12 +793,17 @@ do
     return nc
   end
   c = nightCtx()
+  assert(before("#12 night sight dark", "place at dark spot, lamps off", "measure night ranges"),
+    "the runner is placed right after release, before the slow measurement, so the game keeps the move")
+  start("#12 night sight dark / place at dark spot, lamps off", c)
+  local dk = spots.nightDark
+  assert(near(playerCar.pos.x, dk.x) and near(playerCar.pos.y, dk.y), "runner placed at the dark spot first")
   start("#12 night sight dark / measure night ranges", c)
   assert(indexBegun and indexDone, "the streetlight index is completed before measuring, so a fresh round sees the lamp")
   assert(c.state.night and c.state.night.distance == 125 and c.state.night.copId == 2, "choose the cop distance")
-  assert(step("#12 night sight dark / place at dark spot, lamps off").active(c), "night steps run when a distance exists")
-  start("#12 night sight dark / place at dark spot, lamps off", c)
-  local dk = spots.nightDark
+  assert(step("#12 night sight dark / place the cop").active(c), "night steps run when a distance exists")
+  start("#12 night sight dark / place the cop", c)
+  assert(c.state.placedTargets[playerCar.getID()] and c.state.placedTargets[copCar.getID()], "settling checks both the runner and the cop")
   local copDistance = flat(copCar.pos, playerCar.pos)
   assert(near(playerCar.pos.x, dk.x) and math.abs(copDistance - 125) < 0.01, "cop 125 m from the runner")
   local dn = math.sqrt(dk.dx ^ 2 + dk.dy ^ 2)
@@ -871,7 +876,7 @@ do
   lampBonus = 0
   start("#12 night sight dark / measure night ranges", c)
   assert(c.state.night == nil and c.skips["night sight checks"] and c.skips["night sight checks"]:find("no gap", 1, true), "no gap: recorded as a skip")
-  assert(step("#12 night sight dark / place at dark spot, lamps off").active(c) == false, "night steps are skipped without a gap")
+  assert(step("#12 night sight dark / place the cop").active(c) == false, "night steps are skipped without a gap")
   lampBonus = 50
   c = nightCtx()
   blocked = true

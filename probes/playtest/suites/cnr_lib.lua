@@ -369,6 +369,11 @@ local function placeCars(ctx, list)
   for _, item in ipairs(list) do
     local pos, dir = groundPose(item.spot, item.ahead, item.reversed)
     local rotation = quatFromDir(dir, vec3(0, 0, 1))
+    if item.keep then
+      ctx.state.placed[#ctx.state.placed + 1] = item.obj:getID()
+      ctx.state.placedTargets[item.obj:getID()] = pos
+      goto continue
+    end
     local player = be:getPlayerVehicle(0)
     local isPlayer = player and player:getID() == item.obj:getID()
     if spawn and spawn.safeTeleport and not isPlayer then
@@ -378,6 +383,7 @@ local function placeCars(ctx, list)
     end
     ctx.state.placed[#ctx.state.placed + 1] = item.obj:getID()
     ctx.state.placedTargets[item.obj:getID()] = pos
+    ::continue::
   end
 end
 
@@ -1359,6 +1365,10 @@ return function(helpers, areas)
     group = "#12 night sight dark"
     when(onSpots, function()
       nightRound(function()
+        run("place at dark spot, lamps off", "Placing you in the dark with your lamps off, right after release so the game keeps the move.", function(ctx)
+          placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = currentSpots().nightDark}})
+          lamps(false)
+        end)
         run("measure night ranges", "Computing how far a cop sees in the dark and under a streetlight, and choosing a cop distance.", function(ctx)
           local s, spots = ctx.state, currentSpots()
           s.night = nil
@@ -1393,9 +1403,10 @@ return function(helpers, areas)
           ctx.note(string.format("Night ranges: %s; cop placed %.0f m from the runner.", detail, distance))
         end)
         when(onNight, function()
-          run("place at dark spot, lamps off", "Placing you in the dark with your lamps off and the frozen cop facing you, right after release.", function(ctx)
-            placeNight(ctx, "nightDark")
-            lamps(false)
+          run("place the cop", "Placing the frozen cop down the road, facing you.", function(ctx)
+            local night, spot = ctx.state.night, currentSpots().nightDark
+            placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot, keep = true},
+              {obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = true}})
           end)
           settle("settle at dark spot")
           waitSightOut("wait until the cop lost sight", nightCop)
