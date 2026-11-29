@@ -41,7 +41,7 @@ local function loadSuite(name, env)
   return factory(helpers)
 end
 
-for _, name in ipairs({"cnr_step3", "cnr_71"}) do
+for _, name in ipairs({"cnr_step3", "cnr_71", "cnr_110_gaps"}) do
   local function unexpected(_, key)
     error(name .. " accessed global " .. key .. " while loading")
   end
@@ -605,4 +605,256 @@ start.enter(ctx)
 emit("cnr_notice", {msg = "first notice", tone = "warn"})
 emit("cnr_panelReply", {text = "later reply", tone = "info"})
 assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
+
+local function gapWorld(client)
+  local fakeG = {CNR_110_CLIENT = client}
+  local world = {G = fakeG, own = {[1] = true}, readings = {signal = 0, orig = false}, existing = {[10] = true, [42] = true},
+    seat = nil, removed = {}, queued = {}, switching = false, spot = nil, free = false, ownMap = {}, vehicles = {}}
+  world.game = setmetatable({
+    _G = fakeG,
+    be = {
+      getPlayerVehicle = function() local id = world.seat return id and {getID = function() return id end} or nil end,
+      getObjectByID = function(_, id)
+        if not world.existing[id] then return nil end
+        return {getID = function() return id end, queueLuaCommand = function(_, cmd)
+          world.queued[#world.queued + 1] = cmd
+          local key = cmd:match('"(%w+)"')
+          local value = cmd:find("cnrOrig", 1, true) and world.readings.orig or world.readings.signal
+          fakeG.cnr110Reply(id, key, value)
+        end}
+      end,
+    },
+    gameplay_traffic = {removeTraffic = function(id) world.removed[#world.removed + 1] = id end,
+      getTrafficData = function() return world.traffic or {} end},
+    MPVehicleGE = {isOwn = function(id) return world.own[id] == true end,
+      getOwnMap = function() return world.ownMap end, getVehicles = function() return world.vehicles end},
+    MPConfig = {getNickname = function() return "Driver" end},
+    commands = {isFreeCamera = function() return world.free end},
+    settings = {getValue = function(key) return world.switching end, setValue = function(key, value) world.switching = value end},
+    jsonDecode = function(value) return value end,
+    require = function(name)
+      if name == "copsAndRobbers/spectator" then return {spot = function() return world.spot end, parked = function() return false end} end
+      if name == "copsAndRobbers/traffic" then return {roundCarOwners = function() return {["5"] = world.runnerKey} end} end
+      error("unexpected require " .. name)
+    end,
+  }, {__index = _G})
+  return world
+end
+
+local function gapCtx()
+  local ctx = {state = {}, t = 0, notes = {}, checks = {}, passes = {}, fails = {}, sent = {}, listeners = {}, started = 0}
+  ctx.note = function(text) ctx.notes[#ctx.notes + 1] = text end
+  ctx.check = function(name, ok, detail) ctx.checks[#ctx.checks + 1] = {name = name, ok = ok, detail = detail} end
+  ctx.pass = function(name, detail) ctx.passes[#ctx.passes + 1] = name end
+  ctx.fail = function(name, why) ctx.fails[#ctx.fails + 1] = tostring(name) .. ": " .. tostring(why) end
+  ctx.skip = function() end
+  ctx.say = function() end
+  ctx.send = function(channel, payload) ctx.sent[#ctx.sent + 1] = {channel = channel, payload = payload} end
+  ctx.listen = function(event, fn) ctx.listeners[event] = fn end
+  ctx.elapsed = function() return ctx.t - ctx.started end
+  return ctx
+end
+
+local function gapStep(steps, name)
+  for _, step in ipairs(steps) do if step.name == name then return step end end
+  error("missing gap step " .. name)
+end
+
+local function drive(step, ctx, seconds)
+  ctx.started = ctx.t
+  if step.enter then step.enter(ctx) end
+  local limit = ctx.t + (seconds or step.timeout or 10)
+  while ctx.t <= limit do
+    if not step.poll or step.poll(ctx) then return true end
+    ctx.t = ctx.t + 0.5
+  end
+  if step.onTimeout then step.onTimeout(ctx) end
+  return false
+end
+
+local function hasNote(ctx, text)
+  for _, note in ipairs(ctx.notes) do if note:find(text, 1, true) then return true end end
+  return false
+end
+
+do
+  local seenSides = {}
+  for _, side in ipairs({"first", "second"}) do
+    local world = gapWorld(side == "second" and "second" or nil)
+    local suite = loadSuite("cnr_110_gaps", world.game)
+    local strict = setmetatable({}, {__index = function(_, key) error("a skipped step used ctx." .. key) end})
+    local skipped = 0
+    for _, step in ipairs(suite) do
+      assert(step.side == nil or step.side == "first" or step.side == "second", step.name .. " has a bad side")
+      if step.side then seenSides[step.side] = true end
+      if step.side and step.side ~= side then
+        skipped = skipped + 1
+        step.enter(strict)
+        assert(step.poll(strict) == true, step.name .. " must finish at once on the other client")
+        if step.onTimeout then step.onTimeout(strict) end
+      end
+    end
+    assert(skipped > 0, "the " .. side .. " client skips steps of the other client")
+  end
+  assert(seenSides.first and seenSides.second, "gaps: both clients have steps")
+end
+
+do
+  local world = gapWorld(nil)
+  local suite = loadSuite("cnr_110_gaps", world.game)
+  local ctx = gapCtx()
+  gapStep(suite, "setup / client").enter(ctx)
+  world.seat = 42
+  ctx.state.gap.c1 = {car = 42}
+  assert(not drive(gapStep(suite, "check 1 / press the light-bar key"), ctx), "the light bar never lights")
+  drive(gapStep(suite, "check 1 / observe"), ctx, 5)
+  assert(hasNote(ctx, "inconclusive"), "an unmet precondition is a NOTE with inconclusive")
+  assert(#ctx.checks == 0 and #ctx.passes == 0 and #ctx.fails == 0, "an unmet precondition is never a result")
+
+  world.readings.signal = 1
+  local met = gapCtx()
+  gapStep(suite, "setup / client").enter(met)
+  met.state.gap.c1 = {car = 42}
+  assert(drive(gapStep(suite, "check 1 / press the light-bar key"), met), "a lit light bar meets the precondition")
+  assert(met.state.gap.c1.met, "the precondition is recorded")
+  met.state.gap.c1.atEnd, met.state.gap.c1.endAt = 1, 0
+  assert(drive(gapStep(suite, "check 1 / observe"), met, 10), "the observation concludes")
+  assert(#met.checks == 1 and met.checks[1].ok == false, "a light bar still lit after the round fails the check")
+  assert(met.checks[1].detail:find("42", 1, true), "the check names the car")
+  world.readings.signal = 0
+end
+
+do
+  local world = gapWorld("second")
+  local suite = loadSuite("cnr_110_gaps", world.game)
+  local ctx = gapCtx()
+  local original = world.game.gameplay_traffic.removeTraffic
+  gapStep(suite, "setup / client").enter(ctx)
+  gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
+  assert(world.game.gameplay_traffic.removeTraffic ~= original, "removeTraffic is wrapped")
+  world.game.gameplay_traffic.removeTraffic(7)
+  world.game.gameplay_traffic.removeTraffic(1)
+  local calls = ctx.state.gap.removeCalls
+  assert(#calls == 2 and calls[1].id == 7 and calls[1].own == false, "another player's car is recorded as not own")
+  assert(calls[2].id == 1 and calls[2].own == true, "the player's own car is recorded as own")
+  assert(world.removed[1] == 7 and world.removed[2] == 1, "the wrapped function still runs")
+  suite.cleanup(ctx)
+  assert(world.game.gameplay_traffic.removeTraffic == original, "cleanup restores removeTraffic")
+  assert(world.G.cnr110Reply == nil, "cleanup removes the reply global")
+end
+
+do
+  local world = gapWorld(nil)
+  local suite = loadSuite("cnr_110_gaps", world.game)
+  local ctx = gapCtx()
+  gapStep(suite, "setup / client").enter(ctx)
+  local g = ctx.state.gap
+  g.c4 = {first = 10, switched = true, second = 11}
+  drive(gapStep(suite, "check 4 / observe"), ctx, 5)
+  assert(hasNote(ctx, "inconclusive") and #ctx.checks == 0, "no cnrOrig reading before the seat change is inconclusive")
+
+  local seat = gapCtx()
+  gapStep(suite, "setup / client").enter(seat)
+  seat.state.gap.c4 = {first = 10, patchSeen = true}
+  drive(gapStep(suite, "check 4 / observe"), seat, 5)
+  assert(hasNote(seat, "inconclusive") and #seat.checks == 0, "no seat change is inconclusive")
+
+  local done = gapCtx()
+  gapStep(suite, "setup / client").enter(done)
+  done.state.gap.c4 = {first = 10, patchSeen = true, switched = true, second = 11}
+  world.readings.orig, world.readings.signal = true, 0
+  assert(drive(gapStep(suite, "check 4 / observe"), done, 5), "check 4 concludes")
+  local byName = {}
+  for _, c in ipairs(done.checks) do byName[c.name] = c end
+  assert(byName["check 4 recovery patch after the round"].ok == false, "a patch left on the first car fails")
+  assert(byName["check 4 light bar after the round"].ok == true, "a dark light bar passes")
+  world.existing[10] = nil
+  local gone = gapCtx()
+  gapStep(suite, "setup / client").enter(gone)
+  gone.state.gap.c4 = {first = 10, patchSeen = true, switched = true, second = 11}
+  drive(gapStep(suite, "check 4 / observe"), gone, 5)
+  assert(hasNote(gone, "inconclusive") and #gone.checks == 0, "a deleted first car is inconclusive")
+  world.existing[10] = true
+end
+
+do
+  local world = gapWorld(nil)
+  local suite = loadSuite("cnr_110_gaps", world.game)
+  local ctx = gapCtx()
+  local original = world.game.gameplay_traffic.removeTraffic
+  gapStep(suite, "setup / client").enter(ctx)
+  gapStep(suite, "check 3a / allow switching into traffic cars").enter(ctx)
+  assert(world.switching == true, "traffic switching is on for the check")
+  world.game.gameplay_traffic.removeTraffic = function() end
+  ctx.state.gap.round = true
+  local changed = ctx.state.gap.changed
+  changed.trafficPerPlayer = true
+  ctx.state.gap.saved = {trafficPerPlayer = 0}
+  ctx.state.panel = {phase = "running"}
+  suite.cleanup(ctx)
+  assert(world.switching == false, "cleanup restores trafficEnableSwitching")
+  assert(#ctx.fails == 0, "cleanup does not fail: " .. table.concat(ctx.fails, "; "))
+  local stopped, restored
+  for _, sent in ipairs(ctx.sent) do
+    if sent.payload.action == "command" and sent.payload.text == "stop" then stopped = true end
+    if sent.payload.action == "settings" and sent.payload.values.trafficPerPlayer == 0 then restored = true end
+  end
+  assert(stopped, "cleanup stops the round")
+  assert(restored, "cleanup restores the changed host settings")
+  suite.cleanup(gapCtx())
+end
+
+do
+  local function watched(options)
+    local world = gapWorld("second")
+    world.runnerKey = "5-1"
+    world.vehicles = {["5-1"] = {gameVehicleID = 77}}
+    world.existing[77] = true
+    world.spot = options.spot
+    world.ownMap = options.ownMap or {}
+    local suite = loadSuite("cnr_110_gaps", world.game)
+    local ctx = gapCtx()
+    gapStep(suite, "setup / client").enter(ctx)
+    gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
+    local watch = gapStep(suite, "check 2 / watch the round")
+    ctx.started = ctx.t
+    watch.enter(ctx)
+    world.seat = 77
+    ctx.t = 1
+    assert(not watch.poll(ctx))
+    ctx.listeners.cnr_spectate({runnerId = 5})
+    world.game.gameplay_traffic.removeTraffic(77)
+    ctx.t = 5
+    assert(not watch.poll(ctx))
+    ctx.listeners.cnr_roundEnd({})
+    world.seat, world.free = nil, not options.stuck
+    if options.stuck then world.seat = 77 end
+    ctx.t = 6
+    assert(not watch.poll(ctx), "wait two seconds after the round end")
+    ctx.t = 7.5
+    assert(watch.poll(ctx), "the watch ends two seconds after the round end")
+    gapStep(suite, "check 2 / observe").enter(ctx)
+    gapStep(suite, "check 3b / observe").enter(ctx)
+    return ctx, world
+  end
+  local ctx = watched({})
+  local byName = {}
+  for _, c in ipairs(ctx.checks) do byName[c.name] = c end
+  assert(byName["check 2 seat after the round"] and byName["check 2 seat after the round"].ok == true, "free camera after the round passes")
+  assert(byName["check 3b removeTraffic targets"] and byName["check 3b removeTraffic targets"].ok == false, "removeTraffic on the runner's car fails check 3b")
+  assert(byName["check 3b removeTraffic targets"].detail:find("77", 1, true), "check 3b names the target")
+
+  local stuck = watched({stuck = true})
+  local stuckCheck
+  for _, c in ipairs(stuck.checks) do if c.name == "check 2 seat after the round" then stuckCheck = c end end
+  assert(stuckCheck and stuckCheck.ok == false, "still sitting in the runner's car fails check 2")
+
+  local parked = watched({spot = {1, 2, 3}})
+  assert(hasNote(parked, "inconclusive"), "a recorded parking spot is inconclusive")
+  for _, c in ipairs(parked.checks) do assert(c.name ~= "check 2 seat after the round", "no check 2 result when it is inconclusive") end
+
+  local owner = watched({ownMap = {[3] = {}}})
+  assert(hasNote(owner, "inconclusive"), "own cars at spectator entry are inconclusive")
+end
+
 print("playtest suite shapes and regressions passed")

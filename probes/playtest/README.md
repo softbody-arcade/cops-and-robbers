@@ -22,6 +22,16 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
 
 `cnr_71` checks the host panel and setting save, leaderboard updates, a named runner's round, automatic scheduling and an AI practice catch. Stay still during the catch check.
 
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_110_gaps")
+```
+
+```lua
+CNR_110_CLIENT = "second"; extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_110_gaps")
+```
+
+`cnr_110_gaps` checks four cleanup gaps on the current code (light bar, seat, `isTraffic` and the recovery patch) and records each check's precondition and observation. An unmet precondition gives a NOTE containing "inconclusive", never a pass. Run the first line on the maintainer's client, the runner, and the second line on a second client, the cop who rejoins as a late joiner. Every step skips itself on the client it isn't for. Start both: the runner's client starts a normal round with its own nickname as runner, so the second client must be a participant. After vehicle selection the second client leaves, rejoins and runs its console line, then cycles to the runner's car. When it watches that car, press New car in the host panel on the runner's client. The suite then goes through GO, a short hold and the round end, and the second client reports checks 2 and 3b. The runner's client then runs the single-client checks 1, 3a and 4 in practice rounds, asking you to press your light-bar key, to switch into a lobby traffic car and to switch cars.
+
 Read PASS, FAIL, SKIP and NOTE lines in `settings/arcade-playtest/<suite>.txt` under the current user folder or look for `arcade-playtest` in `beamng.log`. The runner calls `steps.cleanup(ctx)` once at the end of every run, including an external stop, abort, fatal failure or runner unload. Use `arcadePlaytest.stop()` when the GE console is available. After an interrupted run, check the original settings recorded in the results.
 
 Remove the installed runner, app and suites with the same arcade-base checkout.
