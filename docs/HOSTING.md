@@ -22,9 +22,7 @@ repair in place. Load home and Recover to last road repair the runner in place a
 ## Upgrade an existing server
 
 Overlay the packaged client ZIP and server plugin files. Keep the server's existing `config.json` and `data/`
-inside `Resources/Server/CopsAndRobbers/`. For a local upgrade with `make install-local`, copy the installed
-`config.json` to `server/CopsAndRobbers/config.json` in a disposable checkout before running the target, so the
-package includes the local settings.
+inside `Resources/Server/CopsAndRobbers/`.
 
 ## Host panel
 

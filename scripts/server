@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+local_dir="$root/.localserver"
+test_dir="$root/.testserver"
+active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
+case ${1:-} in
+  start|start-test)
+    if [[ $1 == start && ${SHA+x} ]]; then echo 'start always runs the latest release; use start-test for a commit' >&2; exit 1; fi
+    if [[ $1 == start-test && ${SHA+x} && -z $SHA ]]; then echo 'SHA is empty' >&2; exit 1; fi
+    if [[ -n ${PLAYTEST:-} && $PLAYTEST != 1 ]]; then echo "PLAYTEST must be 1 or unset." >&2; exit 1; fi
+    if [[ ${PLAYTEST:-} == 1 && -z ${ARCADE_BASE:-} ]]; then
+      echo 'PLAYTEST=1 requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1
+    fi
+    if [[ ${PLAYTEST:-} == 1 && ! -x $ARCADE_BASE/probes/playtest/install.sh ]]; then
+      echo 'PLAYTEST requires an executable arcade-base probes/playtest/install.sh.' >&2; exit 1
+    fi
+    if [[ $1 == start ]]; then
+      dir=$local_dir; other=$test_dir; unit=cnr-localserver; other_unit=cnr-testserver
+    else
+      dir=$test_dir; other=$local_dir; unit=cnr-testserver; other_unit=cnr-localserver
+    fi
+    if active "$other_unit"; then echo "$other_unit is running; run make stop first." >&2; exit 1; fi
+    mkdir -p "$dir"
+    for file in BeamMP-Server ServerConfig.toml; do
+      if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
+    done
+    if [[ ! -f $dir/BeamMP-Server || ! -f $dir/ServerConfig.toml ]]; then
+      echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
+    fi
+    cd "$root"
+    fetch_releases() {
+      git fetch --quiet --force --prune --no-tags origin '+refs/heads/main:refs/cnr-server/main' '+refs/tags/v*:refs/cnr-server/tags/v*'
+    }
+    if [[ $1 == start ]]; then
+      fetch_releases
+      ref=$(git for-each-ref --merged refs/cnr-server/main --sort=-version:refname --format='%(refname)' 'refs/cnr-server/tags/v[0-9]*' | sed -n '1p')
+      [[ -n $ref ]] || { echo 'No release tag found on origin/main.' >&2; exit 1; }
+    elif [[ -n ${SHA:-} ]]; then
+      sha=${SHA,,}
+      if [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+        [[ $(git cat-file -t "$sha" 2>/dev/null) == commit ]] || { echo 'SHA must be the ID of a commit.' >&2; exit 1; }
+        ref=$sha
+      elif [[ $SHA =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+        fetch_releases
+        git show-ref --verify --quiet "refs/cnr-server/tags/$SHA" || { echo "Tag $SHA is not a release tag on origin; use the reviewed full commit ID." >&2; exit 1; }
+        ref=$(git rev-parse --verify --end-of-options "refs/cnr-server/tags/$SHA^{commit}") || { echo 'Invalid SHA.' >&2; exit 1; }
+        git merge-base --is-ancestor "$ref" refs/cnr-server/main || { echo "Tag $SHA is not a release on origin/main; use the reviewed full commit ID." >&2; exit 1; }
+      else
+        echo 'SHA must be a full 40-character commit ID or a v* release tag on origin/main.' >&2; exit 1
+      fi
+    else
+      git fetch --quiet origin develop
+      ref=refs/remotes/origin/develop
+    fi
+    snapshot=$(mktemp -d)
+    trap 'rm -rf "$snapshot"' EXIT
+    git archive -- "$ref" | tar -xf - -C "$snapshot"
+    installed="$dir/Resources/Server/CopsAndRobbers/config.json"
+    if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
+    make -C "$snapshot" package
+    if [[ ${PLAYTEST:-0} == 1 && ! -d $snapshot/probes/playtest/suites ]]; then
+      echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
+    fi
+    if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
+      echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
+    fi
+    if active "$unit"; then systemctl --user stop "$unit"; fi
+    trap 'echo "Server is down; run make $1 to restart it after resolving the error." >&2' ERR
+    make -C "$snapshot" -f "$root/Makefile" -o package install-server SERVER="$dir"
+    if [[ ${PLAYTEST:-0} == 1 ]]; then
+      "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
+    fi
+    [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
+    systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    ;;
+  stop|log)
+    if active cnr-localserver; then unit=cnr-localserver; dir=$local_dir
+    elif active cnr-testserver; then unit=cnr-testserver; dir=$test_dir
+    else echo 'no server running'; [[ $1 == stop ]] && exit 0; exit 1; fi
+    if [[ $1 == stop ]]; then systemctl --user stop "$unit"; else tail -f "$dir/server-run.out"; fi
+    ;;
+  *) echo 'Usage: scripts/server start|start-test|stop|log' >&2; exit 2 ;;
+esac
