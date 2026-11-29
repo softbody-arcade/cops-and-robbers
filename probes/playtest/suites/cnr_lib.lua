@@ -1358,6 +1358,8 @@ return function(helpers, areas)
           local cop = pickCop(ctx)
           local day, _, fog, precipitation = require("copsAndRobbers/sightConditions").sample(runner)
           local streetLights, visibility = require("arcade/streetLights"), require("copsAndRobbers/visibility")
+          streetLights.beginMissionIndex()
+          for _ = 1, 2000 do streetLights.advance() end
           local function street(spot) return streetLights.strength(groundPose(spot) + vec3(0, 0, 1), castRayStatic) end
           local darkStreet, litStreet = street(spots.nightDark), street(spots.nightLit)
           local darkOff = visibility.range(SIGHT_MAX, 1, 1, day, false, darkStreet, fog, precipitation)

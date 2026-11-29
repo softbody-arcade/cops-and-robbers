@@ -540,10 +540,13 @@ do
   local aiList = {{obj = runnerCar, role = "runner", id = 1, reported = true}, {obj = copCar, role = "cop", id = 2, reported = true}}
   local fakeAi = {objects = function() return aiList end, penalty = function() end, releaseRunner = function() end, releaseCops = function() end}
   local lampBonus, streetOf = 50, function(center) return math.abs(center.x - spots.nightLit.x) < 1 and 1 or 0 end
+  local indexBegun, indexDone, advances = false, false, 0
   local fakes = {
     ["copsAndRobbers/ai"] = fakeAi,
     ["copsAndRobbers/sightConditions"] = {sample = function() return 0, false, 0.001, 1 end},
-    ["arcade/streetLights"] = {strength = function(center) return streetOf(center) end},
+    ["arcade/streetLights"] = {strength = function(center) return indexDone and streetOf(center) or 0 end,
+      beginMissionIndex = function() indexBegun = true end,
+      advance = function() if indexBegun then advances = advances + 1 if advances >= 3 then indexDone = true end end end},
     ["copsAndRobbers/visibility"] = {range = function(max, gaze, forward, day, lamps, street)
       assert(max == 400 and gaze == 1 and forward == 1 and day == 0, "night range inputs")
       return 100 + (lamps and lampBonus or 0) + 80 * street
@@ -791,6 +794,7 @@ do
   end
   c = nightCtx()
   start("#12 night sight dark / measure night ranges", c)
+  assert(indexBegun and indexDone, "the streetlight index is completed before measuring, so a fresh round sees the lamp")
   assert(c.state.night and c.state.night.distance == 125 and c.state.night.copId == 2, "choose the cop distance")
   assert(step("#12 night sight dark / place at dark spot, lamps off").active(c), "night steps run when a distance exists")
   start("#12 night sight dark / place at dark spot, lamps off", c)
