@@ -15,8 +15,17 @@ function stub.settingsDeclaration()
   return { DEFAULTS = { laps = 3 } }
 end
 
+local function newCycle(services)
+  local cycle
+  services.conditions = require("arcade.conditions").new({
+    roster = services.roster, messages = services.messages, clock = services.clock,
+    state = function() return cycle:state() end,
+  })
+  cycle = require("arcade.cycle").new(services, stub.manifest())
+  return cycle
+end
+
 local function fixture(service)
-  local cycle = require("arcade.cycle")
   local r = roster.new()
   function r:players() return { [7] = "Ann" } end
   local f = { snapshots = 0, starts = 0, calls = {}, prepared = { participants = { 7, 9 } } }
@@ -37,7 +46,7 @@ local function fixture(service)
     cars = { clearRound = noop, clearPublished = noop, setPublishing = function(_, on) f.publishing = on end },
     spectators = { releaseAll = noop },
   }
-  local y = cycle.new(services, stub.manifest())
+  local y = newCycle(services)
   f.cycle, f.ctx = y, y:context()
   local function called(hook) f.calls[#f.calls + 1] = hook; return {} end
   local game = {
@@ -230,10 +239,10 @@ local function vehicleFixture(verdict)
   f.traffic = traffic.new(r, messages)
   f.cars = require("arcade.cars").new(r, messages, f.traffic)
   f.cars:setPublishing(true)
-  f.cycle = require("arcade.cycle").new({
+  f.cycle = newCycle({
     roster = r, messages = messages, panel = panel.new(messages, r), cars = f.cars,
     traffic = f.traffic, clock = { now = function() return f.time end },
-  }, stub.manifest())
+  })
   f.cycle:attach({
     checkVehicle = function(_, kind, pid, vid, decoded, facts)
       f.checked = { kind = kind, pid = pid, vid = vid, decoded = decoded, facts = facts }
@@ -446,4 +455,17 @@ test("only client events declared by this game reach its hook with the original 
   assertEq(calls[1][1], "race_grid")
   assertEq(calls[1][2], 7)
   assertEq(calls[1][3], packet)
+end)
+
+test("finish clears conditions before the game receives roundFinished", function()
+  local f = fixture()
+  assert(f.ctx.round:start({ issuer = 7 }))
+  local finish = f.ctx.conditions.finish
+  function f.ctx.conditions:finish()
+    finish(self)
+    f.calls[#f.calls + 1] = "conditions"
+  end
+  function f.game:roundFinished() f.calls[#f.calls + 1] = "roundFinished" end
+  f.ctx.round:finish({}, -1, false)
+  assertEq(table.concat(f.calls, ","), "conditions,roundFinished")
 end)

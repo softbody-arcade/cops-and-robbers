@@ -1,16 +1,19 @@
 LUA := $(shell command -v lua5.3 2>/dev/null || command -v lua)
-TESTSERVER := .testserver
+SERVER := .testserver
 ARCHIVE_EPOCH := 315532800
 
-.PHONY: test vuecheck package install-local clean deploy version hooks privacy doctor
+.PHONY: test vuecheck package install-server clean deploy version hooks privacy doctor
 
 test:
 	$(LUA) tests/run.lua tests/test_*.lua
+	$(LUA) tests/playtest_suites_test.lua
 	python3 -I tests/privacy_check_test.py
 	bash tests/board_test.sh
+	bash tests/condition_names_test.sh
 	bash tests/release_test.sh
 	bash tests/doctor_test.sh
-	bash tests/install_local_test.sh
+	bash tests/install_server_test.sh
+	bash tests/server_test.sh
 	bash tests/base_pin_test.sh
 
 doctor:
@@ -42,15 +45,15 @@ package: clean
 	rm dist/server.tar
 	cd dist/release && sha256sum CopsAndRobbers.zip CopsAndRobbers-server.tar.gz > SHA256SUMS
 
-install-local: package
-	@installed="$(TESTSERVER)/Resources/Server/CopsAndRobbers"; \
+install-server: package
+	@installed="$(SERVER)/Resources/Server/CopsAndRobbers"; \
 	if [ -e "$$installed/config.json.saving-backup" ] && [ ! -e "$$installed/config.json" ]; then \
-		echo "install-local: config.json is missing but config.json.saving-backup holds the last good copy. In $$installed, rename config.json.saving-backup to config.json; copy that file to server/CopsAndRobbers/config.json in the snapshot you install from; then install again." >&2; \
+		echo "install-server: config.json is missing but config.json.saving-backup holds the last good copy. In $$installed, rename config.json.saving-backup to config.json; then run the start command again." >&2; \
 		exit 1; \
 	fi
-	mkdir -p "$(TESTSERVER)/Resources/Client" "$(TESTSERVER)/Resources/Server/CopsAndRobbers"
-	cp dist/Client/CopsAndRobbers.zip "$(TESTSERVER)/Resources/Client/"
-	rsync -a --delete --filter='P /config.json*' --filter='P /data' dist/Server/CopsAndRobbers/ "$(TESTSERVER)/Resources/Server/CopsAndRobbers/"
+	mkdir -p "$(SERVER)/Resources/Client" "$(SERVER)/Resources/Server/CopsAndRobbers"
+	cp dist/Client/CopsAndRobbers.zip "$(SERVER)/Resources/Client/"
+	rsync -a --delete --filter='P /config.json*' --filter='P /data' dist/Server/CopsAndRobbers/ "$(SERVER)/Resources/Server/CopsAndRobbers/"
 
 clean:
 	rm -rf dist
@@ -63,3 +66,16 @@ version: export RELEASE_FROM := $(value FROM)
 version: export VERSION_LUA := $(LUA)
 version:
 	./scripts/version.sh "$$RELEASE_VERSION"
+
+.PHONY: start start-test stop server-log
+ifneq ($(origin SHA),undefined)
+start start-test: export SHA := $(value SHA)
+endif
+start start-test: export PLAYTEST := $(value PLAYTEST)
+start start-test: export ARCADE_BASE := $(value ARCADE_BASE)
+start start-test: export BEAMNG_USER := $(value BEAMNG_USER)
+start start-test stop:
+	./scripts/server $@
+
+server-log:
+	./scripts/server log

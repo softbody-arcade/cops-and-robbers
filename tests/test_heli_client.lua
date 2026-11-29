@@ -12,7 +12,7 @@ local function load()
     function obj:setPosition(p) self.pos = { x = p.x, y = p.y, z = p.z } end
     return obj
   end
-  for _, n in ipairs({ "copsAndRobbers/heli", "copsAndRobbers/shelter", "copsAndRobbers/heliFlight", "copsAndRobbers/heliSearch", "copsAndRobbers/beam", "copsAndRobbers/tunnels", "copsAndRobbers/roadSearch" }) do package.loaded[n] = nil end
+  for _, n in ipairs({ "copsAndRobbers/heli", "copsAndRobbers/shelter", "arcade/roof", "copsAndRobbers/heliFlight", "copsAndRobbers/heliSearch", "copsAndRobbers/beam", "copsAndRobbers/tunnels", "copsAndRobbers/roadSearch" }) do package.loaded[n] = nil end
   heli = require("copsAndRobbers/heli")
   state = heli.new()
   pos = vec3(10, 20, 5)

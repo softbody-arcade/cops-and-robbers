@@ -1,5 +1,5 @@
 test("thunder bank lists the shipped Oggs", function()
-  local bank = require("copsAndRobbers/thunderClips")
+  local bank = require("arcade/thunderClips")
   local durations = {
     close = { 15, 16.304 },
     medium = { 18.4 },

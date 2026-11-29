@@ -1,4 +1,4 @@
-local units = require("copsAndRobbers/units")
+local units = require("arcade/units")
 
 local M = {}
 

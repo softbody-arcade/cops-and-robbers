@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset SHA PLAYTEST ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$tmp"
+mkdir -p "$HOME"
+mkdir -p "$tmp/repo/scripts" "$tmp/bin"
+cp "$root/scripts/server" "$tmp/repo/scripts/server"
+cat > "$tmp/bin/systemctl" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$LOG"
+case "$2" in is-active) test -f "$STATE/$3" ;; stop) rm -f "$STATE/$3" ;; esac
+STUB
+cat > "$tmp/bin/systemd-run" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$LOG"
+touch "$STATE/${2#--unit=}"
+STUB
+cat > "$tmp/bin/tail" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$LOG"
+STUB
+chmod +x "$tmp/bin/"*
+export PATH="$tmp/bin:$PATH" LOG="$tmp/log" STATE="$tmp/state"
+mkdir "$STATE"
+cd "$tmp/repo"
+git init -q -b develop
+git config user.email tester@users.noreply.github.com
+git config user.name Tester
+mkdir -p server/CopsAndRobbers probes/playtest/suites
+printf suite > probes/playtest/suites/fixture
+printf default > server/CopsAndRobbers/config.json
+cat > Makefile <<'STUB'
+package:
+	@test -z "$$FAIL_PACKAGE"
+	@pwd > "$$PACKAGE_MARKER"
+	mkdir -p dist/Server/CopsAndRobbers
+	cp server/CopsAndRobbers/config.json dist/Server/CopsAndRobbers/
+install-server: package
+	@test -z "$$FAIL_INSTALL"
+	mkdir -p "$(SERVER)/Resources/Server/CopsAndRobbers"
+	cp dist/Server/CopsAndRobbers/config.json "$(SERVER)/Resources/Server/CopsAndRobbers/"
+STUB
+git add . && git commit -qm first
+git tag v1.2.0
+printf newest > server/CopsAndRobbers/config.json
+git add . && git commit -qm newest
+git tag v1.10.0
+git branch main
+git checkout -qb side
+printf untrusted > server/CopsAndRobbers/config.json
+git commit -qam side
+git tag v99.0.0
+git checkout -q develop
+printf local > server/CopsAndRobbers/config.json
+git commit -qam local
+git tag v90.0.0
+git clone -q --bare . "$tmp/origin.git"
+git remote add origin "$tmp/origin.git"
+printf remote > server/CopsAndRobbers/config.json
+git commit -qam remote
+git push -q origin develop
+git reset -q --hard HEAD^
+sed -i 's/@pwd > /@printf checkout > /' Makefile
+export PACKAGE_MARKER="$tmp/package-marker"
+mkdir .testserver
+printf binary > .testserver/BeamMP-Server
+printf key > .testserver/ServerConfig.toml
+chmod +x .testserver/BeamMP-Server
+scripts/server start
+cmp .testserver/BeamMP-Server .localserver/BeamMP-Server
+grep -qx newest .localserver/Resources/Server/CopsAndRobbers/config.json
+grep -q 'cnr-localserver' "$LOG"
+[[ -p .localserver/console.in ]]
+grep -Fxq -- "--user --unit=cnr-localserver --collect --working-directory=$PWD/.localserver bash -c tail -f console.in | ./BeamMP-Server > server-run.out 2>&1" "$LOG"
+tmp_root=$(printf %s "${TMPDIR:-/tmp}" | tr -s /)
+[[ $(cat "$PACKAGE_MARKER") == "${tmp_root%/}"/* ]]
+mkdir -p .localserver/Resources/Server/CopsAndRobbers
+printf preserved > .localserver/Resources/Server/CopsAndRobbers/config.json
+if FAIL_PACKAGE=1 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+[[ -f $STATE/cnr-localserver ]]
+if PLAYTEST=1 ARCADE_BASE="$tmp/missing" scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+[[ -f $STATE/cnr-localserver ]]
+mv .localserver/Resources/Server/CopsAndRobbers/config.json .localserver/Resources/Server/CopsAndRobbers/config.json.saving-backup
+if scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+[[ -f $STATE/cnr-localserver ]]
+mv .localserver/Resources/Server/CopsAndRobbers/config.json.saving-backup .localserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server start
+grep -qx preserved .localserver/Resources/Server/CopsAndRobbers/config.json
+grep -q "stop cnr-localserver" "$LOG"
+if scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q "make stop" "$tmp/out"
+scripts/server log
+grep -q '.localserver/server-run.out' "$LOG"
+scripts/server stop
+grep -q 'stop cnr-localserver' "$LOG"
+scripts/server start-test
+grep -qx remote .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server log
+grep -q ".testserver/server-run.out" "$LOG"
+if FAIL_INSTALL=1 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'Server is down; run make start-test' "$tmp/out"
+[[ ! -f $STATE/cnr-testserver ]]
+scripts/server start-test
+scripts/server stop
+grep -q "stop cnr-testserver" "$LOG"
+rm .testserver/Resources/Server/CopsAndRobbers/config.json
+SHA=v1.2.0 scripts/server start-test
+grep -qx default .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+full=$(git rev-parse v1.2.0^{commit})
+short=${full:0:7}
+git tag "$short" v99.0.0
+git branch v2-wip v99.0.0
+rm .testserver/Resources/Server/CopsAndRobbers/config.json
+SHA="$full" scripts/server start-test
+grep -qx default .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+rm .testserver/Resources/Server/CopsAndRobbers/config.json
+SHA="${full^^}" scripts/server start-test
+grep -qx default .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+git tag -a -m annotated annotated-release "$full"
+annotated=$(git rev-parse annotated-release)
+if SHA="$annotated" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'ID of a commit' "$tmp/out"
+if SHA=v99.0.0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'not a release on origin/main' "$tmp/out"
+git tag v50.0.0 v1.2.0
+if SHA=v50.0.0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'not a release tag on origin' "$tmp/out"
+git tag -d v50.0.0 >/dev/null
+scripts/server stop
+for bad in HEAD @ FETCH_HEAD origin/develop develop "$short" v2-wip; do
+  if SHA="$bad" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+done
+if SHA= scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'SHA is empty' "$tmp/out"
+if make -s -f "$root/Makefile" start-test SHA= > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'SHA is empty' "$tmp/out"
+if make -s -f "$root/Makefile" start SHA=v1.2.0 > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'start always runs the latest release' "$tmp/out"
+if SHA=v1.2.0 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'start always runs the latest release' "$tmp/out"
+if SHA=origin/develop scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+if SHA=develop scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+scripts/server stop > "$tmp/out"
+grep -qi "no server running" "$tmp/out"
+mkdir -p "$tmp/base/probes/playtest" "$tmp/snapshots"
+cat > "$tmp/base/probes/playtest/install.sh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > "$PLAYTEST_LOG"
+test -f "$2/fixture"
+STUB
+chmod +x "$tmp/base/probes/playtest/install.sh"
+export PLAYTEST_LOG="$tmp/playtest.log" TMPDIR="$tmp/snapshots"
+git checkout -q -b noprobes develop
+git rm -rq probes
+git commit -qm noprobes
+git tag v0.1.0
+git checkout -q develop
+scripts/server start-test
+if PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$(git rev-parse v0.1.0^{commit})" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'no probes/playtest/suites' "$tmp/out"
+[[ -f $STATE/cnr-testserver ]]
+scripts/server stop
+PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" scripts/server start-test
+grep -Fxq -- '--suites' "$PLAYTEST_LOG"
+grep -Fxq -- "$tmp/game" "$PLAYTEST_LOG"
+suite_path=$(sed -n '2p' "$PLAYTEST_LOG")
+[[ $suite_path == "$(cat "$PACKAGE_MARKER")/probes/playtest/suites" ]]
+[[ -z $(ls -A "$TMPDIR") ]]
+scripts/server stop
+if PLAYTEST=0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST must be' "$tmp/out"
+rm .localserver/ServerConfig.toml
+scripts/server start
+cmp .testserver/ServerConfig.toml .localserver/ServerConfig.toml
+scripts/server stop
+rm -rf .localserver .testserver
+if scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'BeamMP-Server' "$tmp/out"
+if PLAYTEST=1 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
+grep -q ARCADE_BASE "$tmp/out"
+scripts/server stop > /dev/null
+git tag -f v1.10.0 "$(git rev-parse v99.0.0^{commit})" > /dev/null
+git config remote.origin.fetch '+refs/heads/develop:refs/remotes/origin/develop'
+git update-ref -d refs/remotes/origin/main 2> /dev/null || :
+for d in .localserver .testserver; do mkdir -p "$d"; printf binary > "$d/BeamMP-Server"; printf key > "$d/ServerConfig.toml"; chmod +x "$d/BeamMP-Server"; done
+rm -f .localserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server start
+grep -qx newest .localserver/Resources/Server/CopsAndRobbers/config.json
+rm -f .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+SHA=v1.10.0 scripts/server start-test
+grep -qx newest .testserver/Resources/Server/CopsAndRobbers/config.json
+scripts/server stop
+if [[ -z ${ISOLATION_CHILD:-} ]]; then
+  mkdir -p "$tmp/sentinel"
+  printf untouched > "$tmp/sentinel/marker"
+  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
+  [[ $(find "$tmp/sentinel" -type f | wc -l) == 1 ]]
+  grep -qx untouched "$tmp/sentinel/marker"
+fi
+printf 'server checks passed\n'

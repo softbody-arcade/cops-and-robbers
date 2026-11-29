@@ -1,8 +1,22 @@
-local weather = require("cnr.weather")
+local weather = require("arcade.weather")
+local grounding = require("cnr.grounding")
 local config = require("cnr.config")
-local sky = require("cnr.sky")
+local sky = require("arcade.sky")
 
 local function cfg(o) return (config.merge(o)) end
+
+local function window(c)
+  return { releaseAt = c.runnerCountdownSeconds + c.headStartSeconds, limit = c.roundTimeLimitSeconds }
+end
+
+local function build(s, c, random)
+  return weather.build(s, c, random, window(c))
+end
+
+local function climate(s, c, random)
+  return weather.climate(s, c, random, window(c))
+end
+
 local function script(list, rest)
   local i = 0
   return function()
@@ -20,25 +34,32 @@ test("the game time starts at the time key minus the lead", function()
   assertNear(weather.gameStart(s, cfg({ dayLength = "off" })), 0.775, 1e-9)
 end)
 
-test("the release and end of a round", function()
-  local c = cfg({ runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0 })
-  assertEq(weather.releaseAt(c), 10)
-  assertEq(weather.endAt(c), 10 + weather.HORIZON_SECONDS)
-  c = cfg({ runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 600 })
-  assertEq(weather.endAt(c), 610)
+test("window: zero limit means the horizon", function()
+  assertEq(weather.releaseAt({ releaseAt = 10 }), 10)
+  for _, case in ipairs({ { 0, 10810 }, { nil, 10810 }, { 600, 610 }, { 604800, 10810 }, { -5, 10810 } }) do
+    assertEq(weather.endAt({ releaseAt = 10, limit = case[1] }), case[2], tostring(case[1]))
+  end
+end)
+
+test("the supplied window sets the release and bounds the temperature curve with changes off", function()
+  local c = cfg({ dayLength = "moderate", weatherChanges = false, roundTimeLimitSeconds = 0 })
+  local s = { time = "noon", weather = "rain", month = 3, weatherSeed = 1 }
+  local plan = weather.build(s, c, nil, { releaseAt = 25, limit = 600 })
+  assertEq(plan.releaseAt, 25)
+  assertEq(#plan.temps, 3)
 end)
 
 test("a time limit beyond the horizon schedules no further than no limit", function()
   local s = { time = "noon", weather = "clear", month = 4, weatherSeed = 5 }
   local week = cfg({ roundTimeLimitSeconds = 7 * 86400 })
   local none = cfg({ roundTimeLimitSeconds = 0 })
-  assertEq(weather.endAt(week), weather.endAt(none))
-  assertEq(#weather.build(s, week).changes, #weather.build(s, none).changes)
+  assertEq(weather.endAt(window(week)), weather.endAt(window(none)))
+  assertEq(#build(s, week).changes, #build(s, none).changes)
 end)
 
 test("turning points fall at 06:00 and 14:00 from the start on", function()
   local multiDay = cfg({ dayLength = "moderate", roundTimeLimitSeconds = 0 })
-  local c = weather.climate({ time = "sunrise", weather = "clear", month = 1 }, multiDay, script({}, 0.5))
+  local c = climate({ time = "sunrise", weather = "clear", month = 1 }, multiDay, script({}, 0.5))
   local p = c.points
   assertEq(p[1].hour, 14); assertNear(p[1].t, -0.65, 1e-9)
   assertEq(p[2].hour, 6); assertNear(p[2].t, 1 / 60, 1e-9)
@@ -46,26 +67,26 @@ test("turning points fall at 06:00 and 14:00 from the start on", function()
   assertNear(p[4].t - p[3].t, 2 / 3, 1e-9)
   local days = { 0, 0, 0, 1, 1, 2 }
   for i, d in ipairs(days) do assertEq(p[i].day, d, "day " .. i) end
-  assertEq(p[#p].t >= weather.endAt(multiDay) / 1800 + 0.25, true)
-  assertEq(p[#p - 1].t < weather.endAt(multiDay) / 1800 + 0.25, true)
-  c = weather.climate({ time = "noon", weather = "clear", month = 1 }, multiDay, script({}, 0.5))
+  assertEq(p[#p].t >= weather.endAt(window(multiDay)) / 1800 + 0.25, true)
+  assertEq(p[#p - 1].t < weather.endAt(window(multiDay)) / 1800 + 0.25, true)
+  c = climate({ time = "noon", weather = "clear", month = 1 }, multiDay, script({}, 0.5))
   assertEq(c.points[1].hour, 6)
   assertEq(c.points[1].day, 0); assertEq(c.points[2].day, 0); assertEq(c.points[3].day, 1)
-  c = weather.climate({ time = "noon", weather = "clear", month = 1 }, cfg({ dayLength = "off" }), script({}, 0.5))
+  c = climate({ time = "noon", weather = "clear", month = 1 }, cfg({ dayLength = "off" }), script({}, 0.5))
   assertEq(#c.points, 2)
-  assertEq(weather.climate({ weather = "clear", month = 1 }, cfg(nil), script({}, 0.5)), nil)
-  assertEq(weather.climate({ time = "noon", month = 1 }, cfg(nil), script({}, 0.5)), nil)
-  assertEq(weather.climate({ time = "noon", weather = "clear" }, cfg(nil), script({}, 0.5)), nil)
+  assertEq(climate({ weather = "clear", month = 1 }, cfg(nil), script({}, 0.5)), nil)
+  assertEq(climate({ time = "noon", month = 1 }, cfg(nil), script({}, 0.5)), nil)
+  assertEq(climate({ time = "noon", weather = "clear" }, cfg(nil), script({}, 0.5)), nil)
 end)
 
 test("day shifts walk within their limits", function()
   local s = { time = "noon", weather = "clear", month = 1 }
-  local c = weather.climate(s, cfg({ dayLength = "fast" }), script({}, 1))
+  local c = climate(s, cfg({ dayLength = "fast" }), script({}, 1))
   assertEq(c.shifts[0], 4); assertEq(c.shifts[1], 6); assertEq(c.shifts[2], 6)
-  c = weather.climate(s, cfg({ dayLength = "fast" }), script({}, 0))
+  c = climate(s, cfg({ dayLength = "fast" }), script({}, 0))
   assertEq(c.shifts[0], -4); assertEq(c.shifts[1], -6); assertEq(c.shifts[2], -6)
   for seed = 1, 100 do
-    c = weather.climate(s, cfg({ dayLength = "fast" }), weather.seeded(seed))
+    c = climate(s, cfg({ dayLength = "fast" }), weather.seeded(seed))
     assertEq(math.abs(c.shifts[0]) <= 4, true)
     local d = 1
     while c.shifts[d] do
@@ -78,19 +99,19 @@ test("day shifts walk within their limits", function()
 end)
 
 test("the points around the start use the start range plus day 0's shift", function()
-  local c = weather.climate({ time = "noon", weather = "cloudy", month = 1 }, cfg({ dayLength = "moderate" }), script({ 0.75 }, 0.5))
+  local c = climate({ time = "noon", weather = "cloudy", month = 1 }, cfg({ dayLength = "moderate" }), script({ 0.75 }, 0.5))
   assertEq(c.points[1].hour, 6); assertEq(c.points[1].c, 4)
   assertEq(c.points[2].hour, 14); assertEq(c.points[2].c, 7)
 end)
 
 test("a snow start stays at or below 0 C at its high", function()
-  local c = weather.climate({ time = "noon", weather = "snow", month = 1 }, cfg({ dayLength = "moderate" }), script({ 1 }, 0.5))
+  local c = climate({ time = "noon", weather = "snow", month = 1 }, cfg({ dayLength = "moderate" }), script({ 1 }, 0.5))
   assertEq(c.shifts[0], 0)
   assertEq(c.points[2].c, -1)
 end)
 
 test("a later point takes the normal, the day's shift and the weather before it", function()
-  local c = weather.climate({ time = "noon", weather = "clear", month = 1 }, cfg({ dayLength = "moderate" }), script({}, 0.5))
+  local c = climate({ time = "noon", weather = "clear", month = 1 }, cfg({ dayLength = "moderate" }), script({}, 0.5))
   assertEq(c.shifts[1], 0)
   assertEq(c.points[3].hour, 6); assertEq(c.points[4].hour, 14)
   assertEq(weather.fill(c, 3, "clear"), 0)
@@ -161,7 +182,7 @@ local function eachCase(fn)
       for _, month in ipairs({ 1, 4, 7, 10 }) do
         for _, time in ipairs(TIMES) do
           local s = { time = time, weather = WEATHERS[seed % #WEATHERS + 1], month = month }
-          list[#list + 1] = { s = s, ds = weather.DAY_SECONDS[dayLength], r = weather.build(s, c, weather.seeded(seed)) }
+          list[#list + 1] = { s = s, ds = weather.DAY_SECONDS[dayLength], r = build(s, c, weather.seeded(seed)) }
         end
       end
     end
@@ -183,7 +204,7 @@ end
 
 test("no changes with Weather changes off or without a weather; temps still come with a weather", function()
   local s = { time = "noon", weather = "rain", month = 3, weatherSeed = 7 }
-  local r = weather.build(s, cfg({ weatherChanges = false }))
+  local r = build(s, cfg({ weatherChanges = false }))
   assertEq(#r.changes, 0)
   assertEq(#r.temps >= 2, true)
   for _, p in ipairs(r.temps) do
@@ -192,18 +213,18 @@ test("no changes with Weather changes off or without a weather; temps still come
   end
   assertEq(r.releaseAt, 10)
   assertNear(r.gameStart, weather.gameStart(s, cfg(nil)), 1e-12)
-  assertEq(#weather.build(s, cfg(nil)).changes > 0, true)
-  r = weather.build({ time = "noon", month = 3, weatherSeed = 7 }, cfg(nil))
+  assertEq(#build(s, cfg(nil)).changes > 0, true)
+  r = build({ time = "noon", month = 3, weatherSeed = 7 }, cfg(nil))
   assertEq(#r.changes, 0); assertEq(r.temps, nil); assertEq(r.releaseAt, 10)
-  r = weather.build({}, cfg(nil))
+  r = build({}, cfg(nil))
   assertEq(#r.changes, 0); assertEq(r.temps, nil)
 end)
 
 test("Weather changes off fills every point with the start weather", function()
   local s = { time = "noon", weather = "storm", month = 4, weatherSeed = 3 }
   local c = cfg({ weatherChanges = false, dayLength = "fast" })
-  local r = weather.build(s, c)
-  local expect = weather.climate(s, c, weather.seeded(3))
+  local r = build(s, c)
+  local expect = climate(s, c, weather.seeded(3))
   for j = 3, #expect.points do expect.points[j].c = weather.fill(expect, j, "storm") end
   assertEq(#r.temps, #expect.points)
   for j, p in ipairs(expect.points) do
@@ -230,16 +251,16 @@ end)
 test("changes end before the time limit or the three-hour horizon", function()
   for seed = 1, 10 do
     local s = { time = TIMES[seed % #TIMES + 1], weather = WEATHERS[seed % #WEATHERS + 1], month = 4 }
-    local r = weather.build(s, cfg({ roundTimeLimitSeconds = 600 }), weather.seeded(seed))
+    local r = build(s, cfg({ roundTimeLimitSeconds = 600 }), weather.seeded(seed))
     for _, ch in ipairs(r.changes) do assertEq(ch.at < r.releaseAt + 600, true) end
-    r = weather.build(s, cfg(nil), weather.seeded(seed))
+    r = build(s, cfg(nil), weather.seeded(seed))
     for _, ch in ipairs(r.changes) do assertEq(ch.at < r.releaseAt + 10800, true) end
   end
 end)
 
 test("fixed slots align with release even when some slots stay", function()
   local s = { time = "noon", weather = "cloudy", month = 7, weatherSeed = 9 }
-  local r = weather.build(s, cfg({ dayLength = "off", weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3 }))
+  local r = build(s, cfg({ dayLength = "off", weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3 }))
   local hasStay = false
   for _, ch in ipairs(r.changes) do
     assertEq((ch.at - r.releaseAt) % 180, 0)
@@ -250,7 +271,7 @@ end)
 
 test("one-minute slots without a stay reach slot 179 before the horizon", function()
   local s = { time = "noon", weather = "clear", month = 7 }
-  local r = weather.build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "off", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1 }), script({}, 0.75))
+  local r = build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "off", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1 }), script({}, 0.75))
   for i, ch in ipairs(r.changes) do
     assertEq(ch.at, r.releaseAt + 60 * i)
     assertEq(ch.at < r.releaseAt + 10800, true)
@@ -266,7 +287,7 @@ test("Day length Off: slots still come, crossings never", function()
   for seed = 1, 30 do
     local w = WEATHERS[seed % #WEATHERS + 1]
     local s = { time = TIMES[math.floor(seed / #WEATHERS) % #TIMES + 1], weather = w, month = months[w] }
-    local r = weather.build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "off", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 2 }), weather.seeded(seed))
+    local r = build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "off", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 2 }), weather.seeded(seed))
     assertEq(#r.temps, 2)
     for _, ch in ipairs(r.changes) do
       assertEq(ch.cross, nil)
@@ -312,7 +333,7 @@ test("planned picks roll group then weight", function()
       roundTimeLimitSeconds = 120, badWeatherChancePercent = k[2] })
     local draws = { 0.5, 0 }
     for _, value in ipairs(k[3]) do draws[#draws + 1] = value end
-    local r = weather.build(s, c, script(draws, 0))
+    local r = build(s, c, script(draws, 0))
     assertEq(#r.changes, k[4] and 1 or 0, "case " .. i)
     assertEq(r.changes[1] and r.changes[1].to, k[4], "case " .. i)
   end
@@ -322,7 +343,7 @@ test("stay consumes a slot, not a change", function()
   local s = { time = "noon", weather = "cloudy", month = 7 }
   local c = cfg({ dayLength = "off", weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3,
     roundTimeLimitSeconds = 400, badWeatherChancePercent = 25 })
-  local r = weather.build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0.75, 0.5, 0 }, 0))
+  local r = build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0.75, 0.5, 0 }, 0))
   local p = sky.payload({ weather = s.weather, changes = r.changes, releaseAt = r.releaseAt }, c)
   assertEq(#r.changes, 1)
   assertEq(p.changes, r.changes)
@@ -331,14 +352,14 @@ test("stay consumes a slot, not a change", function()
   assertEq(ch.at, r.releaseAt + 360)
   assertEq(ch.afterStay, true)
   assertEq(ch.forecastFrom, r.releaseAt + 300)
-  assertEq(#weather.build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0, 0 }, 0)).changes, 0)
+  assertEq(#build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0, 0 }, 0)).changes, 0)
 end)
 
 test("only the first forecast after a stay is clamped to its slot", function()
   local s = { time = "noon", weather = "cloudy", month = 7 }
   local c = cfg({ dayLength = "off", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1,
     roundTimeLimitSeconds = 200, badWeatherChancePercent = 25 })
-  local r = weather.build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0.75, 1, 0, 0.75, 1, 0 }, 0))
+  local r = build(s, c, script({ 0.5, 0, 0.9, 0, 0, 0.9, 0.75, 1, 0, 0.75, 1, 0 }, 0))
   assertEq(#r.changes, 2)
   assertEq(r.changes[1].at, r.releaseAt + 120)
   assertEq(r.changes[1].forecastFrom, r.releaseAt + 60)
@@ -353,8 +374,8 @@ test("cloudy and rain can turn to a thunderstorm when the higher point reaches 2
     roundTimeLimitSeconds = 120, badWeatherChancePercent = 100 })
   for _, k in ipairs({ { "cloudy", 5, 0.5, "rain" }, { "rain", 6, 0.125, "storm" } }) do
     local s = { time = "sunrise", weather = k[1], month = k[2] }
-    local hot = weather.build(s, c, script({ k[3] }, 0.999))
-    local cool = weather.build(s, c, script({ k[3] - 0.015625 }, 0.999))
+    local hot = build(s, c, script({ k[3] }, 0.999))
+    local cool = build(s, c, script({ k[3] - 0.015625 }, 0.999))
     assertEq(hot.temps[2].c, 20)
     assertEq(cool.temps[2].c, 19.875)
     assertEq(weather.temperature(hot.temps, nil, hot.changes[1].at) < 20, true)
@@ -368,7 +389,7 @@ test("a summer round never sees snow", function()
   for seed = 1, 50 do
     for month = 6, 8 do
       local s = { time = TIMES[seed % 6 + 1], weather = (seed % 2 == 0) and "clear" or "cloudy", month = month }
-      local r = weather.build(s, cfg({ dayLength = "fast", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 3, roundTimeLimitSeconds = 3600 }), weather.seeded(seed))
+      local r = build(s, cfg({ dayLength = "fast", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 3, roundTimeLimitSeconds = 3600 }), weather.seeded(seed))
       for _, ch in ipairs(r.changes) do
         assertEq(ch.to ~= "snow", true)
         n = n + 1
@@ -392,20 +413,20 @@ end)
 test("the same seed gives the same schedule, another seed another one", function()
   local c = cfg({ dayLength = "fast" })
   local s = { time = "night", weather = "cloudy", month = 1, weatherSeed = 42 }
-  local a = weather.build(s, c)
-  local b = weather.build(s, c)
+  local a = build(s, c)
+  local b = build(s, c)
   assertEq(#a.changes > 0, true)
   assertEq(fingerprint(a), fingerprint(b))
-  assertEq(fingerprint(a), fingerprint(weather.build(s, c, weather.seeded(42))))
+  assertEq(fingerprint(a), fingerprint(build(s, c, weather.seeded(42))))
   s.weatherSeed = 43
-  assertEq(fingerprint(weather.build(s, c)) ~= fingerprint(a), true)
+  assertEq(fingerprint(build(s, c)) ~= fingerprint(a), true)
 end)
 
 test("the weather scan advances from a fractional release time", function()
   local c = cfg({ dayLength = "fast", runnerCountdownSeconds = 3, headStartSeconds = 7.4 })
   local s = { time = "noon", weather = "fog", month = 10, weatherSeed = 1 }
   debug.sethook(function() error("weather scan did not finish") end, "", 1000000)
-  local ok, result = pcall(weather.build, s, c)
+  local ok, result = pcall(build, s, c)
   debug.sethook()
   assert(ok, result)
   assertEq(result.releaseAt, 10.4)
@@ -418,7 +439,7 @@ end)
 test("a seeded fog lift keeps later one-minute weather slots in order", function()
   local c = cfg({ dayLength = "fast", roundTimeLimitSeconds = 3600, weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1 })
   local s = { time = "noon", weather = "clear", month = 12, weatherSeed = 827 }
-  local changes = weather.build(s, c).changes
+  local changes = build(s, c).changes
   local last = changes[#changes]
   assertEq(last.to, "clear")
   assertNear(last.at, 3585, 1e-9)
@@ -436,7 +457,7 @@ end
 
 test("rain turns to snow at 1 C and back to rain at 2 C", function()
   for _, chance in ipairs({ 0, 100 }) do
-    local r = weather.build({ time = "night", weather = "rain", month = 3 }, noSlots({ badWeatherChancePercent = chance }), script({}, 0))
+    local r = build({ time = "night", weather = "rain", month = 3 }, noSlots({ badWeatherChancePercent = chance }), script({}, 0))
     local ch = r.changes
     assertEq(ch[1].to, "snow"); assertEq(ch[1].cross, true)
     assertNear(weather.temperature(r.temps, 900, ch[1].at), 1, 0.05)
@@ -448,7 +469,7 @@ test("rain turns to snow at 1 C and back to rain at 2 C", function()
 end)
 
 test("a storm that gets that cold becomes rain, then snow when the change ends", function()
-  local r = weather.build({ time = "night", weather = "storm", month = 3 }, noSlots(), script({ 0.25 }, 0))
+  local r = build({ time = "night", weather = "storm", month = 3 }, noSlots(), script({ 0.25 }, 0))
   local ch = r.changes
   assertEq(ch[1].to, "rain"); assertEq(ch[1].cross, true)
   assertNear(weather.temperature(r.temps, 900, ch[1].at), 1, 0.05)
@@ -457,7 +478,7 @@ test("a storm that gets that cold becomes rain, then snow when the change ends",
 end)
 
 test("a thunderstorm cools through 1 C to rain, then to snow after 60 seconds", function()
-  local r = weather.build({ time = "afternoon", weather = "thunderstorm", month = 1 }, noSlots(), script({ 0.25 }, 0))
+  local r = build({ time = "afternoon", weather = "thunderstorm", month = 1 }, noSlots(), script({ 0.25 }, 0))
   local ch = r.changes
   assertEq(#ch >= 2, true)
   assertEq(weather.temperature(r.temps, 900, r.releaseAt) > 1, true)
@@ -469,7 +490,7 @@ test("a thunderstorm cools through 1 C to rain, then to snow after 60 seconds", 
 end)
 
 test("fog lifts at 09:00", function()
-  local r = weather.build({ time = "sunrise", weather = "fog", month = 10 }, noSlots(), script({}, 0.5))
+  local r = build({ time = "sunrise", weather = "fog", month = 10 }, noSlots(), script({}, 0.5))
   local ch = r.changes[1]
   assertNear(ch.at, (0.875 - (0.775 - 1 / 24)) * 900, 1e-6)
   assertEq(ch.to, "clear"); assertEq(ch.cross, true)
@@ -479,7 +500,7 @@ test("a stay does not postpone a forced fog lift", function()
   local s = { time = "sunrise", weather = "fog", month = 10 }
   local c = cfg({ dayLength = "fast", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1,
     roundTimeLimitSeconds = 150, badWeatherChancePercent = 100 })
-  local r = weather.build(s, c, script({}, 0.5))
+  local r = build(s, c, script({}, 0.5))
   assertEq(#r.changes, 1)
   local ch = r.changes[1]
   assertNear(ch.at, 127.5, 1e-6)
@@ -490,7 +511,7 @@ test("a stay does not postpone a forced fog lift", function()
 end)
 
 test("fog lifts when it warms above 12 C", function()
-  local r = weather.build({ time = "night", weather = "fog", month = 10 }, noSlots(), script({}, 0.6875))
+  local r = build({ time = "night", weather = "fog", month = 10 }, noSlots(), script({}, 0.6875))
   assertEq(weather.temperature(r.temps, 900, r.releaseAt) > 12, true)
   local ch = r.changes[1]
   assertEq(ch.cross, true); assertEq(ch.to, "clear")
@@ -500,7 +521,7 @@ test("fog lifts when it warms above 12 C", function()
 end)
 
 test("a fog crossing at the turning point just filled refills it with the new weather", function()
-  local r = weather.build({ time = "night", weather = "fog", month = 10 }, noSlots(), script({ 0.75 }, 0.5))
+  local r = build({ time = "night", weather = "fog", month = 10 }, noSlots(), script({ 0.75 }, 0.5))
   assertEq(r.temps[2].c, 12)
   local ch = r.changes[1]
   assertEq(ch.cross, true); assertEq(ch.to, "clear")
@@ -514,7 +535,7 @@ test("a crossing during a change waits for its end", function()
   local crossings, waited = 0, 0
   for seed = 1, 50 do
     local s = { time = TIMES[seed % #TIMES + 1], weather = kinds[seed % #kinds + 1], month = months[seed % #months + 1] }
-    local r = weather.build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "fast", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 2 }), weather.seeded(seed))
+    local r = build(s, cfg({ roundTimeLimitSeconds = 0, dayLength = "fast", weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 2 }), weather.seeded(seed))
     for i, ch in ipairs(r.changes) do
       if ch.cross then
         crossings = crossings + 1
@@ -541,30 +562,30 @@ test("in effect is the last change started", function()
   assertEq(weather.at(nil, 10), nil)
 end)
 
-test("grounded while a grounding weather is in effect or still clearing", function()
+test("grounding moved to the game keeps today's cases", function()
   local s = { weather = "rain", changes = { { at = 40, to = "storm" }, { at = 200, to = "rain" }, { at = 500, to = "cloudy" }, { at = 700, to = "fog" }, { at = 800, to = "snow" } } }
-  assertEq(weather.groundedAt(s, 39), nil)
-  assertEq(weather.groundedAt(s, 40), "storm")
-  assertEq(weather.groundedAt(s, 200), "storm")
-  assertEq(weather.groundedAt(s, 259.9), "storm")
-  assertEq(weather.groundedAt(s, 260), nil)
-  assertEq(weather.groundedAt(s, 520), nil)
-  assertEq(weather.groundedAt(s, 700), "fog")
-  assertEq(weather.groundedAt(s, 830), "snow")
-  assertEq(weather.groundedAt({ weather = "fog" }, 0), "fog")
-  assertEq(weather.groundedAt({ weather = "clear" }, 0), nil)
-  assertEq(weather.groundedAt({}, 0), nil)
-  assertEq(weather.groundedAt(nil, 0), nil)
+  assertEq(grounding.at(s, 39), nil)
+  assertEq(grounding.at(s, 40), "storm")
+  assertEq(grounding.at(s, 200), "storm")
+  assertEq(grounding.at(s, 259.9), "storm")
+  assertEq(grounding.at(s, 260), nil)
+  assertEq(grounding.at(s, 520), nil)
+  assertEq(grounding.at(s, 700), "fog")
+  assertEq(grounding.at(s, 830), "snow")
+  assertEq(grounding.at({ weather = "fog" }, 0), "fog")
+  assertEq(grounding.at({ weather = "clear" }, 0), nil)
+  assertEq(grounding.at({}, 0), nil)
+  assertEq(grounding.at(nil, 0), nil)
 end)
 
 test("a thunderstorm grounds the helicopter from entry through the end of its exit blend", function()
   local s = { weather = "cloudy", changes = { { at = 40, to = "thunderstorm" }, { at = 200, to = "rain" } } }
-  assertEq(weather.groundedAt(s, 39.9), nil)
-  assertEq(weather.groundedAt(s, 40), "thunderstorm")
-  assertEq(weather.groundedAt(s, 200), "thunderstorm")
-  assertEq(weather.groundedAt(s, 259.9), "thunderstorm")
-  assertEq(weather.groundedAt(s, 260), nil)
-  assertEq(weather.groundedAt({ weather = "thunderstorm" }, 0), "thunderstorm")
+  assertEq(grounding.at(s, 39.9), nil)
+  assertEq(grounding.at(s, 40), "thunderstorm")
+  assertEq(grounding.at(s, 200), "thunderstorm")
+  assertEq(grounding.at(s, 259.9), "thunderstorm")
+  assertEq(grounding.at(s, 260), nil)
+  assertEq(grounding.at({ weather = "thunderstorm" }, 0), "thunderstorm")
 end)
 
 test("no missed crossing: a fitted weather fits until the next change, and a crossing comes when it stops fitting", function()
@@ -575,7 +596,7 @@ test("no missed crossing: a fitted weather fits until the next change, and a cro
       local lo = (seed % 7) + 1
       local c = cfg({ roundTimeLimitSeconds = 1800, dayLength = dayLength, weatherChangeMinMinutes = lo, weatherChangeMaxMinutes = lo })
       local s = { time = TIMES[(seed - 1) % #TIMES + 1], weather = w, month = month }
-      list[#list + 1] = { r = weather.build(s, c, weather.seeded(seed)), ds = weather.DAY_SECONDS[dayLength], c = c, s = s }
+      list[#list + 1] = { r = build(s, c, weather.seeded(seed)), ds = weather.DAY_SECONDS[dayLength], c = c, s = s }
     end
   end
   for seed = 1, 4 do
@@ -583,7 +604,7 @@ test("no missed crossing: a fitted weather fits until the next change, and a cro
       local c = cfg({ roundTimeLimitSeconds = 1800, dayLength = "fast", weatherChangeMinMinutes = 25, weatherChangeMaxMinutes = 25 })
       for _, w in ipairs({ "storm", "thunderstorm" }) do
         local s = { time = TIMES[seed], weather = w, month = month }
-        list[#list + 1] = { r = weather.build(s, c, weather.seeded(seed)), ds = weather.DAY_SECONDS.fast, c = c, s = s }
+        list[#list + 1] = { r = build(s, c, weather.seeded(seed)), ds = weather.DAY_SECONDS.fast, c = c, s = s }
       end
     end
   end
@@ -591,7 +612,7 @@ test("no missed crossing: a fitted weather fits until the next change, and a cro
   for _, k in ipairs(list) do
     local r, ds = k.r, k.ds
     assertEq(r.temps ~= nil, true, k.s.weather)
-    local from, to = r.releaseAt, weather.endAt(k.c)
+    local from, to = r.releaseAt, weather.endAt(window(k.c))
     local ci, cur, fitted, runUntil = 1, k.s.weather, false, nil
     local function fit(w, t)
       local T = weather.temperature(r.temps, ds, t)
@@ -625,4 +646,11 @@ test("no missed crossing: a fitted weather fits until the next change, and a cro
   assertEq(storms.storm > 0, true)
   assertEq(storms.thunderstorm > 0, true)
   assertEq(delayed > 0, true)
+end)
+
+test("pin: lastChangeIndex includes changes at the given time", function()
+  local s = { changes = { {at = 10}, {at = 20} } }
+  assertEq(weather.lastChangeIndex(s, 9), 0)
+  for i, change in ipairs(s.changes) do assertEq(weather.lastChangeIndex(s, change.at), i) end
+  assertEq(weather.lastChangeIndex({}, 20), 0)
 end)

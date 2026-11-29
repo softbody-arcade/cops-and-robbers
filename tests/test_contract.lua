@@ -17,7 +17,12 @@ local function buildRace(env, path)
   local colors = require("arcade.playerColors").new(path .. ".colors", roster, messages)
   local panel = require("arcade.panel").new(messages, roster)
   local auto = require("arcade.autoRounds").new()
-  local cycle = require("arcade.cycle").new({
+  local cycle
+  local conditions = require("arcade.conditions").new({
+    messages = messages, roster = roster, clock = clock, state = function() return cycle:state() end,
+  })
+  cycle = require("arcade.cycle").new({
+    conditions = conditions,
     messages = messages, roster = roster, store = store, clock = clock, settings = config,
     traffic = traffic, cars = cars, spectators = spectators, playerColors = colors, panel = panel, autoRounds = auto,
   }, manifest)

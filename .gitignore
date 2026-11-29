@@ -9,3 +9,5 @@ tools/vuecheck/node_modules/
 .claude/settings.local.json
 docs/.obsidian/*
 !docs/.obsidian/app.json
+
+.localserver/

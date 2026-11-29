@@ -2,7 +2,7 @@ local ai = require("copsAndRobbers/ai")
 local conditions = require("copsAndRobbers/sightConditions")
 local game = require("copsAndRobbers/game")
 local sight = require("copsAndRobbers/sight")
-local streetLights = require("copsAndRobbers/streetLights")
+local streetLights = require("arcade/streetLights")
 local visibility = require("copsAndRobbers/visibility")
 
 local M = {}
