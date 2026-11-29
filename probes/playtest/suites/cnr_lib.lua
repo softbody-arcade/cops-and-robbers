@@ -73,6 +73,7 @@ local function cleanup(ctx, continuing)
     if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
   end)
   undo("originalLog", function(fn) _G.log = fn end)
+  undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
   undo("unloaded", function()
     extensions.load("arcade")
@@ -277,12 +278,26 @@ local function captureSight(ctx)
   s.sightTime, s.lastRangeAt, s.sightRows = ctx.t, nil, {}
   _G.log = function(level, tag, message, ...)
     original(level, tag, message, ...)
-    if tag == "cnr_sight" or tag == "cnrCopSightProbe" and (not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2) then
-      if tag == "cnrCopSightProbe" then s.lastRangeAt = s.sightTime end
-      local line = tag .. " " .. tostring(message)
-      s.sightRows[#s.sightRows + 1] = line
-      note(line)
+    if tag == "cnrCopSightProbe" and (not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2) then
+      s.lastRangeAt = s.sightTime
+      note(tag .. " " .. tostring(message))
     end
+  end
+  local game = require("copsAndRobbers/game")
+  s.originalSend = game.sendServer
+  local send, last = s.originalSend, {}
+  game.sendServer = function(event, payload, ...)
+    if event == "cnr_sight" and type(payload) == "table" then
+      local who = payload.aiId ~= nil and tostring(payload.aiId) or "human"
+      local state = payload.seen and "in" or "out"
+      if last[who] ~= state then
+        last[who] = state
+        local line = "cnr_sight cop " .. who .. ": runner " .. (payload.seen and "in sight" or "out of sight")
+        s.sightRows[#s.sightRows + 1] = line
+        note(line)
+      end
+    end
+    return send(event, payload, ...)
   end
   local alreadyLoaded = loaded("cnrCopSightProbe")
   if not alreadyLoaded then pcall(extensions.load, "cnrCopSightProbe") end
@@ -353,7 +368,9 @@ local function placeCars(ctx, list)
   for _, item in ipairs(list) do
     local pos, dir = groundPose(item.spot, item.ahead, item.reversed)
     local rotation = quatFromDir(dir, vec3(0, 0, 1))
-    if spawn and spawn.safeTeleport then
+    local player = be:getPlayerVehicle(0)
+    local isPlayer = player and player:getID() == item.obj:getID()
+    if spawn and spawn.safeTeleport and not isPlayer then
       spawn.safeTeleport(item.obj, pos, rotation)
     else
       item.obj:setPositionRotation(pos.x, pos.y, pos.z, rotation.x, rotation.y, rotation.z, rotation.w)
@@ -1209,21 +1226,23 @@ return function(helpers, areas)
         "Look ahead and then back at the frozen runner, and answer within five minutes.", function(ctx)
           local facingAway = lastSightState(ctx, "human", ctx.state.sightMark) ~= "in"
           local seen = sightSince(ctx, "cop human: runner in sight") ~= nil
-          ctx.check("look-back sight", facingAway and seen, facingAway and "cop human acquired the runner when looking back"
-            or "cop human already saw the runner while facing away from it")
+          ctx.check("look-back sight", facingAway and seen, not facingAway and "cop human already saw the runner while facing away from it"
+            or seen and "cop human acquired the runner when looking back" or "cop human did not acquire the runner when looking back")
         end)
       place("side", "side")
       leg("side", "Your car now faces away from the runner, which stands 260 m to your left. Look forward, then left at the runner, then forward again.",
         "Look forward, left at the runner and forward again, then answer within five minutes.", function(ctx)
           local seen = sightSince(ctx, "cop human: runner in sight")
           local lost = seen and sightSince(ctx, "cop human: runner out of sight", seen)
-          ctx.check("side sight", lost ~= nil, "cop human saw the runner when looking left and lost it when looking forward")
+          ctx.check("side sight", lost ~= nil, lost and "cop human saw the runner when looking left and lost it when looking forward"
+            or seen and "cop human saw the runner but did not lose it when looking forward" or "cop human did not see the runner when looking left")
         end)
       place("wall", "wall")
       leg("wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
         "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
           local unseen = lastSightState(ctx, "human", ctx.state.sightMark) ~= "in" and sightSince(ctx, "cop human: runner in sight") == nil
-          ctx.check("wall sight", unseen, "cop human did not see the runner through the embankment")
+          ctx.check("wall sight", unseen, unseen and "cop human did not see the runner through the embankment"
+            or "cop human saw the runner through the embankment")
         end)
     end)
     run("unfreeze AI", "Returning the AI cars to normal control.", unfreezeAI)

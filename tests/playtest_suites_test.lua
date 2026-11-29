@@ -529,6 +529,10 @@ do
     car.getDirectionVector = function() return game.vec3(0, 1, 0) end
     car.getVelocity = function() return {length = function() return car.speed end} end
     car.queueLuaCommand = function(_, text) car.commands[#car.commands + 1] = text end
+    car.setPositionRotation = function(_, x, y, z, rx, ry, rz, rw)
+      car.pos = game.vec3(x, y, z)
+      teleports[#teleports + 1] = {obj = car, pos = car.pos, rot = {x = rx, y = ry, z = rz, w = rw}, via = "set"}
+    end
     cars[id] = car
     return car
   end
@@ -545,6 +549,9 @@ do
       return 100 + (lamps and lampBonus or 0) + 80 * street
     end},
   }
+  local sentToServer = {}
+  local fakeGame = {sendServer = function(event, payload) sentToServer[#sentToServer + 1] = {event = event, payload = payload} end}
+  fakes["copsAndRobbers/game"] = fakeGame
   game.require = function(name) return fakes[name] or require(name) end
   local blocked = false
   game.castRayStatic = function(origin, direction, distance)
@@ -553,7 +560,7 @@ do
     return distance
   end
   game.quatFromDir = function(d, upVector) up = upVector return {x = d.x, y = d.y, z = d.z, w = 1} end
-  game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot} end}
+  game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot, via = "safe"} end}
   local entered
   game.be = {getPlayerVehicle = function() return playerCar end, getObjectByID = function(_, id) return cars[id] end,
     enterVehicle = function(_, index, car) entered = car end}
@@ -617,6 +624,8 @@ do
   assert(runnerCar.commands[1] == 'ai.setMode("disabled") controller.setFreeze(1)' and copCar.commands[1] == runnerCar.commands[1], "freeze all AI before placing")
   start("#12 daylight sight / place at look-back spot", c)
   assert(#teleports == 2 and teleports[1].obj == playerCar and teleports[2].obj == runnerCar, "place the player and the runner")
+  assert(teleports[1].via == "set", "the player's car is moved without a vehicle reset, which the game would undo during a round")
+  assert(teleports[2].via == "safe", "AI cars keep the safe teleport")
   assert(near(playerCar.pos.x, lb.x) and near(playerCar.pos.y, lb.y) and near(playerCar.pos.z, lb.z), "player stands on the ground at the spot")
   local r = spots.lookBack.runner
   assert(near(runnerCar.pos.x, r.x) and near(runnerCar.pos.y, r.y) and near(runnerCar.pos.z, r.z), "runner stands at its spot")
@@ -684,6 +693,29 @@ do
   assert(sightLeg("wall", {IN}, "wall sight") == false, "sight through the wall fails")
   assert(sightLeg("wall", {}, "wall sight", IN) == false, "sight acquired while settling and never lost fails the wall")
   assert(sightLeg("wall", {OUT}, "wall sight", IN) == false, "sight at the mark that is lost while orbiting still fails the wall")
+  do
+    local rc = newCtx()
+    local originalSend = fakeGame.sendServer
+    local savedExtensions = game.extensions
+    game.extensions = {isExtensionLoaded = function() return false end, load = function() end, unload = function() end}
+    start("#12 daylight sight / record sight lines", rc)
+    assert(fakeGame.sendServer ~= originalSend, "recording taps the game's sight report to the server")
+    fakeGame.sendServer("cnr_sight", {seen = true})
+    fakeGame.sendServer("cnr_sight", {seen = true})
+    fakeGame.sendServer("cnr_sight", {seen = true, aiId = -10, instance = 3})
+    fakeGame.sendServer("cnr_sight", {seen = false})
+    fakeGame.sendServer("cnr_panel", {action = "open"})
+    local rows = rc.state.sightRows
+    assert(#rows == 3, "one row per change, per observer")
+    assert(rows[1] == "cnr_sight cop human: runner in sight", "human acquisition is recorded")
+    assert(rows[2] == "cnr_sight cop -10: runner in sight", "AI cop acquisition is recorded with its id")
+    assert(rows[3] == "cnr_sight cop human: runner out of sight", "human loss is recorded")
+    assert(steps.lastSightState(rc, -10) == "in" and steps.lastSightState(rc, "human") == "out", "states read back from the recorded rows")
+    assert(#sentToServer == 5 and sentToServer[5].event == "cnr_panel", "every report still reaches the server")
+    steps.cleanup(rc)
+    assert(fakeGame.sendServer == originalSend, "cleanup puts the original sendServer back")
+    game.extensions = savedExtensions
+  end
   local function before(groupName, first, second)
     return indexOf(groupName .. " / " .. first) < indexOf(groupName .. " / " .. second)
   end
