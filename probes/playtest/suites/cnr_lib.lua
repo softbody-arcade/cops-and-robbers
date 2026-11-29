@@ -380,13 +380,21 @@ local function sightSince(ctx, text, from)
   end
 end
 
-local function copState(ctx, id)
+local function lastSightState(ctx, who, upto)
   local rows = ctx.state.sightRows
-  local pattern = "^cnr_sight cop " .. tostring(id) .. ": runner (%S+)"
-  for i = #rows, 1, -1 do
-    local state = rows[i]:match(pattern)
-    if state then return state end
+  local prefix = "cnr_sight cop " .. tostring(who) .. ": runner "
+  for i = math.min(upto or #rows, #rows), 1, -1 do
+    local row = rows[i]
+    if row:sub(1, #prefix) == prefix then
+      local rest = row:sub(#prefix + 1)
+      if rest:sub(1, 2) == "in" then return "in" end
+      if rest:sub(1, 3) == "out" then return "out" end
+    end
   end
+end
+
+local function copState(ctx, id)
+  return lastSightState(ctx, id)
 end
 
 local function alignRig(truck, trailer)
@@ -407,7 +415,7 @@ return function(helpers, areas)
   if type(areas) ~= "table" then
     error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_mapchange)", 0)
   end
-  local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance}
+  local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance, lastSightState = lastSightState}
   local group = "preflight"
   local condition
 
@@ -966,6 +974,9 @@ return function(helpers, areas)
     when(function(ctx) return not ctx.state.autoHitched end, function()
       ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
     end)
+    when(function(ctx) return ctx.state.autoHitched == true end, function()
+      ask("bend the hitched rig", "The truck and trailer are hitched and you are in the truck. Drive a little so the rig stands at an angle, then press Pass.", "Drive the hitched rig a little so it stands at an angle, then press Pass within five minutes.", 300)
+    end)
     run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
       local truck = be:getPlayerVehicle(0)
       local trailer = trailerOf(truck)
@@ -979,6 +990,8 @@ return function(helpers, areas)
       local trailer = trailerOf(truck)
       assert(trailer and trailer:getID() == ctx.state.spawnedTrailerId, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
       ctx.state.truckPose, ctx.state.trailerPose = pose(truck), pose(trailer)
+      local bend = math.abs((ctx.state.truckPose.heading - ctx.state.trailerPose.heading + 180) % 360 - 180)
+      ctx.check("rig stands at an angle", bend >= 10, string.format("truck and trailer differ by %.0f degrees", bend))
       ctx.pass("original coupling", truck:getID() .. " -> " .. trailer:getID())
     end)
     practice("cop", true)
@@ -1129,7 +1142,7 @@ return function(helpers, areas)
 
   areas_.sight = function()
     group = "#12 daylight sight"
-    settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = SIGHT_MAX, dayLength = "off"})
+    settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = SIGHT_MAX, dayLength = "off", weatherChanges = false})
     practice("cop", false)
     go()
     run("record sight lines", "Starting the daylight sight recording.", captureSight)
@@ -1194,26 +1207,29 @@ return function(helpers, areas)
       end)
       leg("look-back", "The AI runner stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?",
         "Look ahead and then back at the frozen runner, and answer within five minutes.", function(ctx)
-          ctx.check("look-back sight", sightSince(ctx, "cop human: runner in sight") ~= nil, "cop human reported the runner in sight while looking back")
+          local seen = sightSince(ctx, "cop human: runner in sight") ~= nil or lastSightState(ctx, "human") == "in"
+          ctx.check("look-back sight", seen, "cop human reported the runner in sight while looking back")
         end)
       place("side", "side")
       leg("side", "Your car now faces away from the runner, which stands 260 m to your left. Look forward, then left at the runner, then forward again.",
         "Look forward, left at the runner and forward again, then answer within five minutes.", function(ctx)
-          local seen = sightSince(ctx, "cop human: runner in sight")
+          local mark = ctx.state.sightMark
+          local seen = lastSightState(ctx, "human", mark) == "in" and mark or sightSince(ctx, "cop human: runner in sight")
           local lost = seen and sightSince(ctx, "cop human: runner out of sight", seen)
           ctx.check("side sight", lost ~= nil, "cop human saw the runner when looking left and lost it when looking forward")
         end)
       place("wall", "wall")
       leg("wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
         "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
-          ctx.check("wall sight", sightSince(ctx, "cop human: runner in sight") == nil, "cop human did not see the runner through the embankment")
+          local unseen = sightSince(ctx, "cop human: runner in sight") == nil and lastSightState(ctx, "human") ~= "in"
+          ctx.check("wall sight", unseen, "cop human did not see the runner through the embankment")
         end)
     end)
     run("unfreeze AI", "Returning the AI cars to normal control.", unfreezeAI)
     finishRound("stop")
 
     group = "#12 night sight"
-    settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false})
+    settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false, weatherChanges = false})
     practice("runner", false)
     go()
     awaitAI("cop", "Waiting up to 15 seconds for release and the AI cops to be ready.")
@@ -1264,7 +1280,7 @@ return function(helpers, areas)
         local detail = string.format("dark %.0f m lamps off and %.0f m on, lit %.0f m lamps off", darkOff, darkOn, litOff)
         local distance = chooseNightDistance(darkOff, darkOn, litOff)
         if not distance then
-          ctx.note("The night ranges leave no gap (" .. detail .. "); skipping the automatic night checks.")
+          ctx.skip("night sight checks", "the night ranges leave no gap (" .. detail .. ")")
           return
         end
         for _, key in ipairs({"nightDark", "nightLit"}) do
@@ -1273,7 +1289,7 @@ return function(helpers, areas)
           local length = from:distance(to)
           local hit = castRayStatic(from, (to - from):normalized(), length)
           if type(hit) ~= "number" or hit < length - 0.5 then
-            ctx.note("The line of sight between runner and cop is blocked at the " .. key .. " spot; skipping the automatic night checks.")
+            ctx.skip("night sight checks", "the line of sight between runner and cop is blocked at the " .. key .. " spot")
             return
           end
         end
@@ -1288,9 +1304,13 @@ return function(helpers, areas)
       local function lamps(ctx, on)
         assert(be:getPlayerVehicle(0), "player vehicle missing"):queueLuaCommand("electrics.setLightsState(" .. (on and 1 or 0) .. ")")
       end
-      local function watch(label, description, expectSeen, name)
+      local function watch(label, description, expectSeen, name, needsChange)
         poll(label, 8, description, function(ctx)
           local id = ctx.state.night.copId
+          if needsChange and ctx.state.night.stillSeen then
+            ctx.skip(name, "the cop still saw the runner 10 s after the lamps went off, so the lit spot cannot show a change")
+            return true
+          end
           local seen = sightSince(ctx, "cop " .. id .. ": runner in sight") ~= nil or copState(ctx, id) == "in"
           if seen or ctx.elapsed() >= 5 then
             ctx.check(name, seen == expectSeen, "cop " .. id .. (seen and " reported" or " did not report") .. " the runner in sight within 5 s")
@@ -1309,15 +1329,15 @@ return function(helpers, areas)
         watch("dark, lamps on: cop must see", "Waiting up to five seconds for the cop to see you with your lamps on.", true, "dark, lamps on: cop in sight")
         run("lamps off again", "Switching your lamps off again.", function(ctx) lamps(ctx, false) end)
         poll("cop loses sight", 12, "Waiting up to ten seconds for the cop to lose sight of you again.", function(ctx)
-          if copState(ctx, ctx.state.night.copId) ~= "in" then return true end
+          if copState(ctx, ctx.state.night.copId) ~= "in" then ctx.state.night.stillSeen = nil return true end
           if ctx.elapsed() >= 10 then
-            ctx.note("The cop still saw the runner after 10 s with lamps off; the lit-spot check may pass without a change.")
+            ctx.state.night.stillSeen = true
             return true
           end
         end)
         run("move to lit spot", "Placing you under the street lamp with your lamps off and the frozen cop facing you.", function(ctx) placeNight(ctx, "nightLit") end)
         settle("settle at lit spot")
-        watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
+        watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight", true)
       end)
     end)
     run("unfreeze AI", "Returning the AI cops to normal control.", unfreezeAI)

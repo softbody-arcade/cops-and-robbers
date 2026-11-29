@@ -426,17 +426,30 @@ local otherTrailer = {getID = function() return 402 end, getJBeamFilename = func
 game.be.getPlayerVehicle = function() return otherTruck end
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 401 and otherTruck or id == 402 and otherTrailer end
 game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [401] = {trailerId = 402}} end
-local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end, fail = function(_, why) error(why) end}
+local recordChecks = {}
+local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end, fail = function(_, why) error(why) end,
+  check = function(name, ok) recordChecks[name] = ok end}
 steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(recordCtx)
 assert(recordCtx.state.truckPose.pos.x == 15 and recordCtx.state.trailerPose.pos.y == -13,
   "poses come from the verified spawned rig, not whatever the player drives now")
+assert(recordChecks["rig stands at an angle"] == false, "a straight rig fails the angle check, so a straightening restore cannot pass unnoticed")
+local savedTrailerDirection = trailer.getDirectionVector
+trailer.getDirectionVector = function() return game.vec3(0.5, 0.866, 0) end
+recordChecks = {}
+steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(recordCtx)
+assert(recordChecks["rig stands at an angle"] == true, "a rig bent by 30 degrees passes the angle check")
+trailer.getDirectionVector = savedTrailerDirection
+assert(steps[indexOf("#12 spectating with a rig / bend the hitched rig")].active({state = {autoHitched = true}}) == true,
+  "after an automatic hitch the player still bends the rig")
+assert(steps[indexOf("#12 spectating with a rig / bend the hitched rig")].active({state = {}}) == false,
+  "the manual hitch prompt already asks for the angle")
 local swapped = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
   getPosition = function() return game.vec3(15, -13, 3) end, getDirectionVector = function() return direction end}
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 103 and swapped or id == 401 and otherTruck or id == 402 and otherTrailer end
 game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}, [401] = {trailerId = 402}} end
 local recordFailure
 local wrongRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end,
-  fail = function(_, why) recordFailure = why end}
+  fail = function(_, why) recordFailure = why end, check = function() end}
 steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(wrongRecord)
 assert(recordFailure and recordFailure:find("no longer hitched", 1, true), "a wrong trailer on the spawned truck is reported")
 assert(not wrongRecord.state.truckPose and not wrongRecord.state.trailerPose, "no poses are recorded from a wrong pair")
@@ -552,6 +565,8 @@ do
     c.check = function(name, ok) c.checks[name] = ok end
     c.pass = function(name) c.checks[name] = true end
     c.note = function(text) c.notes[#c.notes + 1] = text end
+    c.skips = {}
+    c.skip = function(name, why) c.skips[name] = why end
     c.fail = function(_, why) error(why) end
     c.elapsed = function() return c.t - c.started end
     return c
@@ -647,22 +662,30 @@ do
   c.t = 16
   assert(stays.poll(c) and c.checks["AI stays put"] == false, "an AI car that moves 2 m fails the check")
 
-  local function sightLeg(label, rows, expected)
+  local function sightLeg(label, rows, expected, before)
     local lc = newCtx()
-    lc.state.sightRows = {"cnr_sight cop human: runner in sight (46 m)"}
+    lc.state.sightRows = {before or "cnr_sight cop human: runner out of sight (54 m)"}
     start("#12 daylight sight / mark " .. label .. " sight", lc)
     for _, row in ipairs(rows) do lc.state.sightRows[#lc.state.sightRows + 1] = row end
     start("#12 daylight sight / check " .. label .. " sight", lc)
     return lc.checks[expected]
   end
   local IN, OUT = "cnr_sight cop human: runner in sight (46 m)", "cnr_sight cop human: runner out of sight (54 m)"
-  assert(sightLeg("look-back", {}, "look-back sight") == false, "a sight line before the mark does not count")
+  assert(sightLeg("look-back", {}, "look-back sight") == false, "no sight at all fails the look back")
   assert(sightLeg("look-back", {IN}, "look-back sight") == true, "sight acquired while looking back")
+  assert(sightLeg("look-back", {}, "look-back sight", IN) == true, "sight acquired while settling still counts")
   assert(sightLeg("side", {IN, OUT}, "side sight") == true, "sight in then out at the side spot")
+  assert(sightLeg("side", {OUT}, "side sight", IN) == true, "sight held from settling and then lost counts")
   assert(sightLeg("side", {OUT, IN}, "side sight") == false, "out then in is not acquire-then-lose")
   assert(sightLeg("side", {IN}, "side sight") == false, "sight that is never lost fails")
   assert(sightLeg("wall", {}, "wall sight") == true, "no sight behind the wall")
   assert(sightLeg("wall", {IN}, "wall sight") == false, "sight through the wall fails")
+  assert(sightLeg("wall", {}, "wall sight", IN) == false, "sight acquired while settling and never lost fails the wall")
+  local lastState = steps.lastSightState
+  assert(lastState({state = {sightRows = {"cnr_sight cop -10: runner in sight (125 m)"}}}, -10) == "in", "negative AI ids are read")
+  assert(lastState({state = {sightRows = {"cnr_sight cop -10: runner in sight (125 m)", "cnr_sight cop -11: runner out of sight (9 m)"}}}, -10) == "in", "another cop's line does not count")
+  assert(lastState({state = {sightRows = {"cnr_sight cop -1: runner in sight (125 m)"}}}, -10) == nil, "a prefix of another id does not count")
+  assert(lastState({state = {sightRows = {"cnr_sight cop human: runner in sight (5 m)", "cnr_sight cop human: runner out of sight (5 m)"}}}, "human", 1) == "in", "state up to a row")
   c = newCtx()
   start("#12 daylight sight / place at side spot", c)
   assert(near(playerCar.pos.x, sd.x) and near(teleports[#teleports - 1].rot.x, spots.side.player.dx / math.sqrt(spots.side.player.dx ^ 2 + spots.side.player.dy ^ 2)), "turn the player 90 degrees at the side spot")
@@ -757,17 +780,26 @@ do
   local litStep = start("#12 night sight / lit, lamps off: cop must see", c)
   c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == true, "a streetlight reveals the runner")
+  lose = start("#12 night sight / cop loses sight", c)
+  c.state.sightRows = {"cnr_sight cop 2: runner in sight (125 m)"}
+  c.t = c.started + 11
+  assert(lose.poll(c), "stop waiting after ten seconds")
+  c.checks["lit, lamps off: cop in sight"] = nil
+  litStep = start("#12 night sight / lit, lamps off: cop must see", c)
+  c.t = c.t + 1
+  assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == nil and c.skips["lit, lamps off: cop in sight"],
+    "a cop that never lost sight makes the lit check a skip, not a pass")
 
   c = nightCtx()
   lampBonus = 0
   start("#12 night sight / measure night ranges", c)
-  assert(c.state.night == nil and #c.notes == 1 and c.notes[1]:find("no gap", 1, true), "no gap: note and skip")
+  assert(c.state.night == nil and c.skips["night sight checks"] and c.skips["night sight checks"]:find("no gap", 1, true), "no gap: recorded as a skip")
   assert(step("#12 night sight / place at dark spot, lamps off").active(c) == false, "night steps are skipped without a gap")
   lampBonus = 50
   c = nightCtx()
   blocked = true
   start("#12 night sight / measure night ranges", c)
-  assert(c.state.night == nil and c.notes[1]:find("blocked", 1, true), "blocked line of sight: note and skip")
+  assert(c.state.night == nil and c.skips["night sight checks"] and c.skips["night sight checks"]:find("blocked", 1, true), "blocked line of sight: recorded as a skip")
   blocked = false
 
   c = newCtx()
