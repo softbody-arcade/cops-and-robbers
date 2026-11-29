@@ -101,12 +101,21 @@ local function cleanup(ctx, continuing)
       end)
     end
     if not tracked and s.truckPose and s.trailerPose then
-      pcall(function()
-        local truck, trailer = restoredRig(s)
-        if not truck then return end
-        trailer:delete()
-        truck:delete()
-      end)
+      local found, truck, trailer = pcall(restoredRig, s)
+      if not found then
+        ctx.fail("clean up restored rig", tostring(truck))
+      elseif truck then
+        for _, entry in ipairs({{"spawnedTrailerId", trailer}, {"spawnedTruckId", truck}}) do
+          local id = entry[2]:getID()
+          local ok, err = pcall(entry[2].delete, entry[2])
+          if ok then
+            s[entry[1]] = nil
+          else
+            s[entry[1]] = id
+            ctx.fail("clean up restored rig", "vehicle " .. id .. ": " .. tostring(err))
+          end
+        end
+      end
     end
   end
   if s.changed and next(s.changed) then
@@ -749,9 +758,9 @@ return function(helpers)
     ctx.pass("rig hitched", "spawned truck and trailer are coupled")
   end)
   run("record hitch and poses", "Recording the hitched rig and its position.", function(ctx)
-    local truck = be:getPlayerVehicle(0)
+    local truck = be:getObjectByID(ctx.state.spawnedTruckId)
     local trailer = trailerOf(truck)
-    assert(trailer, "no trailer coupled to the player's truck; skipping rig practice")
+    assert(trailer and trailer:getID() == ctx.state.spawnedTrailerId, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
     ctx.state.truckPose, ctx.state.trailerPose = pose(truck), pose(trailer)
     ctx.pass("original coupling", truck:getID() .. " -> " .. trailer:getID())
   end)
@@ -768,6 +777,7 @@ return function(helpers)
       ctx.state.coupledAt = nil
       return
     end
+    if truck:getID() ~= ctx.state.spawnedTruckId or trailer:getID() ~= ctx.state.spawnedTrailerId then ctx.state.coupledAt = nil end
     ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID()
     ctx.state.coupledAt = ctx.state.coupledAt or ctx.t
     if ctx.t - ctx.state.coupledAt < 1 then return end

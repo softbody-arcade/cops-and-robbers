@@ -189,8 +189,9 @@ game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId 
 rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
   truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
-rigCtx.check = function() end
-rigCtx.pass = function() end
+local inspected = {}
+rigCtx.check = function(name) inspected[#inspected + 1] = name end
+rigCtx.pass = function(name) inspected[#inspected + 1] = name end
 local rigPoses = {truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
 local function freshRigState()
@@ -216,8 +217,10 @@ rigCtx.t = 1.1
 assert(not inspect.poll(rigCtx), "a lost hitch restarts the settle second")
 rigCtx.t = 1.6
 assert(not inspect.poll(rigCtx), "still settling one second after the second hitch")
+assert(#inspected == 0, "nothing is inspected before the rig has settled")
 rigCtx.t = 2.2
 assert(inspect.poll(rigCtx), "inspect once the restored trailer is hitched and settled")
+assert(#inspected > 0, "the settled rig is inspected")
 steps.cleanup(rigCtx)
 assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
 
@@ -260,6 +263,65 @@ game.core_trailerRespawn.getTrailerData = uncoupledData
 local strangerCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
 steps.cleanup(strangerCtx)
 assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes an unhitched truck that only resembles the rig")
+game.core_trailerRespawn.getTrailerData = coupledData
+
+local swapTrailer = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return trailer:getPosition() end, getDirectionVector = function() return direction end}
+game.be.getObjectCount = function() return 3 end
+game.be.getObject = function(_, index) return index == 0 and truck or index == 1 and trailer or swapTrailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 103 and swapTrailer end
+local swapCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+assert(not inspect.poll(swapCtx), "first frame of the first hitch settles")
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}} end
+swapCtx.t = 1.2
+assert(not inspect.poll(swapCtx), "a different matching trailer restarts the settle second")
+assert(swapCtx.state.spawnedTrailerId == 103, "track the trailer that is hitched now")
+swapCtx.t = 2.3
+assert(inspect.poll(swapCtx), "inspect once the new pair has settled")
+game.core_trailerRespawn.getTrailerData = coupledData
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+
+game.MPVehicleGE = {isOwn = function(id) return id ~= 102 end}
+rigDeletes = {}
+local remoteTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+inspect.poll(remoteTrailerCtx)
+assert(remoteTrailerCtx.state.spawnedTruckId == 51, "a pair with a remote trailer is never tracked")
+steps.cleanup(remoteTrailerCtx)
+assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes a rig pulling another player's trailer")
+game.MPVehicleGE = nil
+
+local cleanupFailures = {}
+local savedTruckDelete = truck.delete
+truck.delete = function() error("delete refused") end
+rigDeletes = {}
+local failingCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end,
+  fail = function(name, why) cleanupFailures[#cleanupFailures + 1] = name .. ": " .. tostring(why) end}
+steps.cleanup(failingCtx)
+assert(#cleanupFailures == 1 and cleanupFailures[1]:find("delete refused", 1, true), "a failed rig deletion is reported")
+assert(failingCtx.state.spawnedTruckId == 101, "the undeleted truck stays tracked for a retry")
+truck.delete = savedTruckDelete
+rigDeletes = {}
+steps.cleanup(failingCtx)
+assert(rigDeletes[101], "a later cleanup retries the tracked truck")
+
+local otherTruck = {getID = function() return 401 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(300, 0, 2) end, getDirectionVector = function() return direction end}
+local otherTrailer = {getID = function() return 402 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(300, -13, 3) end, getDirectionVector = function() return direction end}
+game.be.getPlayerVehicle = function() return otherTruck end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 401 and otherTruck or id == 402 and otherTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [401] = {trailerId = 402}} end
+local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end, fail = function(_, why) error(why) end}
+steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(recordCtx)
+assert(recordCtx.state.truckPose.pos.x == 15 and recordCtx.state.trailerPose.pos.y == -13,
+  "poses come from the verified spawned rig, not whatever the player drives now")
+game.core_trailerRespawn.getTrailerData = function() return {[401] = {trailerId = 402}} end
+local unhitchedRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end}
+local ok = pcall(steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter, unhitchedRecord)
+assert(not ok and not unhitchedRecord.state.truckPose, "no poses are recorded when the spawned pair is no longer hitched")
+game.be.getPlayerVehicle = function() return truck end
 game.core_trailerRespawn.getTrailerData = coupledData
 
 local aiCommands, teleported, released, penalties = {}, nil, {}, {}
