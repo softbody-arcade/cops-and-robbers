@@ -11,10 +11,30 @@ The local test server must run a build with the `arcade` extension (`feature/cli
 Join the server on West Coast USA as host, stop any running round, and add the Arcade Playtest app to the HUD. Run one of these lines in the GE console.
 
 ```lua
-extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_step3")
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_all")
 ```
 
-`cnr_step3` covers #73's extension loading, rain, weather changes, lightning, prep sky, mid-round reload and mission cleanup. It also covers #12's solo rig, traffic, throttle, helicopter, HUD and sight checks. Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks. The optional `cnrCopSightProbe` adds sight range readings. The last check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
+`cnr_all` is the full pass. The same checks are also split into suites by area, so one area can be tested again without a full pass. Each area suite starts with the preflight (panel connected, server idle, initial host settings) and ends by restoring the host settings, and every area runs on its own.
+
+| Suite | Covers |
+|---|---|
+| `cnr_all` | Every area below, in this order, with the map change last |
+| `cnr_weather` | #73 extension loading, rain under a roof, rain, weather changes, rain cleanup, thunderstorm and lightning, prep sky |
+| `cnr_reload` | #73 mid-round reload of the extensions |
+| `cnr_rig` | #12 spectating and driving with a truck and trailer rig, with traffic |
+| `cnr_throttle` | #12 throttle hold until the cops are released |
+| `cnr_helicopter` | #12 helicopter at dusk |
+| `cnr_howtoplay` | #12 How to play layout |
+| `cnr_sight` | #12 daylight and night sight |
+| `cnr_mapchange` | #73 mission cleanup after leaving for Gridmap; runs after the restore |
+
+`cnr_lib` is the shared code the suites above load; it is not a suite and refuses to run on its own. Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks; the rig area asks it first, and passes by itself when a car is present. The optional `cnrCopSightProbe` adds sight range readings. The map-change check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
+
+To run one area, use its suite name:
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_rig")
+```
 
 ```lua
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")

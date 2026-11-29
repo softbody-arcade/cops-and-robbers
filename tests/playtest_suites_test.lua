@@ -28,7 +28,7 @@ function helpers.ask(name, question, timeout)
     onTimeout = function(ctx) ctx.skip(name, "no answer") end})
 end
 
-local function loadSuite(name, env)
+local function loadModule(name, env)
   local path = "probes/playtest/suites/" .. name .. ".lua"
   local chunk
   if setfenv then
@@ -36,13 +36,48 @@ local function loadSuite(name, env)
   else
     chunk = assert(loadfile(path, "t", env))
   end
-  local factory = chunk()
-  assert(type(factory) == "function", name .. " needs a factory")
-  return factory(helpers)
+  return chunk()
 end
 
-for _, name in ipairs({"cnr_step3", "cnr_71"}) do
+local function withRequire(env)
+  local base = rawget(env, "require")
+  local function resolve(name)
+    local suite = type(name) == "string" and name:match("^arcadePlaytest/suites/([%w_]+)$")
+    if suite then return loadModule(suite, env) end
+    return (base or require)(name)
+  end
+  rawset(env, "require", resolve)
+  if not rawget(env, "package") then rawset(env, "package", {loaded = {}}) end
+  return env
+end
+
+local function loadSuite(name, env, ...)
+  local factory = loadModule(name, withRequire(env))
+  assert(type(factory) == "function", name .. " needs a factory")
+  return factory(helpers, ...)
+end
+
+local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_mapchange"}
+local suiteNames = {"cnr_all", "cnr_71"}
+for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
+
+local listing = io.popen('ls probes/playtest/suites')
+local onDisk = {}
+for file in listing:lines() do
+  local name = file:match("^(.+)%.lua$")
+  if name and name ~= "cnr_lib" then onDisk[name] = true end
+end
+listing:close()
+for _, name in ipairs(suiteNames) do
+  assert(onDisk[name], name .. " is missing from the suites folder")
+  onDisk[name] = nil
+end
+assert(not next(onDisk), "suite file not covered by the shape checks: " .. tostring(next(onDisk)))
+
+for _, name in ipairs(suiteNames) do
+  local plain = {assert = true, error = true, ipairs = true, type = true, tostring = true}
   local function unexpected(_, key)
+    if plain[key] then return _G[key] end
     error(name .. " accessed global " .. key .. " while loading")
   end
   local steps = loadSuite(name, setmetatable({}, {__index = unexpected, __newindex = unexpected}))
@@ -52,7 +87,7 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
     assert(nonempty(step.description), tostring(step.name) .. " needs a description")
-    if name == "cnr_step3" and (waitDurations[step] or 0) > 5 then
+    if name ~= "cnr_71" and (waitDurations[step] or 0) > 5 then
       error(step.name .. " has an unnecessary long fixed wait")
     end
     assert(not step.generic or not (step.ask or step.timeout and step.timeout > 20 or (waitDurations[step] or 0) > 20), step.name .. " needs a specific description")
@@ -64,7 +99,61 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   end
 end
 
-local sightSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+local function names(steps)
+  local list, set = {}, {}
+  for _, step in ipairs(steps) do list[#list + 1] = step.name set[step.name] = true end
+  return list, set
+end
+local allNames, allSet = names(loadSuite("cnr_all", setmetatable({}, {__index = _G})))
+local union = {}
+for _, name in ipairs(areaSuites) do
+  local list = names(loadSuite(name, setmetatable({}, {__index = _G})))
+  assert(list[1] == "preflight / connected and idle", name .. " must start with the preflight")
+  local restore, mapChange = nil, nil
+  for i, stepName in ipairs(list) do
+    assert(allSet[stepName], name .. " step missing from cnr_all: " .. stepName)
+    union[stepName] = true
+    if stepName == "restore / restore host settings" then restore = i end
+    if stepName:find("#73 map change", 1, true) and not mapChange then mapChange = i end
+  end
+  assert(restore, name .. " must restore the host settings")
+  if name == "cnr_mapchange" then
+    assert(mapChange > restore, "map change leaves the server, so it runs after the restore")
+  else
+    assert(restore == #list, name .. " must end with the restore")
+  end
+end
+for _, stepName in ipairs(allNames) do assert(union[stepName], "cnr_all step not covered by an area suite: " .. stepName) end
+local lastRestore, firstMap
+for i, stepName in ipairs(allNames) do
+  if stepName == "restore / restore host settings" then lastRestore = i end
+  if stepName:find("#73 map change", 1, true) and not firstMap then firstMap = i end
+end
+assert(lastRestore < firstMap, "cnr_all runs the map change last, after the restore")
+local libOk, libError = pcall(loadSuite, "cnr_lib", setmetatable({}, {__index = _G}))
+assert(not libOk and tostring(libError):find("library", 1, true), "cnr_lib explains that it is a library")
+
+local function settingsSent(steps, stepName, saved)
+  for _, step in ipairs(steps) do
+    if step.name == stepName then
+      local sent
+      local ctx = {state = {panel = {phase = "idle"}, saved = saved or setmetatable({}, {__index = function() return 1 end}), changed = {}, replies = {}}, t = 0,
+        send = function(_, payload) sent = payload.values end,
+        fail = function(_, why) error(why) end}
+      step.enter(ctx)
+      step.poll(ctx)
+      return sent
+    end
+  end
+  error("missing step " .. stepName)
+end
+local allSteps = loadSuite("cnr_all", setmetatable({}, {__index = _G}))
+local throttleSettings = settingsSent(allSteps, "#12 throttle / #12 throttle settings")
+assert(throttleSettings.runnerCountdownSeconds == 3 and throttleSettings.headStartSeconds == 7, "throttle uses the default round timings")
+local nightSettings = settingsSent(allSteps, "#12 night sight / #12 night sight settings")
+assert(nightSettings.helicopter == false, "night sight turns the helicopter off")
+
+local sightSteps = loadSuite("cnr_all", setmetatable({}, {__index = _G}))
 for _, group in ipairs({"#12 daylight sight", "#12 night sight"}) do
   local freeze, unfreeze
   for _, step in ipairs(sightSteps) do
@@ -74,7 +163,7 @@ for _, group in ipairs({"#12 daylight sight", "#12 night sight"}) do
   assert(freeze and unfreeze, group .. " must freeze and unfreeze AI")
 end
 
-local settingsSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+local settingsSteps = loadSuite("cnr_all", setmetatable({}, {__index = _G}))
 local stormSettings = 0
 for _, step in ipairs(settingsSteps) do
   if step.timeout and step.name:find("settings", 1, true) then
@@ -111,7 +200,7 @@ local game = setmetatable({
   arcade = {conditions = {weather = function() return "thunderstorm" end}},
   copsAndRobbers = {ui = function() end},
 }, {__index = _G})
-local steps = loadSuite("cnr_step3", game)
+local steps = loadSuite("cnr_all", game)
 local function indexOf(name)
   for i, step in ipairs(steps) do if step.name == name then return i end end
   error("missing step " .. name)
