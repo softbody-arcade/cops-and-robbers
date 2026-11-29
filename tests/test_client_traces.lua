@@ -418,13 +418,18 @@ test("the full set records layouts, files, traffic and the route", function()
   end
 end)
 
-local function probeRun(value, dir, body)
+local function shellQuote(text)
+  return "'" .. text:gsub("'", "'\\''") .. "'"
+end
+
+local function probeRun(value, dir, body, outName)
   local path = dir .. "/probe.lua"
   local probe = assert(io.open(path, "wb"))
   probe:write('dofile("tests/client_trace.lua")\n', body, "\n")
   assert(probe:close())
-  local status = os.execute((value and ("RECORD_CLIENT_TRACES=" .. value .. " ") or "")
-    .. "CLIENT_TRACE_DIR=" .. dir .. "/out lua tests/run.lua " .. path .. " >/dev/null 2>&1")
+  local status = os.execute("env " .. (value and ("RECORD_CLIENT_TRACES=" .. value) or "-u RECORD_CLIENT_TRACES")
+    .. " CLIENT_TRACE_DIR=" .. shellQuote(dir .. "/" .. (outName or "out")) .. " "
+    .. shellQuote(clientTraceInterpreter()) .. " tests/run.lua " .. shellQuote(path) .. " >/dev/null 2>&1")
   return status == true or status == 0
 end
 
@@ -481,4 +486,125 @@ test("replaying a 3b file compares against CLIENT_TRACE_DIR", function()
   assertEq(probeRun(nil, dir, WRITE_3B), true)
   assertEq(probeRun(nil, dir, 'test("w", function() clientTraceCompare("3b_probe", { "a", "c" }) end)'), false)
   os.execute("rm -rf " .. dir)
+end)
+
+test("a replayed mismatch leaves the file intact while the parent records", function()
+  local dir = tempDir()
+  assertEq(probeRun("3b", dir, WRITE_3B), true)
+  local previous = os.getenv("RECORD_CLIENT_TRACES")
+  assertEq(probeRun(nil, dir, 'test("w", function() clientTraceCompare("3b_probe", { "a", "c" }) end)'), false)
+  local kept = readAll(dir .. "/out/3b_probe.txt")
+  os.execute("rm -rf " .. dir)
+  assertEq(kept, "a\nb\n")
+  assertEq(os.getenv("RECORD_CLIENT_TRACES"), previous)
+end)
+
+test("recording accepts only a single 3b_ file name", function()
+  for _, name in ipairs({ "3b_../escape", "3b_sub/escape", "3b_..", "3b_a\\b" }) do
+    local dir = tempDir()
+    local accepted = probeRun("3b", dir,
+      'test("w", function() clientTraceCompare("' .. name:gsub("\\", "\\\\") .. '", { "a" }) end)')
+    local files = io.popen("find " .. shellQuote(dir) .. " -name '*.txt' 2>/dev/null"):read("*a")
+    os.execute("rm -rf " .. dir)
+    assertEq(accepted, false, name)
+    assertEq(files, "", name)
+  end
+end)
+
+test("recording works when CLIENT_TRACE_DIR contains an apostrophe", function()
+  local dir = tempDir()
+  local accepted = probeRun("3b", dir, WRITE_3B, "it's/out")
+  local written = readAll(dir .. "/it's/out/3b_probe.txt")
+  os.execute("rm -rf " .. shellQuote(dir))
+  assertEq(accepted, true)
+  assertEq(written, "a\nb\n")
+end)
+
+test("probes run on the interpreter of the parent run", function()
+  local dir = tempDir()
+  local link = dir .. "/luax"
+  local real = io.popen("command -v " .. shellQuote(clientTraceInterpreter())):read("*l")
+  assert(os.execute("ln -s " .. shellQuote(real) .. " " .. shellQuote(link)))
+  local probe = dir .. "/which.lua"
+  local file = assert(io.open(probe, "wb"))
+  file:write('dofile("tests/client_trace.lua")\nlocal f = io.open(arg[1], "wb"); f:write(clientTraceInterpreter()); f:close()\n')
+  file:close()
+  local out = dir .. "/which.txt"
+  assert(os.execute(shellQuote(link) .. " " .. shellQuote(probe) .. " " .. shellQuote(out)))
+  local seen = readAll(out)
+  os.execute("rm -rf " .. dir)
+  assertEq(seen, link)
+end)
+
+test("the spawn lock replaces and restores every spawn and remove function", function()
+  local names = { "spawnNewVehicle", "replaceVehicle", "cloneCurrent", "spawnDefault", "removeCurrent" }
+  local lines = clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      env.fire("cnr_spectate", { runnerId = -10, runnerName = "AI runner", phase = "prep", practice = true })
+      env.fire("cnr_setupAI", {
+        model = "pickup", config = "vehicles/pickup/base.pc", runnerId = -10, aiOnly = true,
+        copSpawnMin = 50, copSpawnMax = 150,
+        ai = {
+          { id = -10, role = "runner", index = 1, name = "AI runner" },
+          { id = -11, role = "cop", index = 2, name = "AI cop 1" },
+        },
+      })
+      env.tick(1)
+      env.fire("cnr_roundEnd", { reason = "cancelled" })
+    end,
+  })
+  for _, name in ipairs(names) do
+    local replaced = effect(lines, 'replace "core_vehicles.' .. name .. '"')
+    effect(lines, 'restore "core_vehicles.' .. name .. '"', replaced)
+  end
+end)
+
+test("the ownership fakes agree for fixture, respawned and removed cars", function()
+  clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      local fixture = env.cars(2)
+      local respawned = core_vehicles.spawnNewVehicle("pickup", { pos = fixture[1].pos })
+      env.ownCars[respawned.id] = true
+      local ids = { env.veh.id, fixture[1].id, fixture[2].id, respawned.id, 99999 }
+      local function agree(expected)
+        local own = MPVehicleGE.getOwnMap()
+        for i, id in ipairs(ids) do
+          assertEq(MPVehicleGE.isOwn(id), own[id] ~= nil, "id " .. i)
+          if expected[i] ~= nil then assertEq(MPVehicleGE.isOwn(id), expected[i], "expected " .. i) end
+        end
+      end
+      agree({ true, true, true, true, false })
+      fixture[1]:delete()
+      respawned:delete()
+      agree({ true, false, true, false, false })
+    end,
+  })
+end)
+
+test("the file fakes share one store", function()
+  clientTraceRun({
+    entry = entry,
+    effects = "full",
+    boot = { gameFiles = { ["/vehicles/seed_1.dae"] = "seed" } },
+    steps = function(env)
+      local function found()
+        local list = FS:findFiles("/vehicles/", "*.dae", 0, true, false)
+        table.sort(list)
+        return table.concat(list, ",")
+      end
+      assertEq(found(), "/vehicles/seed_1.dae")
+      writeFile("/vehicles/new_2.dae", "data")
+      assertEq(found(), "/vehicles/new_2.dae,/vehicles/seed_1.dae")
+      FS:removeFile("/vehicles/seed_1.dae")
+      assertEq(found(), "/vehicles/new_2.dae")
+      assertEq(readFile("/vehicles/seed_1.dae"), nil)
+      FS:removeFile("/vehicles/new_2.dae")
+      assertEq(found(), "")
+      assertEq(readFile("/vehicles/new_2.dae"), nil)
+    end,
+  })
 end)

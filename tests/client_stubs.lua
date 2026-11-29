@@ -244,20 +244,21 @@ function bootClient(opts)
     return env.blockAt or (len + 100)
   end
   _G.log = function() end
+  local function ownMap()
+    local own = {}
+    if env.veh and env.objects[env.veh.id] then own[env.veh.id] = { gameVehicleID = env.veh.id } end
+    for id in pairs(env.gameTraffic) do own[id] = { gameVehicleID = id } end
+    for id in pairs(env.ownCars or {}) do
+      if env.objects[id] then own[id] = { gameVehicleID = id } end
+    end
+    return own
+  end
   _G.MPVehicleGE = {
     getVehicles = function() return env.mpVehicles end,
     getPlayers = function() return env.mpPlayers end,
-    isOwn = function(id) return (env.veh and id == env.veh.id) or env.gameTraffic[id] ~= nil end,
+    isOwn = function(id) return ownMap()[id] ~= nil end,
     getVehicleByGameID = function(id) return { serverVehicleString = "1-" .. tostring(id) } end,
-    getOwnMap = function()
-      local own = {}
-      if env.veh and env.objects[env.veh.id] == env.veh then own[env.veh.id] = { gameVehicleID = env.veh.id } end
-      for id in pairs(env.gameTraffic) do own[id] = { gameVehicleID = id } end
-      for id in pairs(env.ownCars or {}) do
-        if env.objects[id] then own[id] = { gameVehicleID = id } end
-      end
-      return own
-    end,
+    getOwnMap = ownMap,
   }
   _G.MPConfig = { getPlayerServerID = function() return 1 end }
   _G.core_vehicles = {
@@ -329,7 +330,10 @@ function bootClient(opts)
   installExtensions(env)
   _G.FS = {
     fileExists = function() return true end,
-    removeFile = function(_, path) env.removedFiles[#env.removedFiles + 1] = path end,
+    removeFile = function(_, path)
+      env.removedFiles[#env.removedFiles + 1] = path
+      env.files[path] = nil
+    end,
     getFileOriginInfo = function(_, path) return { archivePath = (opts.origins or {})[path] } end,
   }
   env.files = opts.gameFiles or {}
@@ -435,17 +439,21 @@ function bootClient(opts)
     _G.core_groundMarkers = { setPath = function(path) env.route = path end }
     _G.ui_apps_minimap_vehicles = { drawOtherVehicles = function() end }
     if opts.layouts then opts.layouts.api.resetLayout = opts.layouts.api.resetLayout or function() end end
-    env.fsFiles, env.directories = {}, {}
+    env.directories = {}
     function FS.findFiles(_, dir, pattern)
       local lua = "^" .. pattern:gsub("[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"):gsub("%*", ".*") .. "$"
       local found = {}
-      for _, path in ipairs(env.fsFiles) do
+      for path in pairs(env.files) do
         local parent, name = path:match("^(.*)/([^/]+)$")
-        if parent .. "/" == dir and name:find(lua) then found[#found + 1] = path end
+        if parent and parent .. "/" == dir and name:find(lua) then found[#found + 1] = path end
       end
+      table.sort(found)
       return found
     end
     function FS.directoryCreate(_, dir) env.directories[#env.directories + 1] = dir end
+    for _, key in ipairs({ "cloneCurrent", "spawnDefault", "removeCurrent" }) do
+      core_vehicles[key] = function() end
+    end
     core_vehicles.attachedCouplers, core_vehicles.vehsCouplerCache = {}, {}
     core_vehicles.vehsCouplerTags, core_vehicles.vehsCouplerOffset, core_vehicles.couplerTagsOptions = {}, {}, {}
     _G.gameplay_parking = { getParkedCarsData = function() return {} end }

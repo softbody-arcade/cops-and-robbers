@@ -251,9 +251,21 @@ function clientTraceRun(scenario)
   return lines
 end
 
+local function recordableName(name)
+  return name:match("^3b_[%w_.%-]+$") ~= nil and not name:find("..", 1, true)
+end
+
+local function shellQuote(text)
+  return "'" .. text:gsub("'", "'\\''") .. "'"
+end
+
+function clientTraceInterpreter()
+  return (arg and arg[-1]) or "lua"
+end
+
 local function tracePath(name)
   local dir = "tests/client_traces"
-  if name:sub(1, 3) == "3b_" then dir = os.getenv("CLIENT_TRACE_DIR") or dir end
+  if recordableName(name) then dir = os.getenv("CLIENT_TRACE_DIR") or dir end
   return dir .. "/" .. name .. ".txt", dir
 end
 
@@ -262,9 +274,12 @@ function clientTraceCompare(name, lines)
   if mode ~= nil and mode ~= "3b" then
     error("RECORD_CLIENT_TRACES accepts only 3b, got " .. mode, 2)
   end
+  if name:sub(1, 3) == "3b_" and not recordableName(name) then
+    error("a 3b trace name is a single file name: " .. name, 2)
+  end
   local path, dir = tracePath(name)
-  if mode == "3b" and name:sub(1, 3) == "3b_" then
-    assert(os.execute("mkdir -p '" .. dir .. "'"))
+  if mode == "3b" and recordableName(name) then
+    assert(os.execute("mkdir -p -- " .. shellQuote(dir)))
     local file = assert(io.open(path, "wb"))
     for _, line in ipairs(lines) do assert(file:write(line, "\n")) end
     assert(file:close())
