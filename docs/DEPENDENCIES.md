@@ -1,6 +1,6 @@
 # Dependencies and compatibility checks
 
-The mod uses the BeamMP server and client APIs and the BeamNG.drive engine. This file lists the APIs the mod uses and what to check after an update.
+The mod uses the BeamMP server and client APIs and the BeamNG.drive engine. This file lists the APIs the mod uses and what to check after an update. For the modules that own each responsibility, see [Architecture](ARCHITECTURE.md).
 
 Versions in use on 2026-11-15:
 - BeamNG.drive 0.40.5.0

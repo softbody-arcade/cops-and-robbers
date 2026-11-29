@@ -37,8 +37,12 @@ The `docs/` folder is also an [Obsidian](https://obsidian.md) vault for reading 
 Run `python3 tools/previews/generate.py` to rebuild the app picker thumbnails from the mod logo and the names in each app's `app.json`. The generator uses Pillow and the DejaVu Sans Bold font.
 
 `make test` runs the rule, wiring and client tests with stock Lua (`tests/test_client.lua` loads the real GE
-extension against stubbed game functions). `make install-local` installs to `.testserver/` by default. Set `TESTSERVER`
-to choose a different local BeamMP server directory.
+extension against stubbed game functions).
+
+`make start` installs the latest release into `.localserver/` and starts it as a user systemd unit.
+`make start-test` fetches develop and installs it into `.testserver/`; use `make start-test SHA=<reviewed-sha>` with the full 40-character commit ID for a reviewed maintainer commit (or a `v*` release tag on `main`), from the maintainer's checkout of `develop`. Never stage a contributor's PR. The folders need a BeamMP server binary named `BeamMP-Server` and `ServerConfig.toml` with its auth key; on first start these are copied from the other folder if available. Installed game settings and leaderboard data are preserved. Only one server runs at a time. Use `make stop` to stop it and `make server-log` to follow its output.
+
+Set `PLAYTEST=1 ARCADE_BASE=<trusted-arcade-base-checkout>` on either start to install playtest tools. `BEAMNG_USER` overrides the default `~/.local/share/BeamNG/BeamNG.drive/current` user folder.
 
 The version lives in four places (server `main.lua`, client `copsAndRobbers.lua`, `mod_info/.../info.json`, the
 `docs/FEATURES.md` heading); `tests/test_version.lua` checks they agree and the other tests read it from the server.
@@ -68,5 +72,4 @@ The target builds the package and passes two absolute paths to the executable, i
 
 The host's executable handles the destination, preserves installed `config.json` and `data/`, restarts the server
 and checks the server log for the expected `Cops and Robbers <version> loaded` line and any Lua errors.
-`make deploy` fails if the executable is missing or exits with an error. `make package` and `make install-local`
-work independently of the deployment hook.
+`make deploy` fails if the executable is missing or exits with an error. `make package` works independently of the deployment hook.

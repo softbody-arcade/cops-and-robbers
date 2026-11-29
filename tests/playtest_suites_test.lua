@@ -2,7 +2,7 @@ local function nonempty(text)
   return type(text) == "string" and text:match("%S")
 end
 
-local helperSteps = {}
+local helperSteps, waitDurations = {}, {}
 local function helper(name, fields)
   assert(nonempty(name), "helper needs a step name")
   fields.name = name
@@ -17,7 +17,9 @@ function helpers.action(name, fn)
 end
 function helpers.wait(name, seconds)
   assert(type(seconds) == "number" and seconds > 0, "wait needs a positive duration")
-  return helper(name, {poll = function(ctx) return ctx.elapsed() >= seconds end})
+  local step = helper(name, {poll = function(ctx) return ctx.elapsed() >= seconds end})
+  waitDurations[step] = seconds
+  return step
 end
 function helpers.ask(name, question, timeout)
   assert(nonempty(question), "ask needs a question")
@@ -49,6 +51,11 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
   local seen = {}
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
+    assert(nonempty(step.description), tostring(step.name) .. " needs a description")
+    if name == "cnr_step3" and (waitDurations[step] or 0) > 5 then
+      error(step.name .. " has an unnecessary long fixed wait")
+    end
+    assert(not step.generic or not (step.ask or step.timeout and step.timeout > 20 or (waitDurations[step] or 0) > 20), step.name .. " needs a specific description")
     seen[step.name] = true
     assert(helperSteps[step] or (type(step.timeout) == "number" and step.timeout > 0), step.name .. " needs a positive timeout")
     for _, field in ipairs({"enter", "poll", "onTimeout"}) do
@@ -56,6 +63,44 @@ for _, name in ipairs({"cnr_step3", "cnr_71"}) do
     end
   end
 end
+
+local sightSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+for _, group in ipairs({"#12 daylight sight", "#12 night sight"}) do
+  local freeze, unfreeze
+  for _, step in ipairs(sightSteps) do
+    if step.name == group .. " / freeze AI" then freeze = true end
+    if step.name == group .. " / unfreeze AI" then unfreeze = true end
+  end
+  assert(freeze and unfreeze, group .. " must freeze and unfreeze AI")
+end
+
+local settingsSteps = loadSuite("cnr_step3", setmetatable({}, {__index = _G}))
+local stormSettings = 0
+for _, step in ipairs(settingsSteps) do
+  if step.timeout and step.name:find("settings", 1, true) then
+    local sent
+    local saved = setmetatable({}, {__index = function() return 1 end})
+    local ctx = {state = {panel = {phase = "idle"}, saved = saved, changed = {}, replies = {}}, t = 0,
+      send = function(_, payload) sent = payload.values end,
+      fail = function(_, why) error(why) end}
+    step.enter(ctx)
+    step.poll(ctx)
+    if sent and sent.weather == "thunderstorm" then
+      stormSettings = stormSettings + 1
+      if step.name:find("#73 map change", 1, true) then
+        assert(sent.runnerCountdownSeconds == 0 and sent.headStartSeconds == 0, "map change must start promptly")
+      end
+      assert(sent.lightningMinSeconds == 2 and sent.lightningMaxSeconds == 2,
+        step.name .. " must set a two-second lightning cadence")
+    end
+  end
+end
+assert(stormSettings == 3, "check all three thunderstorm settings steps")
+local mapRunning
+for _, step in ipairs(settingsSteps) do
+  if step.name == "#73 map change / storm chase running" then mapRunning = step end
+end
+assert(mapRunning, "map change must wait for a running chase")
 
 local emitterId = 1
 local game = setmetatable({
@@ -71,6 +116,289 @@ local function indexOf(name)
   for i, step in ipairs(steps) do if step.name == name then return i end end
   error("missing step " .. name)
 end
+local mapRunStep = steps[indexOf("#73 map change / storm chase running")]
+local mapCtx = {state = {panel = {phase = "headstart"}}, t = 0, fail = function(_, why) error(why) end}
+assert(not mapRunStep.poll(mapCtx), "map change waits through headstart")
+mapCtx.state.panel.phase = "running"
+assert(mapRunStep.poll(mapCtx), "map change continues once the storm chase is running")
+
+local rigSpawn = steps[indexOf("#12 spectating with a rig / spawn rig")]
+local rigAsk = steps[indexOf("#12 spectating with a rig / hitch spawned rig")]
+assert(rigSpawn.description and rigAsk.timeout == 300, "spawn and hitch steps must guide the player")
+local missingPrompt = steps[indexOf("#12 spectating with a rig / replace missing car")]
+local notedPrompt, skippedPrompt
+local promptCtx = {state = {}, t = 0, note = function(text) notedPrompt = text end, skip = function(_, detail) skippedPrompt = detail end}
+game.be = {getPlayerVehicle = function() return {} end}
+missingPrompt.enter(promptCtx)
+assert(missingPrompt.poll(promptCtx) and notedPrompt and not skippedPrompt, "a present car is noted, not skipped")
+game.be.getPlayerVehicle = function() return nil end
+missingPrompt.enter(promptCtx)
+assert(not missingPrompt.poll(promptCtx), "wait for an answer when the car is missing")
+local deleted = {}
+game.be = {getObjectByID = function(_, id) return {getID = function() return id end, delete = function() deleted[id] = true end} end}
+steps.cleanup({state = {spawnedTruckId = 51, spawnedTrailerId = 52, spareId = 53}, fail = function(_, why) error(why) end})
+assert(deleted[51] and deleted[52] and deleted[53], "cleanup must delete all spawned rig vehicles")
+
+local vector = {}
+vector.__index = vector
+function vector.__add(a, b) return setmetatable({x = a.x + b.x, y = a.y + b.y, z = a.z + b.z}, vector) end
+function vector.__sub(a, b) return setmetatable({x = a.x - b.x, y = a.y - b.y, z = a.z - b.z}, vector) end
+function vector.__unm(a) return setmetatable({x = -a.x, y = -a.y, z = -a.z}, vector) end
+function vector.__mul(a, b) return setmetatable({x = a.x * b, y = a.y * b, z = a.z * b}, vector) end
+function vector:distance(b) return math.sqrt((self.x-b.x)^2 + (self.y-b.y)^2 + (self.z-b.z)^2) end
+function vector:normalized() local n = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) return self * (1 / n) end
+function vector:cross(b) return setmetatable({x = self.y * b.z - self.z * b.y, y = self.z * b.x - self.x * b.z, z = self.x * b.y - self.y * b.x}, vector) end
+game.vec3 = function(x, y, z) return setmetatable({x = x, y = y, z = z}, vector) end
+local rotDirections, placement, spawned = {}, nil, {}
+game.quatFromDir = function(d) rotDirections[#rotDirections + 1] = d return {x = d.x, y = d.y, z = d.z, w = 1} end
+local position, direction = game.vec3(0, 0, 2), game.vec3(0, 1, 0)
+local player = {getPosition = function() return position end, getDirectionVector = function() return direction end}
+local truck = {getID = function() return 101 end, getPosition = function() return game.vec3(15, 0, 2) end, getDirectionVector = function() return direction end}
+local trailer = {getID = function() return 102 end, setPositionRotation = function(_, ...) placement = {...} end}
+game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) if id == 102 then return trailer end end}
+game.core_vehicles = {spawnNewVehicle = function(model, options) spawned[#spawned + 1] = {model = model, options = options} return model == "us_semi" and truck or trailer end}
+local rigCtx = {state = {}, fail = function(_, why) error(why) end}
+rigSpawn.enter(rigCtx)
+assert(spawned[1].model == "us_semi" and spawned[2].model == "dryvan", "spawn the requested rig")
+assert(spawned[1].options.pos.x == 15 and spawned[1].options.autoEnterVehicle == false, "spawn the truck beside the player")
+assert(placement[1] == 15 and placement[2] == -13 and placement[3] == 3 and rotDirections[3].y == -1, "place the trailer behind the truck with the measured rotation")
+assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track spawned IDs")
+game.core_trailerRespawn = {getTrailerData = function() return {[101] = {trailerId = 102}} end}
+game.be.getPlayerVehicle = function() return truck end
+rigCtx.pass = function() end
+steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
+assert(not rigCtx.state.failedGroup, "accept the spawned coupled rig")
+game.core_trailerRespawn.getTrailerData = function() return {} end
+local failedReason
+rigCtx.fail = function(_, why) failedReason = why end
+steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
+assert(failedReason == "rig not hitched" and rigCtx.state.failedGroup == "#12 spectating with a rig", "reject an uncoupled rig and skip its group")
+
+local rigDeletes = {}
+truck.getJBeamFilename = function() return "us_semi" end
+trailer.getJBeamFilename = function() return "dryvan" end
+trailer.getPosition = function() return game.vec3(15, -13, 3) end
+trailer.getDirectionVector = function() return direction end
+truck.delete = function() rigDeletes[101] = true end
+trailer.delete = function() rigDeletes[102] = true end
+game.be.getPlayerVehicle = function() return truck end
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}} end
+rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
+  truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
+  trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
+local inspected = {}
+rigCtx.check = function(name) inspected[#inspected + 1] = name end
+rigCtx.pass = function(name) inspected[#inspected + 1] = name end
+local rigPoses = {truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
+  trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
+local function freshRigState()
+  return {spawnedTruckId = 51, spawnedTrailerId = 52, truckPose = rigPoses.truckPose, trailerPose = rigPoses.trailerPose}
+end
+local coupledData = function() return {[101] = {trailerId = 102}} end
+local uncoupledData = function() return {} end
+local inspect = steps[indexOf("#12 spectating with a rig / inspect restored rig")]
+rigCtx.fail = function(_, why) error("unexpected fail: " .. tostring(why)) end
+game.core_trailerRespawn.getTrailerData = uncoupledData
+rigCtx.t = 0
+assert(not inspect.poll(rigCtx), "an uncoupled first frame keeps waiting instead of failing")
+assert(rigCtx.state.spawnedTruckId == 51 and rigCtx.state.spawnedTrailerId == 52, "no IDs are taken from an unverified pair")
+game.core_trailerRespawn.getTrailerData = coupledData
+rigCtx.t = 0.2
+assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
+assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs once the pair is verified")
+game.core_trailerRespawn.getTrailerData = uncoupledData
+rigCtx.t = 0.5
+assert(not inspect.poll(rigCtx), "a lost hitch keeps waiting")
+game.core_trailerRespawn.getTrailerData = coupledData
+rigCtx.t = 1.1
+assert(not inspect.poll(rigCtx), "a lost hitch restarts the settle second")
+rigCtx.t = 1.6
+assert(not inspect.poll(rigCtx), "still settling one second after the second hitch")
+assert(#inspected == 0, "nothing is inspected before the rig has settled")
+rigCtx.t = 2.2
+assert(inspect.poll(rigCtx), "inspect once the restored trailer is hitched and settled")
+assert(#inspected > 0, "the settled rig is inspected")
+steps.cleanup(rigCtx)
+assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
+
+rigDeletes = {}
+local staleCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(staleCtx)
+assert(rigDeletes[101] and rigDeletes[102], "cleanup before inspection finds the respawned, hitched rig")
+
+local stranger = {getID = function() return 301 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(truck:getPosition().x + 4, truck:getPosition().y, truck:getPosition().z) end,
+  getDirectionVector = function() return direction end, delete = function() rigDeletes[301] = true end}
+game.be.getObjectCount = function() return 3 end
+game.be.getObject = function(_, index) return index == 0 and truck or index == 1 and trailer or stranger end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 301 and stranger end
+rigDeletes = {}
+local hiddenCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(hiddenCtx)
+assert(rigDeletes[101] and rigDeletes[102] and not rigDeletes[301], "a nearby semi neither hides the rig nor gets deleted")
+local remoteCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+game.MPVehicleGE = {isOwn = function(id) return id ~= 101 end}
+rigDeletes = {}
+inspect.poll(remoteCtx)
+assert(remoteCtx.state.spawnedTruckId == 51, "a pair with a remote truck is never tracked")
+steps.cleanup(remoteCtx)
+assert(not rigDeletes[101] and not rigDeletes[102] and not rigDeletes[301], "cleanup never deletes another player's vehicles")
+game.MPVehicleGE = nil
+local farTrailer = {getID = function() return 303 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(500, 500, 3) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[303] = true end}
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 301 and stranger or id == 303 and farTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 303}} end
+rigDeletes = {}
+local wrongTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+inspect.poll(wrongTrailerCtx)
+assert(wrongTrailerCtx.state.spawnedTruckId == 51, "a truck pulling another trailer is not the restored rig")
+steps.cleanup(wrongTrailerCtx)
+assert(not rigDeletes[101] and not rigDeletes[303], "cleanup leaves a truck pulling another trailer alone")
+rigDeletes = {}
+game.core_trailerRespawn.getTrailerData = uncoupledData
+local strangerCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
+steps.cleanup(strangerCtx)
+assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes an unhitched truck that only resembles the rig")
+game.core_trailerRespawn.getTrailerData = coupledData
+
+local swapTrailer = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return trailer:getPosition() end, getDirectionVector = function() return direction end}
+game.be.getObjectCount = function() return 3 end
+game.be.getObject = function(_, index) return index == 0 and truck or index == 1 and trailer or swapTrailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 103 and swapTrailer end
+local swapCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+assert(not inspect.poll(swapCtx), "first frame of the first hitch settles")
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}} end
+swapCtx.t = 1.2
+assert(not inspect.poll(swapCtx), "a different matching trailer restarts the settle second")
+assert(swapCtx.state.spawnedTrailerId == 103, "track the trailer that is hitched now")
+swapCtx.t = 2.3
+assert(inspect.poll(swapCtx), "inspect once the new pair has settled")
+game.core_trailerRespawn.getTrailerData = coupledData
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+
+game.MPVehicleGE = {isOwn = function(id) return id ~= 102 end}
+rigDeletes = {}
+local remoteTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
+inspect.poll(remoteTrailerCtx)
+assert(remoteTrailerCtx.state.spawnedTruckId == 51, "a pair with a remote trailer is never tracked")
+steps.cleanup(remoteTrailerCtx)
+assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes a rig pulling another player's trailer")
+game.MPVehicleGE = nil
+
+local cleanupFailures = {}
+local savedTruckDelete = truck.delete
+truck.delete = function() error("delete refused") end
+rigDeletes = {}
+local failingCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end,
+  fail = function(name, why) cleanupFailures[#cleanupFailures + 1] = name .. ": " .. tostring(why) end}
+steps.cleanup(failingCtx)
+truck.delete = savedTruckDelete
+assert(#cleanupFailures == 1 and cleanupFailures[1]:find("delete refused", 1, true)
+  and cleanupFailures[1]:find("vehicle 101", 1, true) and cleanupFailures[1]:find("by hand", 1, true),
+  "a failed rig deletion names the vehicle to remove by hand")
+assert(rigDeletes[102], "the trailer is still deleted when the truck fails")
+
+local mineTruck = {getID = function() return 501 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(18.5, 0, 2) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[501] = true end}
+local mineTrailer = {getID = function() return 502 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(18.5, -13, 3) end, getDirectionVector = function() return direction end,
+  delete = function() rigDeletes[502] = true end}
+game.MPVehicleGE = {isOwn = function() return true end}
+game.be.getObjectCount = function() return 4 end
+game.be.getObject = function(_, index) return ({[0] = mineTruck, mineTrailer, truck, trailer})[index] end
+game.be.getObjectByID = function(_, id) return ({[101] = truck, [102] = trailer, [501] = mineTruck, [502] = mineTrailer})[id] end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [501] = {trailerId = 502}} end
+rigDeletes = {}
+local ambiguousFailures = {}
+local ambiguousCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, check = function() end, pass = function() end,
+  fail = function(name, why) ambiguousFailures[#ambiguousFailures + 1] = name .. ": " .. tostring(why) end}
+assert(not inspect.poll(ambiguousCtx) and ambiguousCtx.state.spawnedTruckId == 51, "two matching rigs are never tracked")
+steps.cleanup(ambiguousCtx)
+assert(not next(rigDeletes), "cleanup deletes nothing when two own rigs match the saved poses")
+assert(#ambiguousFailures == 1 and ambiguousFailures[1]:find("by hand", 1, true), "an ambiguous rig is reported for removal by hand")
+game.MPVehicleGE = nil
+game.be.getObjectCount = function() return 2 end
+game.be.getObject = function(_, index) return index == 0 and truck or trailer end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
+game.core_trailerRespawn.getTrailerData = coupledData
+
+local otherTruck = {getID = function() return 401 end, getJBeamFilename = function() return "us_semi" end,
+  getPosition = function() return game.vec3(300, 0, 2) end, getDirectionVector = function() return direction end}
+local otherTrailer = {getID = function() return 402 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(300, -13, 3) end, getDirectionVector = function() return direction end}
+game.be.getPlayerVehicle = function() return otherTruck end
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 401 and otherTruck or id == 402 and otherTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [401] = {trailerId = 402}} end
+local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end, fail = function(_, why) error(why) end}
+steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(recordCtx)
+assert(recordCtx.state.truckPose.pos.x == 15 and recordCtx.state.trailerPose.pos.y == -13,
+  "poses come from the verified spawned rig, not whatever the player drives now")
+local swapped = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
+  getPosition = function() return game.vec3(15, -13, 3) end, getDirectionVector = function() return direction end}
+game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 103 and swapped or id == 401 and otherTruck or id == 402 and otherTrailer end
+game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}, [401] = {trailerId = 402}} end
+local recordFailure
+local wrongRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end,
+  fail = function(_, why) recordFailure = why end}
+steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(wrongRecord)
+assert(recordFailure and recordFailure:find("no longer hitched", 1, true), "a wrong trailer on the spawned truck is reported")
+assert(not wrongRecord.state.truckPose and not wrongRecord.state.trailerPose, "no poses are recorded from a wrong pair")
+game.be.getPlayerVehicle = function() return truck end
+game.core_trailerRespawn.getTrailerData = coupledData
+
+local aiCommands, teleported, released, penalties = {}, nil, {}, {}
+local runner = {getID = function() return 201 end, queueLuaCommand = function(_, cmd) aiCommands[201] = cmd end}
+local cop = {getID = function() return 202 end, queueLuaCommand = function(_, cmd) aiCommands[202] = cmd end}
+local ai = {objects = function() return {{obj = runner, role = "runner", id = 1}, {obj = cop, role = "cop", id = 2}} end,
+  penalty = function(id) penalties[id] = (penalties[id] or 0) + 1 end,
+  releaseRunner = function() released.runner = true end, releaseCops = function(id) released.cop = id end}
+local savedRequire, savedBe = game.require, game.be
+game.require = function(name) if name == "copsAndRobbers/ai" then return ai end return require(name) end
+player.getID = function() return 99 end
+game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) return id == 201 and runner or id == 202 and cop end}
+game.castRayStatic = function(origin, direction, distance) assert(origin.z == 202 and direction.z == -1 and distance == 400) return 199 end
+game.spawn = {safeTeleport = function(obj, pos, rot) teleported = {obj = obj, pos = pos, rot = rot} end}
+local aiCtx = {state = {}, t = 0, fail = function(_, why) error(why) end}
+local releasedPoll = steps[indexOf("#12 night sight / AI released")]
+assert(releasedPoll.timeout == 15, "AI readiness has a 15-second timeout")
+local readyEntries = {{obj = cop, role = "cop", id = 2, reported = false}}
+local originalObjects = ai.objects
+ai.objects = function() return readyEntries end
+local readyCtx = {state = {releaseSeen = true, panel = {phase = "running"}}, t = 0, fail = function(_, why) error(why) end}
+assert(not releasedPoll.poll(readyCtx), "wait for AI registration after release")
+readyEntries[1].reported = true
+assert(releasedPoll.poll(readyCtx), "continue when released cops are reported")
+local dayPoll = steps[indexOf("#12 daylight sight / AI released")]
+assert(dayPoll.timeout == 15 and not dayPoll.poll(readyCtx), "daylight waits for the runner")
+readyEntries[#readyEntries + 1] = {obj = runner, role = "runner", id = 1, reported = false}
+assert(not dayPoll.poll(readyCtx), "daylight waits for runner registration")
+readyEntries[2].reported = true
+assert(dayPoll.poll(readyCtx), "daylight continues when the runner is reported")
+ai.objects = originalObjects
+steps[indexOf("#12 daylight sight / freeze AI")].enter(aiCtx)
+assert(teleported.obj == runner and teleported.pos.y == -260 and teleported.pos.z == 3.5 and teleported.rot.y == 1, "position the runner behind the player on the ground")
+assert(aiCommands[201] == 'ai.setMode("disabled") controller.setFreeze(1)' and aiCommands[202] == aiCommands[201], "freeze runner and cops")
+assert(penalties[1] == 1 and penalties[2] == 1, "use the game penalty mechanism to reassert freeze")
+aiCtx.t = 1
+steps[indexOf("#12 daylight sight / look back")].poll(aiCtx)
+assert(penalties[1] == 2 and penalties[2] == 2, "reassert freeze during the sight prompt")
+steps.cleanup(aiCtx)
+assert(aiCommands[201] == "controller.setFreeze(0)" and aiCommands[202] == "controller.setFreeze(0)" and released.runner and released.cop == 99, "cleanup restores AI control")
+aiCommands, released = {}, {}
+steps[indexOf("#12 night sight / freeze AI")].enter(aiCtx)
+assert(not aiCommands[201] and aiCommands[202], "night sight freezes only the cops")
+steps[indexOf("#12 night sight / unfreeze AI")].enter(aiCtx)
+assert(released.cop == 99 and not released.runner and not aiCtx.state.frozenAI, "night sight restores cops")
+game.require, game.be, game.spawn = savedRequire, savedBe, nil
+
 local checks, skips, commands = {}, {}, {}
 local elapsed = 0
 local ctx = {
@@ -81,13 +409,123 @@ local ctx = {
   skip = function(name, why) assert(not skips[name], name) skips[name] = why end,
   fail = function(_, why) error(why) end,
 }
-local storm = steps[indexOf("#73 thunderstorm / flashes disabled for 60 s")]
+local storm = steps[indexOf("#73 thunderstorm / flashes disabled for 20 s")]
+assert(storm.timeout >= 20 and storm.timeout <= 22, "allow the full 20-second flashes-off window")
+assert(steps[indexOf("#73 thunderstorm / lightning and thunder")].timeout == 30, "limit the lightning scan to 30 seconds")
 storm.enter(ctx)
-elapsed, ctx.t = 60, 60
-assert(storm.poll(ctx) and checks["flashes disabled for 60 s"] == false, "an existing emitter must not count")
+elapsed, ctx.t = 19, 19
+assert(not storm.poll(ctx), "the flashes-off check must observe the full 20 seconds")
+elapsed, ctx.t = 20, 20
+assert(storm.poll(ctx) and checks["flashes disabled for 20 s"] == false, "an existing emitter must not count")
 storm.enter(ctx)
-emitterId, ctx.t = 2, 120
-assert(storm.poll(ctx) and checks["flashes disabled for 60 s"], "reused emitter name with a new ID must count as new thunder")
+emitterId, ctx.t = 2, 40
+assert(storm.poll(ctx) and checks["flashes disabled for 20 s"], "reused emitter name with a new ID must count as new thunder")
+
+local lightningDetail
+local lightningCtx = {state = {panel = {phase = "running"}}, t = 0,
+  check = function(_, ok, detail) assert(ok) lightningDetail = detail end,
+  fail = function(_, why) error(why) end}
+local lightning = steps[indexOf("#73 thunderstorm / lightning and thunder")]
+game.scenetree.getAllObjects = function() return {"cnr_lightning_bolt_1_1", "cnr_lightning_bolt_1_2", "cnr_lightning_bolt_2_1", "cnr_thunder_1"} end
+lightning.enter(lightningCtx)
+assert(lightning.poll(lightningCtx), "lightning scan should finish once both effects appear")
+assert(lightningDetail == "2 bolts (3 segments), 1 thunders", "report bolt serials and segment counts")
+game.scenetree.getAllObjects = function() return {"cnr_thunder_1"} end
+
+local roundListeners, failures = {}, {}
+local roundCtx = {
+  state = {}, t = 0,
+  listen = function(event, fn) roundListeners[event] = fn end,
+  send = function() end,
+  fail = function(name, why) failures[name] = why end,
+  skip = function(name, why) skips[name] = why end,
+}
+game.AddEventHandler, game.TriggerServerEvent = true, true
+game.extensions = {isExtensionLoaded = function() return true end}
+steps[indexOf("preflight / connected and idle")].enter(roundCtx)
+roundCtx.state.round = true
+local weatherStep = steps[indexOf("#73 rain / weather changes from rain")]
+weatherStep.enter(roundCtx)
+roundListeners.cnr_roundEnd({reason = "caught"})
+assert(weatherStep.poll(roundCtx), "round end should finish the weather step immediately")
+assert(failures[weatherStep.name] == "round ended: caught", "round end should report its reason")
+assert(roundCtx.state.failedGroup == "#73 rain", "round end should skip the rest of the group")
+local skipped = steps[indexOf("#73 rain / weather notice")]
+skipped.enter(roundCtx)
+assert(skips[skipped.name]:find("round ended: caught", 1, true), "skip should preserve the round-end reason")
+skips[skipped.name] = nil
+
+local lines = {}
+local sayCtx = {state = {panel = {phase = "running"}}, t = 0, say = function(line) lines[#lines + 1] = line end}
+game.arcade.conditions.weather = function() return "rain" end
+weatherStep.enter(sayCtx)
+weatherStep.poll(sayCtx)
+sayCtx.t = 6
+weatherStep.poll(sayCtx)
+assert(#lines == 1, "unchanged progress should be reported only once")
+
+game.arcade.conditions.weather = function() return "thunderstorm" end
+local askStep = steps[indexOf("#73 rain roof / rain under cover")]
+roundCtx.state.failedGroup, roundCtx.state.unexpectedRoundEnd, roundCtx.state.round = nil, nil, true
+askStep.enter(roundCtx)
+roundListeners.cnr_roundEnd({reason = "escaped"})
+assert(askStep.poll(roundCtx), "an ask must finish on round end")
+assert(failures[askStep.name] == "round ended: escaped", "an ask must report the reason")
+for _, mode in ipairs({"end", "stop"}) do
+  local finish = steps[indexOf(mode == "end" and "#73 rain roof / end round" or "#73 thunderstorm / stop round")]
+  roundCtx.state.failedGroup, roundCtx.state.unexpectedRoundEnd, roundCtx.state.expectedRoundEnd, roundCtx.state.round = nil, nil, nil, true
+  finish.enter(roundCtx)
+  roundListeners.cnr_roundEnd({reason = "called"})
+  assert(not roundCtx.state.unexpectedRoundEnd, "expected " .. mode .. " must not fail the round")
+end
+
+local blended
+local weatherCtx = {state = {panel = {phase = "running"}}, t = 0,
+  pass = function(_, detail) blended = detail end, fail = function(_, why) error(why) end}
+game.arcade.conditions.weather = function() return "rain" end
+game.arcade.conditions.weatherBlend = function() return "rain", "clear", 0.1 end
+weatherStep.enter(weatherCtx)
+assert(weatherStep.poll(weatherCtx) and blended == "rain -> clear", "pass when the rain blend starts")
+game.arcade.conditions.weatherBlend = nil
+game.arcade.conditions.weather = function() return "thunderstorm" end
+
+local effectStep = steps[indexOf("#73 reload / storm effects ready")]
+local objects, scans = {}, 0
+local effectCtx = {state = {}, t = 0, fail = function(_, why) error(why) end}
+game.scenetree.getAllObjects = function() scans = scans + 1 return objects end
+game.scenetree.findObject = function(name) if name == "cnr_precipitation" then return {} end return {getID = function() return 42 end} end
+effectStep.enter(effectCtx)
+assert(not effectStep.poll(effectCtx), "wait for bolt and thunder")
+objects = {"cnr_lightning_bolt_1_1", "cnr_thunder_1"}
+effectCtx.t = 0.1
+assert(not effectStep.poll(effectCtx) and scans == 1, "limit storm scans to four per second")
+effectCtx.t = 0.25
+assert(effectStep.poll(effectCtx), "continue when rain, bolt and thunder exist")
+
+local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
+local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
+local originalRequire, originalGame = game.require, game.copsAndRobbers
+local prefs = {lightning = false, hudHidden = true, route = "never"}
+local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
+local settingsModule = {FILE = "prefs.json", load = function(raw) return raw end}
+game.require = function(name) if name == "copsAndRobbers/playerSettings" then return settingsModule end return require(name) end
+game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route} end
+game.copsAndRobbers = {onUpdate = function() return prefs end, ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end}
+game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
+local prefResult
+local prefCtx = {state = {panel = {phase = "running"}}, t = 0, check = function(name, ok) assert(name == "local preferences kept after reload") prefResult = ok end,
+  fail = function(_, why) error(why) end, note = function() end}
+reloadUnload.enter(prefCtx)
+assert(prefCtx.state.reloadRoute == "never" and savedPrefs.route == "always", "test a non-default route preference")
+prefStep.enter(prefCtx)
+assert(prefResult == true, "compare loaded preferences with the saved file")
+prefs = {lightning = false, hudHidden = false, route = "always"}
+prefStep.enter(prefCtx)
+assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")
+prefCtx.state.unloaded = nil
+steps.cleanup(prefCtx, true)
+assert(savedPrefs.route == "never", "cleanup restores the route preference")
+game.require, game.copsAndRobbers = originalRequire, originalGame
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
@@ -103,7 +541,7 @@ for i = indexOf("#73 prep sky / practice prep") + 1, recordSky - 1 do
 end
 assert(settled, "wait four seconds before sampling the original sky")
 
-local rainAsk = steps[indexOf("#73 rain / rain under cover")]
+local rainAsk = steps[indexOf("#73 rain roof / rain under cover")]
 ctx.state.round = true
 rainAsk.onTimeout(ctx)
 assert(skips[rainAsk.name] and #commands == 0, "an unanswered ask must leave the round running")
@@ -113,6 +551,8 @@ assert(commands[1] == "stop", "a weather timeout must stop the round")
 game.be = {getGroundModel = function() return {data = {staticFrictionCoefficient = 1, slidingFrictionCoefficient = 1}} end}
 game.core_environment = {canChange = function() return true end}
 game.scenetree.getAllObjects = function() return {} end
+local rainPresent = true
+game.scenetree.findObject = function(name) return rainPresent and name == "cnr_precipitation" and {} or nil end
 ctx.state.static, ctx.state.sliding, ctx.state.panel.phase = 1, 1, "idle"
 local waited = false
 for i = change + 1, indexOf("#73 rain restoration / dry environment") do
@@ -120,7 +560,7 @@ for i = change + 1, indexOf("#73 rain restoration / dry environment") do
   if step.enter then step.enter(ctx) end
   elapsed = 0
   if step.poll and not step.poll(ctx) then
-    elapsed = 4
+    rainPresent = false
     assert(step.poll(ctx), step.name)
     waited = true
   end
