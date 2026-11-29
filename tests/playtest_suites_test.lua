@@ -2112,7 +2112,7 @@ local function watchRun(options)
       if options.ownAtRepick then at(2.9, function() world.ownMap = {[1] = {}} end) end
       at(3, spectate(options.repickPhase or "prep", options.runnerId or 5))
       if not options.inPlace then
-        at(3.1, function()
+        at(options.replaceAt or 3.1, function()
           world.runnerKey = "5-1"
           world.vehicles["5-1"] = {gameVehicleID = 77}
           if not options.seatByInput then world.seat = 77 end
@@ -2180,6 +2180,14 @@ do
   local replaced = watchRun({inPlace = true})
   assert(#replaced.signals == 2 and replaced.signals[2] == "seated-new-car",
     "a runner car replaced in place under the same key still counts as the new car after the re-pick")
+
+  local late = watchRun({seatByInput = true, replaceAt = 5.8})
+  local lateSeat = byCheck(late)["check 2 seat after the round"]
+  assert(lateSeat and lateSeat.ok == true, "a replacement that arrives after the new-car signal is followed before the round end")
+  noFails(late, "late replacement")
+
+  local settling = watchRun({inPlace = true, seatByInput = true})
+  assert(#settling.inputs == 1, "a client already in the runner's car presses nothing while the re-pick settles")
 
   local unsteered = watchRun({single = true})
   assert(#unsteered.signals == 1 and unsteered.signals[1] == "seated-runner-car",

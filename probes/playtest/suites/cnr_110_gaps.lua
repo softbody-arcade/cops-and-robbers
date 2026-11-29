@@ -810,11 +810,16 @@ return function(helpers)
       if #w.events >= 1 then target = "seated-runner-car" end
     elseif not w.seatedNew and #w.events > w.seatedEvents and w.events[#w.events].phase == "prep" then
       target = "seated-new-car"
+    elseif w.seatedNew then
+      target = "follow"
     end
     if not target then return end
     local current = not w.registrationSeen or seat.key == w.runnerKey
-    local settled = target == "seated-runner-car" or ctx.t - w.events[#w.events].at >= REPLACE_SETTLE
-    if inRunnerCar(seat, w.runnerId) and current and settled then
+    local inCar = inRunnerCar(seat, w.runnerId) and current
+    if inCar and target == "follow" then return end
+    local settled = target ~= "seated-new-car" or ctx.t - w.events[#w.events].at >= REPLACE_SETTLE
+    if inCar and not settled then return end
+    if inCar then
       if target == "seated-runner-car" then
         w.seatedRunner, w.seatedEvents = true, #w.events
       else
@@ -892,7 +897,7 @@ return function(helpers)
     watchRound(ctx, g)
   end)
 
-  poll("second", "check 2 / watch the round", 900, "Cycling to the runner's car as a late joiner with the vehicle switch input, again after the runner's New car, and staying seated there until the round ends. This client samples its seat every frame.", function(ctx)
+  poll("second", "check 2 / watch the round", 900, "Cycling to the runner's car as a late joiner with the vehicle switch input, again after the runner's New car, and following the runner's current car until the round ends. This client samples its seat every frame.", function(ctx)
     local g = gap(ctx)
     local w = g.watch
     if g.noRejoin or type(w.events) ~= "table" then return true end
@@ -900,7 +905,7 @@ return function(helpers)
     if not w.endSeq then
       w.cur = seat
       if w.registrationSeen and seat.key ~= w.runnerKey then w.cur = nil end
-      if not w.goSeq then steer(ctx, w, seat) end
+      steer(ctx, w, seat)
     end
     for _, call in ipairs(g.removeCalls) do
       if call.own ~= true and call.exists2 == nil and ctx.t - call.at >= AFTER_SECONDS then
