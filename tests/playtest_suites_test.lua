@@ -510,7 +510,7 @@ do
   game.getMissionFilename = function() return level end
   assert(type(steps.SPOTS) == "table" and steps.SPOTS.west_coast_usa, "spots table for West Coast USA")
   local spots = steps.SPOTS.west_coast_usa
-  for _, key in ipairs({"lookBack", "side", "wall", "rainCovered", "rainOpen", "helicopter", "nightLit", "nightDark"}) do
+  for _, key in ipairs({"lookBack", "side", "wall", "rainCovered", "rainOpen", "helicopter", "nightLit", "nightDark", "rig"}) do
     assert(spots[key], "missing spot " .. key)
   end
   local function flat(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
@@ -883,6 +883,27 @@ do
   c.state.spawnedTruckId, c.state.spawnedTrailerId = 101, 102
   local truckCar, trailerCar = fakeCar(101, 0, 0, 0), fakeCar(102, 0, -13, 1)
   local placedTrailer, coupled = nil, false
+  do
+    local rigSpawns = {}
+    local savedTruck, savedTrailer, savedPlayer = truckCar.pos, trailerCar.pos, playerCar.pos
+    local savedSet = trailerCar.setPositionRotation
+    trailerCar.setPositionRotation = function() end
+    game.core_vehicles = {spawnNewVehicle = function(model, options)
+      rigSpawns[#rigSpawns + 1] = {model = model, options = options}
+      local car = model == "us_semi" and truckCar or trailerCar
+      car.pos = options.pos
+      return car
+    end}
+    local rc = newCtx()
+    start("#12 spectating with a rig / spawn rig", rc)
+    local rs = spots.rig
+    local rn = math.sqrt(rs.dx ^ 2 + rs.dy ^ 2)
+    assert(near(playerCar.pos.x, rs.x) and near(playerCar.pos.y, rs.y), "the player is first moved to the open rig spot")
+    assert(rigSpawns[1].model == "us_semi" and near(rigSpawns[1].options.pos.x, rs.x + rs.dx / rn * 25)
+      and near(rigSpawns[1].options.pos.y, rs.y + rs.dy / rn * 25), "the truck spawns 25 m ahead of the player in the same lane")
+    truckCar.pos, trailerCar.pos, playerCar.pos = savedTruck, savedTrailer, savedPlayer
+    trailerCar.setPositionRotation = savedSet
+  end
   truckCar.getNodePosition = function(_, node) return game.vec3(0, -2, 1) end
   trailerCar.getNodePosition = function(_, node) return game.vec3(0, 3, 0) end
   trailerCar.setClusterPosRelRot = function(_, ...) placedTrailer = {...} end

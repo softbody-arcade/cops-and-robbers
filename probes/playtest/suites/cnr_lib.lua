@@ -331,6 +331,7 @@ local SPOTS = {
     helicopter = {x = -483.7, y = 493.3, z = 97.5, dx = 0.71, dy = 0.70},
     nightLit = {x = -92.5, y = 665.2, z = 74.7, dx = -1.0, dy = 0.0},
     nightDark = {x = -305.4, y = 173.8, z = 90.8, dx = -0.731, dy = -0.683},
+    rig = {x = -140.0, y = -100.0, z = 119.4, dx = -0.80, dy = -0.60},
   },
 }
 
@@ -971,11 +972,18 @@ return function(helpers, areas)
       if promptPoll then return promptPoll(ctx) end
     end
     add(carPrompt, true)
-    run("spawn rig", "Spawning a truck and a trailer lined up behind it next to your car.", function(ctx)
+    run("spawn rig", "Spawning a truck and a trailer lined up behind it; on a level with a rig spot you are moved there first and the truck stands 25 m ahead.", function(ctx)
       local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
-      local direction = car:getDirectionVector()
-      local d = vec3(direction.x, direction.y, 0):normalized()
-      local p = car:getPosition() + d:cross(vec3(0, 0, 1)) * 15
+      local spot = currentSpots() and currentSpots().rig
+      local d, p
+      if spot then
+        placeCars(ctx, {{obj = car, spot = spot}})
+        p, d = groundPose(spot, 25)
+      else
+        local direction = car:getDirectionVector()
+        d = vec3(direction.x, direction.y, 0):normalized()
+        p = car:getPosition() + d:cross(vec3(0, 0, 1)) * 15
+      end
       local truck = assert(core_vehicles.spawnNewVehicle("us_semi", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "truck spawn failed")
       ctx.state.spawnedTruckId = truck:getID()
       local trailer = assert(core_vehicles.spawnNewVehicle("dryvan", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "trailer spawn failed")
