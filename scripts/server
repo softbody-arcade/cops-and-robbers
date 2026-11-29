@@ -65,19 +65,23 @@ case ${1:-} in
     snapshot=$(mktemp -d)
     trap 'rm -rf "$snapshot"' EXIT
     git archive -- "$commit" | tar -xf - -C "$snapshot"
+    if [[ ${PLAYTEST:-0} == 1 && ${PLAYTEST_KEEP+x} ]]; then
+      suites_dir=$snapshot/probes/playtest/suites
+      if [[ -L $suites_dir ]] || { [[ -d $suites_dir ]] && [[ -n $(find "$suites_dir" -maxdepth 1 -type l -print -quit) ]]; }; then
+        echo 'The staged suites contain a symbolic link; refusing to keep them.' >&2; exit 1
+      fi
+      mkdir -p "$PLAYTEST_KEEP"
+      shopt -s nullglob
+      kept=("$suites_dir"/*.lua "$suites_dir"/*.clients.json)
+      shopt -u nullglob
+      if ((${#kept[@]})); then cp -- "${kept[@]}" "$PLAYTEST_KEEP/"; fi
+      printf '%s\n' "$commit" > "$PLAYTEST_KEEP/COMMIT"
+    fi
     installed="$dir/Resources/Server/CopsAndRobbers/config.json"
     if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
     make -C "$snapshot" package
     if [[ ${PLAYTEST:-0} == 1 && ! -d $snapshot/probes/playtest/suites ]]; then
       echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
-    fi
-    if [[ ${PLAYTEST:-0} == 1 && ${PLAYTEST_KEEP+x} ]]; then
-      mkdir -p "$PLAYTEST_KEEP"
-      shopt -s nullglob
-      kept=("$snapshot"/probes/playtest/suites/*.lua "$snapshot"/probes/playtest/suites/*.clients.json)
-      shopt -u nullglob
-      if ((${#kept[@]})); then cp -- "${kept[@]}" "$PLAYTEST_KEEP/"; fi
-      printf '%s\n' "$commit" > "$PLAYTEST_KEEP/COMMIT"
     fi
     if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
