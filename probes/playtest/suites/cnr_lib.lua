@@ -295,15 +295,138 @@ local function captureSight(ctx)
   end
 end
 
+local SIGHT_MAX = 400
+
+local SPOTS = {
+  west_coast_usa = {
+    lookBack = {
+      player = {x = -454.4, y = -61.0, z = 108.7, dx = 0.693, dy = 0.721},
+      runner = {x = -634.6, y = -248.5, z = 105.8, dx = 0.693, dy = 0.721},
+    },
+    side = {
+      player = {x = -454.4, y = -61.0, z = 108.7, dx = -0.721, dy = 0.693},
+      runner = {x = -634.6, y = -248.5, z = 105.8, dx = 0.693, dy = 0.721},
+    },
+    wall = {
+      player = {x = -648.4, y = -262.9, z = 105.6, dx = -0.01, dy = -1.0},
+      runner = {x = -649.7, y = -392.9, z = 104.9, dx = -0.96, dy = -0.29},
+    },
+    rainCovered = {x = -704.5, y = 750.3, z = 88.3, dx = 0.20, dy = -0.98},
+    rainOpen = {x = -723.7, y = 725.2, z = 91.7, dx = 0.20, dy = -0.98},
+    helicopter = {x = -483.7, y = 493.3, z = 97.5, dx = 0.71, dy = 0.70},
+    nightLit = {x = -92.5, y = 665.2, z = 74.7, dx = -1.0, dy = 0.0},
+    nightDark = {x = 757.5, y = -679.0, z = 196.0, dx = 0.15, dy = 0.99},
+  },
+}
+
+local function currentSpots()
+  local file = getMissionFilename and getMissionFilename()
+  local level = type(file) == "string" and file:lower():match("levels/([^/]+)/")
+  return level and SPOTS[level] or nil
+end
+
+local function chooseNightDistance(darkOff, darkOn, litOff)
+  local high = math.min(darkOn, litOff)
+  if high > darkOff then return (darkOff + high) / 2 end
+end
+
+local function groundPose(spot, ahead, reversed)
+  local length = math.sqrt(spot.dx * spot.dx + spot.dy * spot.dy)
+  local hx, hy = spot.dx / length, spot.dy / length
+  local x, y = spot.x + hx * (ahead or 0), spot.y + hy * (ahead or 0)
+  local down = vec3(0, 0, -1)
+  local origin = vec3(x, y, spot.z + 3)
+  local distance = castRayStatic(origin, down, 10)
+  local reach = 10
+  if type(distance) ~= "number" or distance < 0 or distance >= reach then
+    origin = vec3(x, y, spot.z + 30)
+    reach = 80
+    distance = castRayStatic(origin, down, reach)
+  end
+  assert(type(distance) == "number" and distance >= 0 and distance < reach, "no ground at the spot")
+  local sign = reversed and -1 or 1
+  return vec3(x, y, origin.z - distance + 0.5), vec3(hx * sign, hy * sign, 0)
+end
+
+local function placeCars(ctx, list)
+  ctx.state.placed = {}
+  for _, item in ipairs(list) do
+    local pos, dir = groundPose(item.spot, item.ahead, item.reversed)
+    local rotation = quatFromDir(dir, vec3(0, 0, 1))
+    if spawn and spawn.safeTeleport then
+      spawn.safeTeleport(item.obj, pos, rotation)
+    else
+      item.obj:setPositionRotation(pos.x, pos.y, pos.z, rotation.x, rotation.y, rotation.z, rotation.w)
+    end
+    ctx.state.placed[#ctx.state.placed + 1] = item.obj:getID()
+  end
+end
+
+local function aiRunner()
+  for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+    if entry.role == "runner" then return entry.obj end
+  end
+  error("AI runner missing", 0)
+end
+
+local function markSight(ctx)
+  ctx.state.sightMark = #ctx.state.sightRows
+end
+
+local function sightSince(ctx, text, from)
+  local rows = ctx.state.sightRows
+  for i = (from or ctx.state.sightMark) + 1, #rows do
+    if rows[i]:find(text, 1, true) then return i end
+  end
+end
+
+local function copState(ctx, id)
+  local rows = ctx.state.sightRows
+  local pattern = "^cnr_sight cop " .. tostring(id) .. ": runner (%S+)"
+  for i = #rows, 1, -1 do
+    local state = rows[i]:match(pattern)
+    if state then return state end
+  end
+end
+
+local function alignRig(truck, trailer)
+  local caches = core_vehicles.vehsCouplerCache
+  for towNode, ball in pairs(caches[truck:getID()]) do
+    for trailerNode, socket in pairs(caches[trailer:getID()]) do
+      if ball.couplerTag and socket.tag == ball.couplerTag then
+        local pos = truck:getPosition() + truck:getNodePosition(towNode) - trailer:getNodePosition(trailerNode)
+        trailer:setClusterPosRelRot(-1, pos.x, pos.y, pos.z, 0, 0, 0, 1)
+        return
+      end
+    end
+  end
+  error("no matching coupler nodes", 0)
+end
+
 return function(helpers, areas)
   if type(areas) ~= "table" then
     error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_mapchange)", 0)
   end
-  local steps = {cleanup = cleanup}
+  local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance}
   local group = "preflight"
+  local condition
+
+  local function when(cond, fn)
+    condition = cond
+    fn()
+    condition = nil
+  end
+  local function onSpots() return currentSpots() ~= nil end
+  local function noSpots() return currentSpots() == nil end
+  local function onNight(ctx) return currentSpots() ~= nil and ctx.state.night ~= nil end
 
   local function add(step, question)
     local section = group
+    local cond = condition
+    step.active = function(ctx)
+      if not cond then return true end
+      return cond(ctx) and true or false
+    end
     if not step.description then
       step.description, step.generic = "Waiting for " .. step.name .. ".", true
     end
@@ -319,6 +442,7 @@ return function(helpers, areas)
     end
     step.enter = function(ctx)
       nextStatus, lastStatus = 0, nil
+      if not step.active(ctx) then return end
       if ctx.state.failedGroup == section then
         ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed" .. (ctx.state.failedReason and ": " .. ctx.state.failedReason or ""))
       elseif ctx.state.round and ctx.state.unexpectedRoundEnd then
@@ -330,6 +454,7 @@ return function(helpers, areas)
       end
     end
     step.poll = function(ctx)
+      if not step.active(ctx) then return true end
       if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
       if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
         guarded(ctx, function(c)
@@ -392,6 +517,38 @@ return function(helpers, areas)
   local function idle(ctx) return ctx.state.panel.phase == "idle" end
   local function awaitIdle(label)
     poll(label, 30, "Waiting up to 30 seconds for the server to return to idle after the practice.", function(ctx) if idle(ctx) then return true end end)
+  end
+  local function settle(label)
+    local quietSince
+    poll(label, 30, "Waiting up to 30 seconds for the placed cars to stand still (under 0.3 m/s for one second).", function(ctx)
+      local moving = false
+      for _, id in ipairs(ctx.state.placed or {}) do
+        local car = be:getObjectByID(id)
+        local speed = car and car:getVelocity():length()
+        if speed and speed > 100 then return end
+        if not speed or speed >= 0.3 then moving = true end
+      end
+      if moving then
+        quietSince = nil
+        return
+      end
+      quietSince = quietSince or ctx.t
+      if ctx.t - quietSince >= 1 then return true end
+    end, function() quietSince = nil end)
+  end
+  local function awaitAI(role, description)
+    poll("AI released", 15, description, function(ctx)
+      if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
+      local found = false
+      for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+        if entry.role == role then found = true end
+        if (entry.role == role or role == "runner" and entry.role == "cop") and not entry.reported then return end
+      end
+      return found
+    end)
+  end
+  local function placePlayer(ctx, spot)
+    placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot}})
   end
   local function settings(values, restoring, fatal)
     local name = restoring and "restore host settings" or group .. " settings"
@@ -547,7 +704,25 @@ return function(helpers, areas)
       end
     end)
     go()
-    ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?", "Drive under cover and back into the rain, then answer about the sound and visuals within five minutes.")
+    when(noSpots, function()
+      ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?", "Drive under cover and back into the rain, then answer about the sound and visuals within five minutes.")
+    end)
+    local function roofCheck(name, expected)
+      return function(ctx)
+        local roofed = arcade.conditions.roofedAt(assert(be:getPlayerVehicle(0), "player vehicle missing"):getPosition())
+        ctx.check(name, roofed == expected, "roofedAt=" .. tostring(roofed))
+      end
+    end
+    when(onSpots, function()
+      run("place at covered spot", "Placing your car on level 2 of the parking garage, under a roof.", function(ctx) placePlayer(ctx, currentSpots().rainCovered) end)
+      settle("settle under cover")
+      run("check roof overhead", "Checking that the game sees a roof above your car.", roofCheck("under a roof", true))
+      ask("rain quiet under cover", "Is the rain quiet here?", "Listen to the rain under the garage roof, then answer within five minutes.")
+      run("place at open spot", "Placing your car outside the garage, in the open.", function(ctx) placePlayer(ctx, currentSpots().rainOpen) end)
+      settle("settle in the open")
+      run("check open sky", "Checking that the game sees no roof above your car.", roofCheck("open sky", false))
+      ask("rain back in the open", "Does the rain come back?", "Listen to the rain in the open, then answer within five minutes.")
+    end)
     finishRound("end")
 
     group = "#73 rain"
@@ -761,7 +936,36 @@ return function(helpers, areas)
       local q = quatFromDir(-dTruck, vec3(0, 0, 1))
       trailer:setPositionRotation(trailerPos.x, trailerPos.y, trailerPos.z, q.x, q.y, q.z, q.w)
     end)
-    ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
+    run("hitch rig automatically", "Moving the trailer coupler to the truck's hitch and coupling the rig.", function(ctx)
+      local s = ctx.state
+      local truck, trailer = be:getObjectByID(s.spawnedTruckId), be:getObjectByID(s.spawnedTrailerId)
+      local ok, err = pcall(alignRig, truck, trailer)
+      s.autoHitchTried = ok
+      if ok then
+        truck:queueLuaCommand("beamstate.activateAutoCoupling()")
+      else
+        ctx.note("Could not place the trailer at the hitch (" .. tostring(err) .. "); asking for a manual hitch.")
+      end
+    end)
+    poll("rig hitched automatically", 15, "Waiting up to ten seconds for the truck and trailer to couple; if they do not, you hitch by hand.", function(ctx)
+      local s = ctx.state
+      if not s.autoHitchTried then return true end
+      local truck = be:getObjectByID(s.spawnedTruckId)
+      local trailer = trailerOf(truck)
+      if trailer and trailer:getID() == s.spawnedTrailerId then
+        s.autoHitched = true
+        ctx.note("The spawned rig coupled by itself.")
+        be:enterVehicle(0, truck)
+        return true
+      end
+      if ctx.elapsed() >= 10 then
+        ctx.note("The spawned rig did not couple within 10 s; asking for a manual hitch.")
+        return true
+      end
+    end)
+    when(function(ctx) return not ctx.state.autoHitched end, function()
+      ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
+    end)
     run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
       local truck = be:getPlayerVehicle(0)
       local trailer = trailerOf(truck)
@@ -898,11 +1102,20 @@ return function(helpers, areas)
 
   areas_.helicopter = function()
     group = "#12 helicopter at dusk"
-    ask("drive downtown", "Drive downtown, near a hillside, then Pass.", "Drive downtown near a hillside, then press Pass within five minutes.")
+    when(noSpots, function()
+      ask("drive downtown", "Drive downtown, near a hillside, then Pass.", "Drive downtown near a hillside, then press Pass within five minutes.")
+    end)
     settings({weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopter = true,
       helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 0, headStartSeconds = 0})
     practice("cop", false)
     go()
+    when(onSpots, function()
+      awaitAI("runner", "Waiting up to 15 seconds for release and the AI runner to be ready.")
+      run("place at helicopter spot", "Placing you downtown next to the tallest tower and the AI runner 80 m ahead of you.", function(ctx)
+        local spot = currentSpots().helicopter
+        placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot}, {obj = aiRunner(), spot = spot, ahead = 80}})
+      end)
+    end)
     ask("roof and hillside clearance", "Chase toward the hillside and over roofs: does the helicopter clear roofs and slopes smoothly, then settle back?", "Chase near roofs and the hillside and answer about helicopter clearance within five minutes.")
     ask("searchlight at dusk", "At dusk, do the searchlight, glare and beam brighten together over about one second?", "Watch the helicopter searchlight at dusk and answer about its transition within five minutes.")
     ask("HUD readability", "Are the HUD and announcements readable, with no clipped text, and no invisible area swallowing clicks?", "Inspect the HUD and announcements and answer about readability and clicks within five minutes.")
@@ -916,62 +1129,94 @@ return function(helpers, areas)
 
   areas_.sight = function()
     group = "#12 daylight sight"
-    settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = 400, dayLength = "off"})
+    settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = SIGHT_MAX, dayLength = "off"})
     practice("cop", false)
     go()
     run("record sight lines", "Starting the daylight sight recording.", captureSight)
-    ask("stop on straight", "Drive to an open road that runs straight for at least 260 m behind your car and stop facing along it. Press Pass when stopped.", "Stop on an open road with at least 260 m of straight road behind you, then press Pass within five minutes.")
-    poll("AI released", 15, "Waiting up to 15 seconds for release and the AI runner to be ready.", function(ctx)
-      if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
-      local found = false
-      for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
-        if entry.role == "runner" then found = true end
-        if (entry.role == "runner" or entry.role == "cop") and not entry.reported then return end
-      end
-      return found
+    when(noSpots, function()
+      ask("stop on straight", "Drive to an open road that runs straight for at least 260 m behind your car and stop facing along it. Press Pass when stopped.", "Stop on an open road with at least 260 m of straight road behind you, then press Pass within five minutes.")
     end)
-    run("freeze AI", "Placing the AI runner behind you and freezing all AI cars.", function(ctx)
-      local ai = require("copsAndRobbers/ai")
-      local entries = ai.objects()
-      local runner
-      for _, entry in ipairs(entries) do if entry.role == "runner" then runner = entry.obj break end end
-      assert(runner, "AI runner missing")
-      local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
-      local facing = car:getDirectionVector()
-      local d = vec3(facing.x, facing.y, 0):normalized()
-      local p = car:getPosition() - d * 260
-      local origin = vec3(p.x, p.y, p.z + 200)
-      local distance = castRayStatic(origin, vec3(0, 0, -1), 400)
-      assert(type(distance) == "number" and distance >= 0 and distance < 400, "no ground below AI runner")
-      p.z = origin.z - distance + 0.5
-      local rotation = quatFromDir(d, vec3(0, 0, 1))
-      if spawn and spawn.safeTeleport then
-        spawn.safeTeleport(runner, p, rotation)
-      else
-        runner:setPositionRotation(p.x, p.y, p.z, rotation.x, rotation.y, rotation.z, rotation.w)
-      end
-      freezeAI(ctx, entries)
+    awaitAI("runner", "Waiting up to 15 seconds for release and the AI runner to be ready.")
+    when(noSpots, function()
+      run("freeze AI", "Placing the AI runner behind you and freezing all AI cars.", function(ctx)
+        local ai = require("copsAndRobbers/ai")
+        local entries = ai.objects()
+        local runner
+        for _, entry in ipairs(entries) do if entry.role == "runner" then runner = entry.obj break end end
+        assert(runner, "AI runner missing")
+        local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+        local facing = car:getDirectionVector()
+        local d = vec3(facing.x, facing.y, 0):normalized()
+        local p = car:getPosition() - d * 260
+        local origin = vec3(p.x, p.y, p.z + 200)
+        local distance = castRayStatic(origin, vec3(0, 0, -1), 400)
+        assert(type(distance) == "number" and distance >= 0 and distance < 400, "no ground below AI runner")
+        p.z = origin.z - distance + 0.5
+        local rotation = quatFromDir(d, vec3(0, 0, 1))
+        if spawn and spawn.safeTeleport then
+          spawn.safeTeleport(runner, p, rotation)
+        else
+          runner:setPositionRotation(p.x, p.y, p.z, rotation.x, rotation.y, rotation.z, rotation.w)
+        end
+        freezeAI(ctx, entries)
+      end)
+      ask("look back", "The AI runner now stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?", "Look ahead and then back at the frozen runner, and answer within five minutes.")
+      ask("side street", "The AI runner is frozen. Drive to a spot where it stands 200–400 m down an open side street, then look toward it and away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?", "Test sight along a side street and behind a wall while the runner is frozen, then answer within five minutes.")
     end)
-    ask("look back", "The AI runner now stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?", "Look ahead and then back at the frozen runner, and answer within five minutes.")
-    ask("side street", "The AI runner is frozen. Drive to a spot where it stands 200–400 m down an open side street, then look toward it and away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?", "Test sight along a side street and behind a wall while the runner is frozen, then answer within five minutes.")
+    when(onSpots, function()
+      run("freeze all AI", "Freezing all AI cars before anything is moved.", function(ctx) freezeAI(ctx, require("copsAndRobbers/ai").objects()) end)
+      local function place(label, key)
+        run("place at " .. label .. " spot", "Placing your car and the frozen AI runner at the " .. label .. " spot.", function(ctx)
+          local spot = currentSpots()[key]
+          placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot.player}, {obj = aiRunner(), spot = spot.runner}})
+        end)
+        settle("settle at " .. label .. " spot")
+      end
+      local function leg(label, question, description, check)
+        run("mark " .. label .. " sight", "Starting to watch the sight lines for the " .. label .. " test.", markSight)
+        ask(label .. " sight", question, description)
+        run("check " .. label .. " sight", "Checking the recorded sight lines for the " .. label .. " test.", check)
+      end
+      place("look-back", "lookBack")
+      poll("AI stays put", 10, "Watching the frozen AI cars for three seconds to see that none of them moves.", function(ctx)
+        if ctx.elapsed() < 3 then return end
+        local worst, count = 0, 0
+        for id, start in pairs(ctx.state.aiStart) do
+          local car = be:getObjectByID(id)
+          worst = math.max(worst, car and car:getPosition():distance(start) or math.huge)
+          count = count + 1
+        end
+        ctx.check("AI stays put", count > 0 and worst < 1, string.format("largest move %.2f m in 3 s, %d AI cars", worst, count))
+        return true
+      end, function(ctx)
+        ctx.state.aiStart = {}
+        for id in pairs(ctx.state.frozenAI or {}) do ctx.state.aiStart[id] = be:getObjectByID(id):getPosition() end
+      end)
+      leg("look-back", "The AI runner stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?",
+        "Look ahead and then back at the frozen runner, and answer within five minutes.", function(ctx)
+          ctx.check("look-back sight", sightSince(ctx, "cop human: runner in sight") ~= nil, "cop human reported the runner in sight while looking back")
+        end)
+      place("side", "side")
+      leg("side", "Your car now faces away from the runner, which stands 260 m to your left. Look forward, then left at the runner, then forward again.",
+        "Look forward, left at the runner and forward again, then answer within five minutes.", function(ctx)
+          local seen = sightSince(ctx, "cop human: runner in sight")
+          local lost = seen and sightSince(ctx, "cop human: runner out of sight", seen)
+          ctx.check("side sight", lost ~= nil, "cop human saw the runner when looking left and lost it when looking forward")
+        end)
+      place("wall", "wall")
+      leg("wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
+        "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
+          ctx.check("wall sight", sightSince(ctx, "cop human: runner in sight") == nil, "cop human did not see the runner through the embankment")
+        end)
+    end)
     run("unfreeze AI", "Returning the AI cars to normal control.", unfreezeAI)
     finishRound("stop")
 
     group = "#12 night sight"
-    settings({weather = "clear", timeOfDay = "night", sightMaxMeters = 400, dayLength = "off", helicopter = false})
+    settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false})
     practice("runner", false)
     go()
-    poll("AI released", 15, "Waiting up to 15 seconds for release and the AI cops to be ready.", function(ctx)
-      if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
-      local found = false
-      for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
-        if entry.role == "cop" then
-          found = true
-          if not entry.reported then return end
-        end
-      end
-      return found
-    end)
+    awaitAI("cop", "Waiting up to 15 seconds for release and the AI cops to be ready.")
     run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
       local entries = require("copsAndRobbers/ai").objects()
       local cops = {}
@@ -980,23 +1225,101 @@ return function(helpers, areas)
       freezeAI(ctx, cops)
     end)
     run("record night sight lines", "Starting the night sight recording while the AI cops are frozen.", captureSight)
-    ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
-    local nightPrompt = helpers.ask(group .. " / night ranges",
-      "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
-    run("show captured lines", "Showing the recorded night sight lines.", function(ctx)
-      local rows = ctx.state.sightRows
-      local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
-      ctx.note(text)
-      local shown = {}
-      for i = math.max(1, #rows - 9), #rows do shown[#shown + 1] = rows[i] end
-      ctx.toast("Night sight, last " .. #shown .. " of " .. #rows .. " lines (all in the playtest notes): "
-        .. (#shown > 0 and table.concat(shown, "\n") or "none"), 30)
-      if not ctx.state.hasSightProbe then
-        nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
-      end
+    when(noSpots, function()
+      ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
+      local nightPrompt = helpers.ask(group .. " / night ranges",
+        "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
+      run("show captured lines", "Showing the recorded night sight lines.", function(ctx)
+        local rows = ctx.state.sightRows
+        local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
+        ctx.note(text)
+        local shown = {}
+        for i = math.max(1, #rows - 9), #rows do shown[#shown + 1] = rows[i] end
+        ctx.toast("Night sight, last " .. #shown .. " of " .. #rows .. " lines (all in the playtest notes): "
+          .. (#shown > 0 and table.concat(shown, "\n") or "none"), 30)
+        if not ctx.state.hasSightProbe then
+          nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
+        end
+      end)
+      nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
+      add(nightPrompt, true)
     end)
-    nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
-    add(nightPrompt, true)
+    when(onSpots, function()
+      run("measure night ranges", "Computing how far a cop sees in the dark and under a streetlight, and choosing a cop distance.", function(ctx)
+        local s, spots = ctx.state, currentSpots()
+        s.night = nil
+        local runner = assert(be:getPlayerVehicle(0), "player vehicle missing")
+        local cop
+        for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+          if entry.role == "cop" then cop = entry break end
+        end
+        assert(cop, "AI cop missing")
+        local day, _, fog, precipitation = require("copsAndRobbers/sightConditions").sample(runner)
+        local streetLights, visibility = require("arcade/streetLights"), require("copsAndRobbers/visibility")
+        local function street(spot) return streetLights.strength(groundPose(spot) + vec3(0, 0, 1), castRayStatic) end
+        local darkStreet, litStreet = street(spots.nightDark), street(spots.nightLit)
+        local darkOff = visibility.range(SIGHT_MAX, 1, 1, day, false, darkStreet, fog, precipitation)
+        local darkOn = visibility.range(SIGHT_MAX, 1, 1, day, true, darkStreet, fog, precipitation)
+        local litOff = visibility.range(SIGHT_MAX, 1, 1, day, false, litStreet, fog, precipitation)
+        local detail = string.format("dark %.0f m lamps off and %.0f m on, lit %.0f m lamps off", darkOff, darkOn, litOff)
+        local distance = chooseNightDistance(darkOff, darkOn, litOff)
+        if not distance then
+          ctx.note("The night ranges leave no gap (" .. detail .. "); skipping the automatic night checks.")
+          return
+        end
+        for _, key in ipairs({"nightDark", "nightLit"}) do
+          local from = groundPose(spots[key]) + vec3(0, 0, 1.5)
+          local to = groundPose(spots[key], distance) + vec3(0, 0, 1.5)
+          local length = from:distance(to)
+          local hit = castRayStatic(from, (to - from):normalized(), length)
+          if type(hit) ~= "number" or hit < length - 0.5 then
+            ctx.note("The line of sight between runner and cop is blocked at the " .. key .. " spot; skipping the automatic night checks.")
+            return
+          end
+        end
+        s.night = {copId = cop.id, copVehicleId = cop.obj:getID(), distance = distance}
+        ctx.note(string.format("Night ranges: %s; cop placed %.0f m from the runner.", detail, distance))
+      end)
+      local function placeNight(ctx, key)
+        local night, spot = ctx.state.night, currentSpots()[key]
+        placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot},
+          {obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = true}})
+      end
+      local function lamps(ctx, on)
+        assert(be:getPlayerVehicle(0), "player vehicle missing"):queueLuaCommand("electrics.setLightsState(" .. (on and 1 or 0) .. ")")
+      end
+      local function watch(label, description, expectSeen, name)
+        poll(label, 8, description, function(ctx)
+          local id = ctx.state.night.copId
+          local seen = sightSince(ctx, "cop " .. id .. ": runner in sight") ~= nil or copState(ctx, id) == "in"
+          if seen or ctx.elapsed() >= 5 then
+            ctx.check(name, seen == expectSeen, "cop " .. id .. (seen and " reported" or " did not report") .. " the runner in sight within 5 s")
+            return true
+          end
+        end, markSight)
+      end
+      when(onNight, function()
+        run("place at dark spot, lamps off", "Placing you in the dark with your lamps off and the frozen cop facing you.", function(ctx)
+          placeNight(ctx, "nightDark")
+          lamps(ctx, false)
+        end)
+        settle("settle at dark spot")
+        watch("dark, lamps off: cop must not see", "Watching for five seconds that the cop does not see you in the dark with your lamps off.", false, "dark, lamps off: cop out of sight")
+        run("lamps on in the dark", "Switching your lamps on.", function(ctx) lamps(ctx, true) end)
+        watch("dark, lamps on: cop must see", "Waiting up to five seconds for the cop to see you with your lamps on.", true, "dark, lamps on: cop in sight")
+        run("lamps off again", "Switching your lamps off again.", function(ctx) lamps(ctx, false) end)
+        poll("cop loses sight", 12, "Waiting up to ten seconds for the cop to lose sight of you again.", function(ctx)
+          if copState(ctx, ctx.state.night.copId) ~= "in" then return true end
+          if ctx.elapsed() >= 10 then
+            ctx.note("The cop still saw the runner after 10 s with lamps off; the lit-spot check may pass without a change.")
+            return true
+          end
+        end)
+        run("move to lit spot", "Placing you under the street lamp with your lamps off and the frozen cop facing you.", function(ctx) placeNight(ctx, "nightLit") end)
+        settle("settle at lit spot")
+        watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
+      end)
+    end)
     run("unfreeze AI", "Returning the AI cops to normal control.", unfreezeAI)
     finishRound("stop")
   end

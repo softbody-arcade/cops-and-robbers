@@ -488,6 +488,341 @@ steps[indexOf("#12 night sight / unfreeze AI")].enter(aiCtx)
 assert(released.cop == 99 and not released.runner and not aiCtx.state.frozenAI, "night sight restores cops")
 game.require, game.be, game.spawn = savedRequire, savedBe, nil
 
+do
+  local savedGame = {}
+  for _, key in ipairs({"require", "be", "spawn", "castRayStatic", "quatFromDir", "getMissionFilename", "arcade", "core_vehicles", "core_trailerRespawn"}) do
+    savedGame[key] = rawget(game, key)
+  end
+  local level = "/levels/west_coast_usa/info.json"
+  game.getMissionFilename = function() return level end
+  assert(type(steps.SPOTS) == "table" and steps.SPOTS.west_coast_usa, "spots table for West Coast USA")
+  local spots = steps.SPOTS.west_coast_usa
+  for _, key in ipairs({"lookBack", "side", "wall", "rainCovered", "rainOpen", "helicopter", "nightLit", "nightDark"}) do
+    assert(spots[key], "missing spot " .. key)
+  end
+  local function flat(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+  assert(math.abs(flat(spots.lookBack.player, spots.lookBack.runner) - 260) < 1, "runner 260 m behind the player")
+  assert(math.abs(flat(spots.wall.player, spots.wall.runner) - 130) < 1, "wall runner 130 m away")
+  local lb, sd = spots.lookBack.player, spots.side.player
+  assert(lb.x == sd.x and lb.y == sd.y and lb.z == sd.z, "side test keeps the player position")
+  assert(math.abs(lb.dx * sd.dx + lb.dy * sd.dy) < 0.01, "side test turns the car 90 degrees")
+  assert(spots.side.runner == spots.lookBack.runner or flat(spots.side.runner, spots.lookBack.runner) == 0, "same runner spot")
+
+  local cars, teleports, up = {}, {}, nil
+  local function fakeCar(id, x, y, z)
+    local car = {pos = game.vec3(x, y, z), speed = 0, commands = {}}
+    car.getID = function() return id end
+    car.getPosition = function() return car.pos end
+    car.getDirectionVector = function() return game.vec3(0, 1, 0) end
+    car.getVelocity = function() return {length = function() return car.speed end} end
+    car.queueLuaCommand = function(_, text) car.commands[#car.commands + 1] = text end
+    cars[id] = car
+    return car
+  end
+  local playerCar, runnerCar, copCar = fakeCar(1, 0, 0, 0), fakeCar(201, 500, 500, 10), fakeCar(202, 600, 600, 10)
+  local aiList = {{obj = runnerCar, role = "runner", id = 1, reported = true}, {obj = copCar, role = "cop", id = 2, reported = true}}
+  local fakeAi = {objects = function() return aiList end, penalty = function() end, releaseRunner = function() end, releaseCops = function() end}
+  local lampBonus, streetOf = 50, function(center) return math.abs(center.x - spots.nightLit.x) < 1 and 1 or 0 end
+  local fakes = {
+    ["copsAndRobbers/ai"] = fakeAi,
+    ["copsAndRobbers/sightConditions"] = {sample = function() return 0, false, 0.001, 1 end},
+    ["arcade/streetLights"] = {strength = function(center) return streetOf(center) end},
+    ["copsAndRobbers/visibility"] = {range = function(max, gaze, forward, day, lamps, street)
+      assert(max == 400 and gaze == 1 and forward == 1 and day == 0, "night range inputs")
+      return 100 + (lamps and lampBonus or 0) + 80 * street
+    end},
+  }
+  game.require = function(name) return fakes[name] or require(name) end
+  local blocked = false
+  game.castRayStatic = function(origin, direction, distance)
+    if direction.z == -1 then return 3.5 end
+    if blocked then return distance / 2 end
+    return distance
+  end
+  game.quatFromDir = function(d, upVector) up = upVector return {x = d.x, y = d.y, z = d.z, w = 1} end
+  game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot} end}
+  local entered
+  game.be = {getPlayerVehicle = function() return playerCar end, getObjectByID = function(_, id) return cars[id] end,
+    enterVehicle = function(_, index, car) entered = car end}
+  local roofedPos
+  game.arcade = {conditions = {roofedAt = function(pos) roofedPos = pos return math.abs(pos.x - spots.rainCovered.x) < 1 end}}
+
+  local function newCtx()
+    local c = {state = {panel = {phase = "running"}, sightRows = {}}, t = 0, checks = {}, notes = {}, started = 0}
+    c.check = function(name, ok) c.checks[name] = ok end
+    c.pass = function(name) c.checks[name] = true end
+    c.note = function(text) c.notes[#c.notes + 1] = text end
+    c.fail = function(_, why) error(why) end
+    c.elapsed = function() return c.t - c.started end
+    return c
+  end
+  local function step(name) return steps[indexOf(name)] end
+  local function start(name, c)
+    local s = step(name)
+    c.started = c.t
+    s.enter(c)
+    return s
+  end
+  local function near(a, b) return math.abs(a - b) < 0.01 end
+
+  local c = newCtx()
+  assert(step("#12 daylight sight / stop on straight").active(c) == false, "no drive prompt on West Coast USA")
+  assert(step("#12 daylight sight / place at look-back spot").active(c) == true, "spot steps run on West Coast USA")
+  for _, name in ipairs({"#12 daylight sight / stop on straight", "#12 daylight sight / freeze AI", "#12 daylight sight / look back",
+      "#12 daylight sight / side street", "#73 rain roof / rain under cover", "#12 helicopter at dusk / drive downtown",
+      "#12 night sight / sample night ranges", "#12 night sight / night ranges"}) do
+    assert(step(name).active(c) == false, name .. " is replaced by fixed spots on West Coast USA")
+  end
+  for _, s in ipairs(steps) do
+    if s.name:find("#12 night sight", 1, true) and s.ask then assert(not s.active(c), "night sight asks nothing: " .. s.name) end
+  end
+  level = "/levels/gridmap_v2/info.json"
+  for _, name in ipairs({"#12 daylight sight / stop on straight", "#12 daylight sight / freeze AI", "#12 daylight sight / look back",
+      "#12 daylight sight / side street", "#73 rain roof / rain under cover", "#12 helicopter at dusk / drive downtown",
+      "#12 night sight / sample night ranges", "#12 night sight / night ranges"}) do
+    assert(step(name).active(c) == true, name .. " keeps its prompt on other levels")
+  end
+  for _, name in ipairs({"#12 daylight sight / place at look-back spot", "#12 daylight sight / check wall sight",
+      "#73 rain roof / place at covered spot", "#12 helicopter at dusk / place at helicopter spot", "#12 night sight / measure night ranges"}) do
+    assert(step(name).active(c) == false, name .. " is skipped without spots")
+  end
+  local before = #teleports
+  local gridCtx = newCtx()
+  gridCtx.state.releaseSeen = true
+  step("#12 daylight sight / place at look-back spot").enter(gridCtx)
+  assert(#teleports == before and step("#12 daylight sight / place at look-back spot").poll(gridCtx) == true, "spot steps do nothing on another level")
+  step("#12 daylight sight / freeze AI").enter(gridCtx)
+  assert(#teleports == before + 1 and teleports[#teleports].obj == runnerCar, "the old freeze step still runs on another level")
+  steps.cleanup(gridCtx)
+  teleports = {}
+  level = "/levels/west_coast_usa/info.json"
+
+  c = newCtx()
+  start("#12 daylight sight / freeze all AI", c)
+  assert(runnerCar.commands[1] == 'ai.setMode("disabled") controller.setFreeze(1)' and copCar.commands[1] == runnerCar.commands[1], "freeze all AI before placing")
+  start("#12 daylight sight / place at look-back spot", c)
+  assert(#teleports == 2 and teleports[1].obj == playerCar and teleports[2].obj == runnerCar, "place the player and the runner")
+  assert(near(playerCar.pos.x, lb.x) and near(playerCar.pos.y, lb.y) and near(playerCar.pos.z, lb.z), "player stands on the ground at the spot")
+  local r = spots.lookBack.runner
+  assert(near(runnerCar.pos.x, r.x) and near(runnerCar.pos.y, r.y) and near(runnerCar.pos.z, r.z), "runner stands at its spot")
+  local norm = math.sqrt(lb.dx ^ 2 + lb.dy ^ 2)
+  assert(near(teleports[1].rot.x, lb.dx / norm) and near(teleports[1].rot.y, lb.dy / norm) and up.z == 1, "rotation follows the heading")
+  assert(c.state.placed[1] == 1 and c.state.placed[2] == 201, "placed cars are tracked")
+
+  local settle = start("#12 daylight sight / settle at look-back spot", c)
+  assert(settle.timeout == 30, "settle times out after 30 s")
+  playerCar.speed = 5
+  c.t = 0
+  assert(not settle.poll(c), "a moving car is not settled")
+  playerCar.speed = 0
+  c.t = 1
+  assert(not settle.poll(c), "quiet period starts")
+  c.t = 1.9
+  assert(not settle.poll(c), "not quiet for a full second yet")
+  playerCar.speed = 25000
+  c.t = 2
+  assert(not settle.poll(c), "garbage speed readings are ignored")
+  playerCar.speed = 0
+  c.t = 2.1
+  assert(settle.poll(c), "settled after a second below 0.3 m/s")
+  settle = start("#12 daylight sight / settle at look-back spot", c)
+  playerCar.speed = 25000
+  c.t = 3
+  assert(not settle.poll(c), "a garbage first reading never counts as moving or still")
+  playerCar.speed, c.t = 0.31, 3.5
+  assert(not settle.poll(c), "0.31 m/s is still moving")
+  playerCar.speed, c.t = 0.29, 4
+  assert(not settle.poll(c))
+  c.t = 5
+  assert(settle.poll(c), "0.29 m/s counts as still")
+
+  c.t = 10
+  local stays = start("#12 daylight sight / AI stays put", c)
+  c.t = 12
+  assert(not stays.poll(c), "watch the AI for three seconds")
+  c.t = 13
+  assert(stays.poll(c) and c.checks["AI stays put"] == true, "frozen AI stays put")
+  stays = start("#12 daylight sight / AI stays put", c)
+  runnerCar.pos = game.vec3(runnerCar.pos.x + 2, runnerCar.pos.y, runnerCar.pos.z)
+  c.t = 16
+  assert(stays.poll(c) and c.checks["AI stays put"] == false, "an AI car that moves 2 m fails the check")
+
+  local function sightLeg(label, rows, expected)
+    local lc = newCtx()
+    lc.state.sightRows = {"cnr_sight cop human: runner in sight (46 m)"}
+    start("#12 daylight sight / mark " .. label .. " sight", lc)
+    for _, row in ipairs(rows) do lc.state.sightRows[#lc.state.sightRows + 1] = row end
+    start("#12 daylight sight / check " .. label .. " sight", lc)
+    return lc.checks[expected]
+  end
+  local IN, OUT = "cnr_sight cop human: runner in sight (46 m)", "cnr_sight cop human: runner out of sight (54 m)"
+  assert(sightLeg("look-back", {}, "look-back sight") == false, "a sight line before the mark does not count")
+  assert(sightLeg("look-back", {IN}, "look-back sight") == true, "sight acquired while looking back")
+  assert(sightLeg("side", {IN, OUT}, "side sight") == true, "sight in then out at the side spot")
+  assert(sightLeg("side", {OUT, IN}, "side sight") == false, "out then in is not acquire-then-lose")
+  assert(sightLeg("side", {IN}, "side sight") == false, "sight that is never lost fails")
+  assert(sightLeg("wall", {}, "wall sight") == true, "no sight behind the wall")
+  assert(sightLeg("wall", {IN}, "wall sight") == false, "sight through the wall fails")
+  c = newCtx()
+  start("#12 daylight sight / place at side spot", c)
+  assert(near(playerCar.pos.x, sd.x) and near(teleports[#teleports - 1].rot.x, spots.side.player.dx / math.sqrt(spots.side.player.dx ^ 2 + spots.side.player.dy ^ 2)), "turn the player 90 degrees at the side spot")
+  start("#12 daylight sight / place at wall spot", c)
+  assert(near(playerCar.pos.x, spots.wall.player.x) and near(runnerCar.pos.x, spots.wall.runner.x), "place both at the wall spot")
+
+  c = newCtx()
+  start("#73 rain roof / place at covered spot", c)
+  assert(near(playerCar.pos.x, spots.rainCovered.x) and near(playerCar.pos.z, spots.rainCovered.z), "place the player at the covered spot")
+  start("#73 rain roof / check roof overhead", c)
+  assert(c.checks["under a roof"] == true and roofedPos == playerCar.pos, "roofedAt is true at the covered spot")
+  start("#73 rain roof / place at open spot", c)
+  start("#73 rain roof / check open sky", c)
+  assert(c.checks["open sky"] == true, "roofedAt is false at the open spot")
+  assert(step("#73 rain roof / rain quiet under cover").question == "Is the rain quiet here?" and
+    step("#73 rain roof / rain back in the open").question == "Does the rain come back?", "rain questions")
+
+  c = newCtx()
+  local commandsBefore, copCommandsBefore = #runnerCar.commands, #copCar.commands
+  start("#12 helicopter at dusk / place at helicopter spot", c)
+  local h = spots.helicopter
+  assert(near(playerCar.pos.x, h.x) and near(playerCar.pos.y, h.y), "player at the helicopter spot")
+  local hn = math.sqrt(h.dx ^ 2 + h.dy ^ 2)
+  assert(near(runnerCar.pos.x, h.x + h.dx / hn * 80) and near(runnerCar.pos.y, h.y + h.dy / hn * 80), "runner 80 m ahead")
+  assert(#runnerCar.commands == commandsBefore and #copCar.commands == copCommandsBefore, "the helicopter runner is not frozen")
+  assert(step("#12 helicopter at dusk / AI released").timeout == 15, "wait for the AI before placing")
+
+  assert(steps.chooseNightDistance(100, 150, 180) == 125, "distance between the dark range and the smaller of the other two")
+  assert(steps.chooseNightDistance(100, 200, 140) == 120, "lit range can be the smaller")
+  assert(steps.chooseNightDistance(100, 100, 180) == nil, "no gap when lamps add nothing")
+  assert(steps.chooseNightDistance(100, 150, 100) == nil, "edge equality has no gap")
+  assert(steps.chooseNightDistance(100, 150, 90) == nil, "lit range below dark range has no gap")
+
+  local function nightCtx()
+    local nc = newCtx()
+    nc.state.frozenAI = {}
+    playerCar.commands, copCar.commands = {}, {}
+    return nc
+  end
+  c = nightCtx()
+  start("#12 night sight / measure night ranges", c)
+  assert(c.state.night and c.state.night.distance == 125 and c.state.night.copId == 2, "choose the cop distance")
+  assert(step("#12 night sight / place at dark spot, lamps off").active(c), "night steps run when a distance exists")
+  start("#12 night sight / place at dark spot, lamps off", c)
+  local dk = spots.nightDark
+  local copDistance = flat(copCar.pos, playerCar.pos)
+  assert(near(playerCar.pos.x, dk.x) and math.abs(copDistance - 125) < 0.01, "cop 125 m from the runner")
+  local dn = math.sqrt(dk.dx ^ 2 + dk.dy ^ 2)
+  assert(near(copCar.pos.x, dk.x + dk.dx / dn * 125), "cop stands along the heading")
+  assert(near(teleports[#teleports].rot.x, -dk.dx / dn) and near(teleports[#teleports].rot.y, -dk.dy / dn), "cop faces the runner")
+  assert(playerCar.commands[1] == "electrics.setLightsState(0)", "lamps off in the dark")
+  c.state.sightRows = {}
+  local off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  c.t = 4
+  assert(not off.poll(c), "watch for five seconds")
+  c.t = 5
+  assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == true, "no sight in the dark without lamps")
+  c.state.sightRows = {}
+  off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
+  c.t = 6
+  assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == false, "sight in the dark fails the check")
+  c.state.sightRows = {"cnr_sight cop 7: runner in sight (50 m)"}
+  c.t = 10
+  off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  c.t = 15
+  assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == true, "another cop's sight line does not count")
+  start("#12 night sight / lamps on in the dark", c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(1)", "lamps on")
+  c.state.sightRows = {}
+  local on = start("#12 night sight / dark, lamps on: cop must see", c)
+  c.t = 16
+  assert(not on.poll(c), "keep waiting for sight")
+  c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
+  assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == true, "lamps on reveal the runner")
+  on = start("#12 night sight / dark, lamps on: cop must see", c)
+  c.state.sightRows = {"cnr_sight cop 2: runner out of sight (125 m)"}
+  c.t = 25
+  assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == false, "no sight within five seconds fails")
+  start("#12 night sight / lamps off again", c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off again")
+  local lose = start("#12 night sight / cop loses sight", c)
+  c.state.sightRows = {"cnr_sight cop 2: runner in sight (125 m)"}
+  c.t = 30
+  assert(not lose.poll(c), "wait for the cop to lose sight")
+  c.state.sightRows[2] = "cnr_sight cop 2: runner out of sight (125 m)"
+  assert(lose.poll(c), "continue once the cop lost sight")
+  start("#12 night sight / move to lit spot", c)
+  local lit = spots.nightLit
+  assert(near(playerCar.pos.x, lit.x) and math.abs(flat(copCar.pos, playerCar.pos) - 125) < 0.01, "cop 125 m from the runner at the lit spot")
+  c.state.sightRows = {}
+  local litStep = start("#12 night sight / lit, lamps off: cop must see", c)
+  c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
+  assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == true, "a streetlight reveals the runner")
+
+  c = nightCtx()
+  lampBonus = 0
+  start("#12 night sight / measure night ranges", c)
+  assert(c.state.night == nil and #c.notes == 1 and c.notes[1]:find("no gap", 1, true), "no gap: note and skip")
+  assert(step("#12 night sight / place at dark spot, lamps off").active(c) == false, "night steps are skipped without a gap")
+  lampBonus = 50
+  c = nightCtx()
+  blocked = true
+  start("#12 night sight / measure night ranges", c)
+  assert(c.state.night == nil and c.notes[1]:find("blocked", 1, true), "blocked line of sight: note and skip")
+  blocked = false
+
+  c = newCtx()
+  c.state.spawnedTruckId, c.state.spawnedTrailerId = 101, 102
+  local truckCar, trailerCar = fakeCar(101, 0, 0, 0), fakeCar(102, 0, -13, 1)
+  local placedTrailer, coupled = nil, false
+  truckCar.getNodePosition = function(_, node) return game.vec3(0, -2, 1) end
+  trailerCar.getNodePosition = function(_, node) return game.vec3(0, 3, 0) end
+  trailerCar.setClusterPosRelRot = function(_, ...) placedTrailer = {...} end
+  game.core_vehicles = {vehsCouplerCache = {[101] = {[5] = {couplerTag = "fifthwheel"}}, [102] = {[9] = {tag = "fifthwheel"}}}}
+  game.core_trailerRespawn = {getTrailerData = function() return coupled and {[101] = {trailerId = 102}} or {} end}
+  start("#12 spectating with a rig / hitch rig automatically", c)
+  assert(placedTrailer and placedTrailer[1] == -1 and placedTrailer[2] == 0 and placedTrailer[3] == -5 and placedTrailer[4] == 1 and truckCar.commands[1] == "beamstate.activateAutoCoupling()",
+    "place the trailer coupler at the truck hitch and couple")
+  local hitchPoll = start("#12 spectating with a rig / rig hitched automatically", c)
+  c.t = 4
+  assert(not hitchPoll.poll(c) and not c.state.autoHitched, "keep waiting for the coupling")
+  coupled = true
+  assert(hitchPoll.poll(c) and c.state.autoHitched and entered == truckCar, "hitched: get into the truck")
+  local manual = step("#12 spectating with a rig / hitch spawned rig")
+  assert(manual.active(c) == false, "no manual hitch prompt after an automatic hitch")
+  coupled = false
+  c.t = 20
+  c.state.autoHitched, entered = nil, nil
+  start("#12 spectating with a rig / hitch rig automatically", c)
+  hitchPoll = start("#12 spectating with a rig / rig hitched automatically", c)
+  c.t = 29.9
+  assert(not hitchPoll.poll(c), "wait the full ten seconds")
+  c.t = 30.1
+  assert(hitchPoll.poll(c) and not c.state.autoHitched and manual.active(c) == true, "no coupling falls back to the prompt")
+  game.core_vehicles = {vehsCouplerCache = {}}
+  c.state.autoHitchTried = nil
+  start("#12 spectating with a rig / hitch rig automatically", c)
+  assert(not c.state.autoHitchTried and #c.notes > 0, "missing coupler data is noted, not fatal")
+  assert(hitchPoll.poll(c) and manual.active(c) == true, "missing coupler data falls back to the prompt")
+
+  for _, suite in ipairs({"cnr_sight", "cnr_weather", "cnr_helicopter", "cnr_all"}) do
+    local _, set = names(loadSuite(suite, setmetatable({}, {__index = _G})))
+    local wanted = {
+      cnr_sight = {"#12 daylight sight / place at look-back spot", "#12 daylight sight / AI stays put", "#12 night sight / measure night ranges", "#12 night sight / lit, lamps off: cop must see"},
+      cnr_weather = {"#73 rain roof / place at covered spot", "#73 rain roof / rain back in the open"},
+      cnr_helicopter = {"#12 helicopter at dusk / place at helicopter spot"},
+      cnr_all = {"#12 daylight sight / check wall sight", "#73 rain roof / check open sky", "#12 helicopter at dusk / place at helicopter spot",
+        "#12 night sight / dark, lamps on: cop must see", "#12 spectating with a rig / rig hitched automatically"},
+    }
+    for _, name in ipairs(wanted[suite]) do assert(set[name], suite .. " is missing " .. name) end
+  end
+
+  for key, value in pairs(savedGame) do game[key] = value end
+  game.getMissionFilename = nil
+  for _, key in ipairs({"require", "be", "spawn", "castRayStatic", "quatFromDir", "getMissionFilename", "arcade", "core_vehicles", "core_trailerRespawn"}) do
+    if savedGame[key] == nil then game[key] = nil end
+  end
+end
+
 local checks, skips, commands = {}, {}, {}
 local elapsed = 0
 local ctx = {
