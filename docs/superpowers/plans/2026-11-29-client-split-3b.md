@@ -175,8 +175,8 @@ A `false` result is therefore distinct from an unavailable hook. Boolean consume
   - "inconclusive" NOTE lines give the reason.
 
 The suite runs on both clients:
-- **The second client:** the maintainer starts it with the console line `CNR_110_CLIENT = "second"; extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_110_gaps")`.
-- **Telling them apart:** every step reads `rawget(_G, "CNR_110_CLIENT")` and skips itself on the other client.
+- **The second client:** an extra guest client started by the multi-client playtest tooling (arcade-base#43, cops-and-robbers#137), declared in `cnr_110_gaps.clients.json` as role `second`; the maintainer's game is role `first`.
+- **Telling them apart:** every step reads `ctx.role` and skips itself on the other client. The suite rejoins the second client with `h.request`, coordinates with `ctx.signal` and `h.waitFor`, presses the vehicle switch, light-bar key and New car itself, and lists checks 1–4 in `steps.required`. (Changed from the console-line design once the tooling merged.)
 - **Roles:** the maintainer's client is the runner. The second client is the cop who rejoins as a late joiner (spec, "In-game checks").
 - **Order on the two-client route:** within one normal round:
   1. check 3b runs during prep, through the New car re-pick;
@@ -186,7 +186,7 @@ The suite runs on both clients:
 
 - [ ] **Step 1: Write the suite test cases in `tests/playtest_suites_test.lua`.**
   - The suite loads with no global access, has unique step names and positive timeouts, and has `steps.cleanup`.
-  - **`gaps: second-client steps skip on the first client`** and the reverse, driven by setting `CNR_110_CLIENT` in the fake environment.
+  - **`gaps: second-client steps skip on the first client`** and the reverse, driven by `ctx.role`.
   - **`gaps: an unmet precondition is a NOTE, not a pass`:** check 1's observation step, run with the fake light-bar signal never raised by the player, records a NOTE containing "inconclusive" and no `ctx.check` result.
   - **`gaps: 3b records each removeTraffic target and whether it is own`:**
     - fake `gameplay_traffic.removeTraffic` and `MPVehicleGE.isOwn`;
@@ -242,11 +242,8 @@ No repo commit. The controller runs this with the maintainer. Agents keep the CP
 - [ ] **Step 1: Stage `develop`** on the local test server, as `AGENTS.md` says ("`develop` itself": `make start-test` from the maintainer's checkout of `develop`):
   - `scripts/board new in-game-check High "cnr_110_gaps on develop" --body-file F`, listing the four checks;
   - `scripts/board move <n> playtest`;
-  - give the maintainer:
-    - the install line from `probes/playtest/README.md`;
-    - the two console lines (first and second client);
-    - this note: the second client must quit and restart the game before it rejoins, because the BeamMP launcher keeps its proxy port after leaving a server (arcade-base#43). The second client can be a second instance on the same machine if the arcade-base#43 probe showed that works.
-- [ ] **Step 2:** Read `settings/arcade-playtest/cnr_110_gaps.txt` from both clients' user folders.
+  - run `make playtest SUITE=cnr_110_gaps SHA=<develop head>` from the maintainer's checkout of `develop`, with `ARCADE_BASE` set (`probes/playtest/README.md`). The tooling stages the server, starts both clients and rejoins the second one itself; the maintainer only turns on traffic switching for check 3a.
+- [ ] **Step 2:** Read the merged `report.txt` in the run's `.playtest/cnr_110_gaps-*` folder, and tick the in-game assumptions it confirms on arcade-base#61.
 - [ ] **Step 3: Record the results.**
   - Post the verdicts on #110 with `gh issue comment 110 --body-file F`, headed `**Event (YYYY-MM-DD):** cnr_110_gaps results`.
   - Ask the maintainer for the session result, and record exactly what they report with `scripts/board result <n> pass|fail`. The suite running is not itself a result.

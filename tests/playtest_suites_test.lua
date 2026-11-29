@@ -28,6 +28,34 @@ function helpers.ask(name, question, timeout)
     onTimeout = function(ctx) ctx.skip(name, "no answer") end})
 end
 
+function helpers.request(name, kind, role, opts, timeout)
+  assert(kind == "join" or kind == "leave" or kind == "rejoin", "request needs a known kind")
+  assert(nonempty(role), "request needs a role")
+  assert(opts == nil or type(opts) == "table", "request options must be a table")
+  local idKey = {}
+  return helper(name, {timeout = timeout or 240, enter = function(ctx)
+    ctx.state[idKey] = ctx.request(kind, role, opts)
+  end, poll = function(ctx)
+    local reply = ctx.requestState(ctx.state[idKey])
+    if reply and reply.state == "failed" then error(reply.error, 0) end
+    if reply and reply.state == "done" then ctx.pass(name) return true end
+  end})
+end
+function helpers.waitFor(name, role, signal, timeout)
+  assert(nonempty(role) and nonempty(signal), "waitFor needs a role and a signal")
+  assert(type(timeout) == "number" and timeout > 0, "waitFor needs a positive timeout")
+  return helper(name, {timeout = timeout, poll = function(ctx)
+    if ctx.signaled(role, signal) then ctx.pass(name) return true end
+  end})
+end
+function helpers.input(name, action)
+  assert(nonempty(action), "input needs an action")
+  return helpers.action(name, function(ctx)
+    if ctx.input then ctx.input(action) end
+    ctx.pass(name)
+  end)
+end
+
 local function loadModule(name, env)
   local path = "probes/playtest/suites/" .. name .. ".lua"
   local chunk
@@ -83,6 +111,27 @@ for _, name in ipairs(suiteNames) do
   local steps = loadSuite(name, setmetatable({}, {__index = unexpected, __newindex = unexpected}))
   assert(type(steps) == "table" and #steps > 0, name .. " needs steps")
   assert(type(steps.cleanup) == "function", name .. " needs cleanup")
+  local clientsFile = io.open("probes/playtest/suites/" .. name .. ".clients.json")
+  local roles = {}
+  if clientsFile then
+    local text = clientsFile:read("*a")
+    clientsFile:close()
+    for role in text:gmatch('"([a-z][a-z0-9_]*)"%s*:%s*[{"]') do
+      if role ~= "kind" and role ~= "start" then roles[role] = true end
+    end
+    assert(next(roles), name .. ".clients.json declares no roles")
+  end
+  if steps.required ~= nil then
+    assert(clientsFile, name .. " has required checks but no clients file")
+    local source = assert(io.open("probes/playtest/suites/" .. name .. ".lua")):read("*a")
+    for role, checks in pairs(steps.required) do
+      assert(roles[role], name .. " requires checks for undeclared role " .. tostring(role))
+      assert(type(checks) == "table" and #checks > 0, name .. " needs required checks for " .. role)
+      for _, check in ipairs(checks) do
+        assert(nonempty(check) and source:find('"' .. check .. '"', 1, true), name .. " requires a check it never reports: " .. tostring(check))
+      end
+    end
+  end
   local seen = {}
   for _, step in ipairs(steps) do
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
@@ -1188,8 +1237,8 @@ emit("cnr_panelReply", {text = "later reply", tone = "info"})
 assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
 
 local function gapWorld(client)
-  local fakeG = {CNR_110_CLIENT = client}
-  local world = {G = fakeG, own = {[1] = true}, readings = {signal = 0, orig = false}, existing = {[10] = true, [42] = true},
+  local fakeG = {}
+  local world = {G = fakeG, role = client or "first", own = {[1] = true}, readings = {signal = 0, orig = false}, existing = {[10] = true, [42] = true},
     seat = nil, removed = {}, queued = {}, switching = false, spot = nil, free = false, ownMap = {}, vehicles = {["7-0"] = {gameVehicleID = 42}},
     pid = 7, parkedFlag = false, pending = {}, started = 0, stopped = 0, handlerFirst = true}
   world.trafficModule = {
@@ -1289,6 +1338,15 @@ local function gapCtx()
     if ctx.listeners[event] then ctx.listeners[event](data) end
   end
   ctx.elapsed = function() return ctx.t - ctx.started end
+  ctx.inputs, ctx.requests, ctx.signals, ctx.signalSet, ctx.replies = {}, {}, {}, {}, {}
+  ctx.input = function(action) ctx.inputs[#ctx.inputs + 1] = action end
+  ctx.request = function(kind, role, opts)
+    ctx.requests[#ctx.requests + 1] = {kind = kind, role = role, opts = opts}
+    return #ctx.requests
+  end
+  ctx.requestState = function(id) return ctx.replies[id] end
+  ctx.signal = function(name) ctx.signals[#ctx.signals + 1] = name end
+  ctx.signaled = function(role, name) return ctx.signalSet[role .. ":" .. name] == true end
   return ctx
 end
 
@@ -1372,6 +1430,7 @@ end
 local function newRun(world, name)
   local suite = loadSuite("cnr_110_gaps", world.game)
   local ctx = gapCtx()
+  ctx.role = world.role
   gapStep(suite, "setup / client").enter(ctx)
   return suite, ctx
 end
@@ -1402,7 +1461,10 @@ do
   for _, side in ipairs({"first", "second"}) do
     local world = gapWorld(side == "second" and "second" or nil)
     local suite = loadSuite("cnr_110_gaps", world.game)
-    local strict = setmetatable({}, {__index = function(_, key) error("a skipped step used ctx." .. key) end})
+    local strict = setmetatable({}, {__index = function(_, key)
+      if key == "role" then return side end
+      error("a skipped step used ctx." .. key)
+    end})
     local skipped = 0
     for _, step in ipairs(suite) do
       assert(step.side == nil or step.side == "first" or step.side == "second", step.name .. " has a bad side")
@@ -1449,6 +1511,18 @@ do
   assert(hasNote(litCtx, "inconclusive") and #litCtx.checks == 0, "an already lit light bar is inconclusive")
   noFails(litCtx, "light bar already lit")
 
+  local locked = gapWorld(nil)
+  locked.existing[42] = true
+  local lockedSuite, lockedCtx = newRun(locked)
+  locked.seat = 42
+  lockedCtx.input = function(action) error("blocked: " .. action, 0) end
+  lockedCtx.state.gap.c1 = {car = 42, registeredCar = 42, registeredKey = "7-0", ran = true}
+  drive(gapStep(lockedSuite, "check 1 / baseline"), lockedCtx)
+  assert(drive(gapStep(lockedSuite, "check 1 / press the light-bar key"), lockedCtx), "a blocked light-bar input ends the step")
+  assert(not lockedCtx.state.gap.c1.met and lockedCtx.state.gap.c1.unmet:find("blocked: toggle_lightbar_signal", 1, true),
+    "a blocked light-bar input is an unmet precondition that names the block")
+  noFails(lockedCtx, "light-bar input blocked")
+
   local met = gapWorld(nil)
   met.existing[42] = true
   local metSuite, metCtx = newRun(met)
@@ -1460,6 +1534,7 @@ do
     if c.t >= 1 then met.readings.signal = 1 end
   end), "a keypress after a dark baseline meets the precondition")
   assert(metCtx.state.gap.c1.met, "the precondition is recorded")
+  assert(#metCtx.inputs == 1 and metCtx.inputs[1] == "toggle_lightbar_signal", "the suite presses the light-bar key once")
   local metC = metCtx.state.gap.c1
   metC.endEntry, metC.roundEndSeq, metC.endAfterIdle, metC.endAt, metC.ended = "running", 1, false, metCtx.t, true
   metCtx.state.gap.reads.c1event = {id = 42, value = 1, at = metCtx.t}
@@ -1482,7 +1557,7 @@ do
   local suite, ctx = newRun(world)
   local original = world.game.gameplay_traffic.removeTraffic
   local originalOwn = world.trafficModule.removeOwn
-  gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
+  gapStep(suite, "check 2 / install the watch").enter(ctx)
   assert(world.game.gameplay_traffic.removeTraffic ~= original, "removeTraffic is wrapped")
   assert(world.trafficModule.removeOwn ~= originalOwn, "traffic.removeOwn is wrapped")
   world.game.gameplay_traffic.removeTraffic(7)
@@ -1635,6 +1710,45 @@ end
 do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
+  world.seat, world.traffic = 10, {[50] = {}}
+  ctx.input = function(action)
+    ctx.inputs[#ctx.inputs + 1] = action
+    if world.switching then world.seat = 50 end
+  end
+  assert(drive(gapStep(suite, "check 3a / switch into a traffic car"), ctx, function(c)
+    if c.t == 3 then world.switching = true end
+  end), "the suite switches into a traffic car once switching is on")
+  assert(ctx.state.gap.c3a.lobbyCar == 50 and #ctx.inputs == 1 and ctx.inputs[1] == "switch_next_vehicle",
+    "the vehicle switch is pressed only after the player turned switching on")
+  noFails(ctx, "check 3a switch by input")
+
+  local switchWorld = gapWorld(nil)
+  local switchSuite, switchCtx = newRun(switchWorld)
+  switchWorld.seat, switchWorld.existing[11] = 10, true
+  switchCtx.state.gap.c4 = {first = 10, patchSeen = true}
+  switchCtx.input = function(action)
+    switchCtx.inputs[#switchCtx.inputs + 1] = action
+    if #switchCtx.inputs == 2 then switchWorld.seat = 11 end
+  end
+  assert(drive(gapStep(switchSuite, "check 4 / switch cars"), switchCtx), "the switch input changes the seat")
+  local c4 = switchCtx.state.gap.c4
+  assert(c4.switched and c4.second == 11 and switchCtx.inputs[1] == "switch_next_vehicle", "check 4 switches with the vehicle switch input")
+  noFails(switchCtx, "check 4 switch by input")
+
+  local lockedWorld = gapWorld(nil)
+  local lockedSuite, lockedCtx = newRun(lockedWorld)
+  lockedWorld.seat = 10
+  lockedCtx.state.gap.c4 = {first = 10, patchSeen = true}
+  lockedCtx.input = function(action) error("blocked: " .. action, 0) end
+  assert(drive(gapStep(lockedSuite, "check 4 / switch cars"), lockedCtx), "a blocked switch ends the step by itself")
+  assert(not lockedCtx.state.gap.c4.switched and lockedCtx.state.gap.c4.unmet:find("blocked: switch_next_vehicle", 1, true),
+    "a blocked switch is an unmet precondition that names the block")
+  noFails(lockedCtx, "check 4 switch blocked")
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
   local g = ctx.state.gap
   assert(drive(gapStep(suite, "check 3a / switch into a traffic car"), ctx, function(c)
     if c.t == 1 then world.switching = true; world.seat = 50; world.traffic = {[50] = {}} end
@@ -1763,81 +1877,156 @@ do
   noFails(unstoppedCtx, "3a unstopped")
 end
 
-do
+local function panelPhase(c, phase)
+  c.state.panel.phase = phase
+  if c.listeners.cnr_panelState then c.listeners.cnr_panelState({phase = phase}) end
+end
+
+local function normalRun(driverOptions)
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
-  ctx.state.panel = {phase = "idle", can = {go = true}}
+  ctx.state.panel = {phase = "idle", can = {go = true, reroll = true}}
   world.seat = 60
-  local driver = panelDriver(world)
+  return world, suite, ctx, panelDriver(world, driverOptions)
+end
+
+local function signalAfter(name, frames)
+  local ticks = 0
+  return function(c)
+    ticks = ticks + 1
+    if ticks == frames then c.signalSet[name] = true end
+  end
+end
+
+local function finishNormal(suite, ctx, driver, what)
+  assert(drive(gapStep(suite, "round / go"), ctx, driver), what .. ": the go step ends by itself")
+  assert(drive(gapStep(suite, "round / hold"), ctx, driver), what .. ": the hold ends by itself")
+  assert(drive(gapStep(suite, "round / end round"), ctx, driver), what .. ": the end step ends by itself")
+end
+
+do
+  local world, suite, ctx, driver = normalRun()
   assert(drive(gapStep(suite, "round / start"), ctx, driver), "the normal round starts")
   assert(ctx.state.gap.normalRound and ctx.state.gap.normalFrom == 60)
-  assert(#ctx.said == 1 and ctx.said[1]:find("before it rejoins", 1, true),
-    "the host prompt tells the second client to start its console line before it rejoins")
+  assert(#ctx.said == 0, "the normal round start asks nothing of a person")
   local ticks = 0
-  local function panelPhase(c, phase)
-    c.state.panel.phase = phase
-    if c.listeners.cnr_panelState then c.listeners.cnr_panelState({phase = phase}) end
-  end
-  local newCar = gapStep(suite, "round / confirm the re-pick on the second client")
-  assert(newCar.ask == true and nonempty(newCar.question), "the re-pick is confirmed by the human through an ask step")
-  assert(drive(newCar, ctx, function(c)
+  assert(drive(gapStep(suite, "round / rejoin the second client"), ctx, function(c)
     ticks = ticks + 1
-    if ticks == 3 then world.seat = 61 end
-    if ticks == 5 then panelPhase(c, "picking") end
-    if ticks == 6 then panelPhase(c, "prep") end
-    if ticks == 7 then panelPhase(c, "picking") end
-    if ticks == 8 then panelPhase(c, "prep") end
-    if ticks == 12 then
-      assert(not sentCommand(c, "go"), "seat changes and New car presses never send GO by themselves")
-      c.answer = "pass"
+    if ticks == 4 then c.replies[1] = {state = "done"} end
+  end), "the rejoin step ends when the conductor reports the rejoin done")
+  local request = ctx.requests[1]
+  assert(#ctx.requests == 1 and request.kind == "rejoin" and request.role == "second", "the suite asks the conductor to rejoin the second client")
+  assert(request.opts and gapStep(suite, request.opts.resumeAt) == gapStep(suite, "check 2 / install the watch"),
+    "the restarted second client resumes at the step that installs the watch")
+  assert(ctx.state.gap.normal.rejoined, "the rejoin is recorded")
+  assert(drive(gapStep(suite, "round / second client in your car"), ctx, signalAfter("second:seated-runner-car", 3)),
+    "the first client waits for the second client's seat signal")
+  assert(not sentCommand(ctx, "reroll"), "New car is not pressed before the second client sits in the round car")
+  local picked
+  assert(drive(gapStep(suite, "round / new car"), ctx, function(c)
+    if sentCommand(c, "reroll") and not picked then
+      picked = true
+      panelPhase(c, "picking")
+    elseif picked and c.state.panel.phase == "picking" then
+      panelPhase(c, "prep")
     end
-  end), "the ask step ends when the human answers")
-  assert(ticks == 12, "the ask step waits for the answer")
-  assert(not sentCommand(ctx, "go"), "GO is not sent before the go step")
-  ctx.answer = nil
+  end), "the new car step ends once the round is back in preparation")
+  assert(ctx.state.gap.normal.rerolled and picked, "the suite pressed New car and saw the new car placed")
+  assert(not sentCommand(ctx, "go"), "New car never sends GO")
+  local waitTicks = 0
+  assert(drive(gapStep(suite, "round / second client in your new car"), ctx, function(c)
+    waitTicks = waitTicks + 1
+    if waitTicks == 3 then c.signalSet["second:seated-new-car"] = true end
+  end), "the first client waits for the re-pick signal")
+  assert(waitTicks == 3 and not sentCommand(ctx, "go"), "GO waits for the second client's re-pick")
   ctx.state.panel.phase = "prep"
   assert(drive(gapStep(suite, "round / go"), ctx, driver), "go on the normal route")
-  assert(ctx.state.gap.normal.ran == true)
+  assert(ctx.state.gap.normal.ran == true and sentCommand(ctx, "go"), "GO is sent once the second client sits in the new car")
   assert(drive(gapStep(suite, "round / hold"), ctx, driver))
-  assert(sentCommand(ctx, "go"), "GO is sent once the human confirmed the re-pick")
   assert(drive(gapStep(suite, "round / end round"), ctx, driver), "end on the normal route")
   assert(ctx.state.gap.normal.ended == true)
   noFails(ctx, "normal route")
 
-  for _, answer in ipairs({"fail", "skip", "none"}) do
-    local quiet = gapWorld(nil)
-    local quietSuite, quietCtx = newRun(quiet)
-    quietCtx.state.panel = {phase = "idle", can = {go = true}}
-    local quietDriver = panelDriver(quiet)
-    assert(drive(gapStep(quietSuite, "round / start"), quietCtx, quietDriver))
-    local finished = drive(gapStep(quietSuite, "round / confirm the re-pick on the second client"), quietCtx, function(c)
-      if answer ~= "none" then c.answer = answer end
-    end, 100)
-    if answer == "none" then
-      assert(not finished and #quietCtx.skips == 1 and quietCtx.skips[1]:find("no answer", 1, true), "an unanswered ask is a SKIP")
-    end
-    quietCtx.answer = nil
-    assert(drive(gapStep(quietSuite, "round / go"), quietCtx, quietDriver), "the go step ends by itself")
-    assert(not sentCommand(quietCtx, "go"), "GO is never sent after the answer " .. answer)
-    assert(not quietCtx.state.gap.normal.ran, "the round is not marked as run")
-    assert(drive(gapStep(quietSuite, "round / hold"), quietCtx, quietDriver))
-    assert(drive(gapStep(quietSuite, "round / end round"), quietCtx, quietDriver))
-    assert(sentCommand(quietCtx, "stop"), "the unconfirmed round is stopped")
-    noFails(quietCtx, "unconfirmed re-pick, answer " .. answer)
-  end
+  local stray = gapWorld(nil)
+  local straySuite, strayCtx = newRun(stray)
+  strayCtx.state.panel = {phase = "prep", can = {go = true, reroll = true}}
+  strayCtx.state.gap.normal.seated = true
+  stray.seat = 60
+  assert(drive(gapStep(straySuite, "round / new car"), strayCtx, function(c)
+    if sentCommand(c, "reroll") then stray.seat = 61 end
+  end), "a new car with a new seat ends the step even without a visible picking phase")
+  assert(strayCtx.state.gap.normal.rerolled, "a changed seat in preparation counts as the new car")
 
-  local silent = gapWorld(nil)
-  local silentSuite, silentCtx = newRun(silent)
-  silentCtx.state.panel = {phase = "idle", can = {go = true}}
-  local silentDriver = panelDriver(silent, {neverPrep = true})
+  local lonely, lonelySuite, lonelyCtx, lonelyDriver = normalRun()
+  assert(drive(gapStep(lonelySuite, "round / start"), lonelyCtx, lonelyDriver))
+  lonelyCtx.replies[1] = {state = "done"}
+  assert(drive(gapStep(lonelySuite, "round / rejoin the second client"), lonelyCtx))
+  assert(not drive(gapStep(lonelySuite, "round / second client in your car"), lonelyCtx, nil, 100), "a missing seat signal times out")
+  assert(hasNote(lonelyCtx, "did not report sitting in your round car"), "the timeout names the missing seat")
+  assert(drive(gapStep(lonelySuite, "round / new car"), lonelyCtx, lonelyDriver), "New car skips")
+  assert(not sentCommand(lonelyCtx, "reroll"), "New car is never pressed without the seat signal")
+  assert(drive(gapStep(lonelySuite, "round / second client in your new car"), lonelyCtx), "the re-pick wait skips")
+  finishNormal(lonelySuite, lonelyCtx, lonelyDriver, "no seat signal")
+  assert(not sentCommand(lonelyCtx, "go") and sentCommand(lonelyCtx, "stop"), "the unconfirmed round is stopped without GO")
+  assert(#lonelyCtx.fails == 1 and lonelyCtx.fails[1]:find("timed out", 1, true), "only the missed signal is a failure")
+
+  local slow, slowSuite, slowCtx, slowDriver = normalRun()
+  assert(drive(gapStep(slowSuite, "round / start"), slowCtx, slowDriver))
+  slowCtx.replies[1] = {state = "done"}
+  assert(drive(gapStep(slowSuite, "round / rejoin the second client"), slowCtx))
+  slowCtx.signalSet["second:seated-runner-car"] = true
+  assert(drive(gapStep(slowSuite, "round / second client in your car"), slowCtx))
+  assert(drive(gapStep(slowSuite, "round / new car"), slowCtx, function(c)
+    if sentCommand(c, "reroll") then panelPhase(c, "picking") panelPhase(c, "prep") slow.seat = 62 end
+  end))
+  assert(not drive(gapStep(slowSuite, "round / second client in your new car"), slowCtx, nil, 100), "a missing re-pick signal times out")
+  finishNormal(slowSuite, slowCtx, slowDriver, "no re-pick signal")
+  assert(not sentCommand(slowCtx, "go") and sentCommand(slowCtx, "stop"), "no re-pick signal stops the round without GO")
+
+  local refused, refusedSuite, refusedCtx, refusedDriver = normalRun()
+  assert(drive(gapStep(refusedSuite, "round / start"), refusedCtx, refusedDriver))
+  refusedCtx.replies[1] = {state = "failed", error = "launcher refused"}
+  assert(not drive(gapStep(refusedSuite, "round / rejoin the second client"), refusedCtx), "a failed rejoin fails the step")
+  assert(#refusedCtx.fails == 1 and refusedCtx.fails[1]:find("launcher refused", 1, true), "the conductor's reason is reported")
+  assert(drive(gapStep(refusedSuite, "round / second client in your car"), refusedCtx), "the seat wait skips after a failed rejoin")
+  assert(drive(gapStep(refusedSuite, "round / new car"), refusedCtx, refusedDriver))
+  assert(drive(gapStep(refusedSuite, "round / second client in your new car"), refusedCtx))
+  finishNormal(refusedSuite, refusedCtx, refusedDriver, "failed rejoin")
+  assert(not sentCommand(refusedCtx, "go") and sentCommand(refusedCtx, "stop"), "a failed rejoin stops the round without GO")
+
+  local silent, silentSuite, silentCtx, silentDriver = normalRun({neverPrep = true})
   assert(drive(gapStep(silentSuite, "round / start"), silentCtx, silentDriver), "the start step ends by itself")
   assert(hasNote(silentCtx, "inconclusive"))
-  noFails(silentCtx, "round never prepared")
-  assert(drive(gapStep(silentSuite, "round / confirm the re-pick on the second client"), silentCtx), "nothing to wait for")
-  assert(drive(gapStep(silentSuite, "round / go"), silentCtx), "go skips")
-  assert(drive(gapStep(silentSuite, "round / hold"), silentCtx), "hold skips")
-  assert(drive(gapStep(silentSuite, "round / end round"), silentCtx, silentDriver), "end stops what never started")
+  assert(drive(gapStep(silentSuite, "round / rejoin the second client"), silentCtx), "the rejoin skips")
+  assert(#silentCtx.requests == 0, "no rejoin is requested without a prepared round")
+  assert(silentCtx.signals[1] == "no-normal-round", "the second client is told that no rejoin comes")
+  assert(drive(gapStep(silentSuite, "round / second client in your car"), silentCtx), "nothing to wait for")
+  assert(drive(gapStep(silentSuite, "round / new car"), silentCtx), "nothing to press")
+  assert(drive(gapStep(silentSuite, "round / second client in your new car"), silentCtx), "nothing to wait for")
+  finishNormal(silentSuite, silentCtx, silentDriver, "round never prepared")
   noFails(silentCtx, "round never prepared route")
+end
+
+do
+  local world = gapWorld("second")
+  local suite, ctx = newRun(world)
+  ctx.signalSet["first:no-normal-round"] = true
+  assert(drive(gapStep(suite, "check 2 / wait for the rejoin"), ctx), "the second client stops waiting when no rejoin comes")
+  gapStep(suite, "check 2 / install the watch").enter(ctx)
+  assert(ctx.state.gap.watch.events == nil and ctx.state.gap.cleanups == nil,
+    "nothing is installed on a launch that was never rejoined")
+  assert(drive(gapStep(suite, "check 2 / watch the round"), ctx), "the watch ends at once")
+  gapStep(suite, "check 2 / observe").enter(ctx)
+  gapStep(suite, "check 3b / observe").enter(ctx)
+  inconclusive(ctx, "check 2", "no rejoin")
+  inconclusive(ctx, "check 3b", "no rejoin")
+  noFails(ctx, "no rejoin")
+
+  local stale = gapWorld("second")
+  local staleSuite, staleCtx = newRun(stale)
+  assert(drive(gapStep(staleSuite, "check 2 / wait for the rejoin"), staleCtx, nil, 100), "the wait for the rejoin ends by itself")
+  assert(hasNote(staleCtx, "was not restarted") and staleCtx.state.gap.noRejoin, "a rejoin that never comes is inconclusive")
+  noFails(staleCtx, "rejoin never came")
 end
 
 local function watchRun(options)
@@ -1851,7 +2040,7 @@ local function watchRun(options)
   if options.alreadySpectating then world.parkedFlag, world.seat = true, 76 end
   if options.mutate then options.mutate(world) end
   local suite, ctx = newRun(world)
-  gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
+  gapStep(suite, "check 2 / install the watch").enter(ctx)
   local traffic = world.game.gameplay_traffic
   local function spectate(phase, runnerId)
     return function()
@@ -1868,7 +2057,17 @@ local function watchRun(options)
   end
   local script = {}
   local function at(t, fn) script[#script + 1] = {t = t, fn = fn, done = false} end
-  at(0.5, function() world.seat = 76 end)
+  if options.switchError then
+    ctx.input = function() error(options.switchError, 0) end
+  elseif options.seatByInput then
+    ctx.input = function(action)
+      ctx.inputs[#ctx.inputs + 1] = action
+      local vehicle = world.vehicles[world.runnerKey]
+      world.seat = vehicle and vehicle.gameVehicleID
+    end
+  else
+    at(0.5, function() world.seat = 76 end)
+  end
   if not options.noSpectate then
     if options.entryOwnMap then at(1.5, function() world.ownMap = {[3] = {}} end) end
     at(2, spectate("prep", options.runnerId or 5))
@@ -1878,7 +2077,11 @@ local function watchRun(options)
       if options.clearSeatBeforeRepick then at(2.9, function() world.seat = nil end) end
       if options.ownAtRepick then at(2.9, function() world.ownMap = {[1] = {}} end) end
       at(3, spectate(options.repickPhase or "prep", options.runnerId or 5))
-      at(3.1, function() world.runnerKey = "5-1"; world.vehicles["5-1"] = {gameVehicleID = 77}; world.seat = 77 end)
+      at(3.1, function()
+        world.runnerKey = "5-1"
+        world.vehicles["5-1"] = {gameVehicleID = 77}
+        if not options.seatByInput then world.seat = 77 end
+      end)
       if options.foreignSecondRepick then
         at(3.9, function() world.guardForeign = false end)
         at(4, spectate("prep", options.runnerId or 5))
@@ -1919,7 +2122,28 @@ do
   local r3 = results["check 3b removeTraffic targets"]
   assert(r3 and r3.ok == false, "removeTraffic on another player's car during the re-pick fails check 3b")
   assert(r3.detail:find("76", 1, true), "check 3b names the target")
+  assert(#ctx.signals == 2 and ctx.signals[1] == "seated-runner-car" and ctx.signals[2] == "seated-new-car",
+    "the second client signals its seat in the runner's car and again in the new car")
   noFails(ctx, "watch")
+
+  local steered = watchRun({seatByInput = true})
+  assert(#steered.inputs >= 2 and steered.inputs[1] == "switch_next_vehicle",
+    "the second client cycles into the runner's car with the vehicle switch input")
+  assert(#steered.signals == 2 and steered.signals[2] == "seated-new-car", "the cycled seats are signalled")
+  noFails(steered, "steered watch")
+
+  local blocked = watchRun({seatByInput = true, switchError = "blocked: switch_next_vehicle"})
+  local failures = 0
+  for _, note in ipairs(blocked.notes) do
+    if note:find("vehicle switch input failed: blocked: switch_next_vehicle", 1, true) then failures = failures + 1 end
+  end
+  assert(failures == 1 and #blocked.signals == 0, "a blocked switch is noted once and no seat is signalled")
+  inconclusive(blocked, "check 2", "blocked switch")
+  noFails(blocked, "blocked switch")
+
+  local unsteered = watchRun({single = true})
+  assert(#unsteered.signals == 1 and unsteered.signals[1] == "seated-runner-car",
+    "without a later spectator entry the second client never reports the new car")
 
   local first = watchRun({listenerFirst = true})
   local r3f = byCheck(first)["check 3b removeTraffic targets"]
@@ -2000,7 +2224,7 @@ end
 do
   local world = gapWorld("second")
   local suite, ctx = newRun(world)
-  gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
+  gapStep(suite, "check 2 / install the watch").enter(ctx)
   local watch = gapStep(suite, "check 2 / watch the round")
   assert(drive(watch, ctx), "an unobserved round ends the watch by itself")
   assert(hasNote(ctx, "15-minute watch"))
@@ -2414,7 +2638,7 @@ do
 
   local thrown = gapWorld("second")
   local thrownSuite, thrownCtx = newRun(thrown)
-  gapStep(thrownSuite, "check 3b / record removeTraffic targets").enter(thrownCtx)
+  gapStep(thrownSuite, "check 2 / install the watch").enter(thrownCtx)
   local originalRemove = thrown.removed
   thrown.game.MPVehicleGE.getOwnMap = function() error("own map unavailable") end
   thrown.seat = 7
