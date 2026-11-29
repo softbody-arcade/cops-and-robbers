@@ -9,6 +9,8 @@ case ${1:-} in
     if [[ $1 == start && ${SHA+x} ]]; then echo 'start always runs the latest release; use start-test for a commit' >&2; exit 1; fi
     if [[ $1 == start-test && ${SHA+x} && -z $SHA ]]; then echo 'SHA is empty' >&2; exit 1; fi
     if [[ -n ${PLAYTEST:-} && $PLAYTEST != 1 ]]; then echo "PLAYTEST must be 1 or unset." >&2; exit 1; fi
+    if [[ ${PLAYTEST_KEEP+x} && ${PLAYTEST:-} != 1 ]]; then echo 'PLAYTEST_KEEP requires PLAYTEST=1.' >&2; exit 1; fi
+    if [[ ${PLAYTEST_KEEP+x} && -z $PLAYTEST_KEEP ]]; then echo 'PLAYTEST_KEEP is empty.' >&2; exit 1; fi
     if [[ ${PLAYTEST:-} == 1 && -z ${ARCADE_BASE:-} ]]; then
       echo 'PLAYTEST=1 requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1
     fi
@@ -62,13 +64,22 @@ case ${1:-} in
     if [[ ${PLAYTEST:-0} == 1 && ! -d $snapshot/probes/playtest/suites ]]; then
       echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
     fi
+    if [[ ${PLAYTEST:-0} == 1 && ${PLAYTEST_KEEP+x} ]]; then
+      commit=$(git rev-parse --verify --end-of-options "$ref^{commit}")
+      mkdir -p "$PLAYTEST_KEEP"
+      shopt -s nullglob
+      kept=("$snapshot"/probes/playtest/suites/*.lua "$snapshot"/probes/playtest/suites/*.clients.json)
+      shopt -u nullglob
+      if ((${#kept[@]})); then cp -- "${kept[@]}" "$PLAYTEST_KEEP/"; fi
+      printf '%s\n' "$commit" > "$PLAYTEST_KEEP/COMMIT"
+    fi
     if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
     fi
     if active "$unit"; then systemctl --user stop "$unit"; fi
     trap 'echo "Server is down; run make $1 to restart it after resolving the error." >&2' ERR
     make -C "$snapshot" -f "$root/Makefile" -o package install-server SERVER="$dir"
-    if [[ ${PLAYTEST:-0} == 1 ]]; then
+    if [[ ${PLAYTEST:-0} == 1 && -z ${PLAYTEST_KEEP+x} ]]; then
       "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }

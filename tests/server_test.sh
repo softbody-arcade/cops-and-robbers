@@ -174,6 +174,46 @@ suite_path=$(sed -n '2p' "$PLAYTEST_LOG")
 [[ $suite_path == "$(cat "$PACKAGE_MARKER")/probes/playtest/suites" ]]
 [[ -z $(ls -A "$TMPDIR") ]]
 scripts/server stop
+git checkout -q -b keepsuites develop
+mkdir -p probes/playtest/suites
+printf 'a-lua' > probes/playtest/suites/x.lua
+printf '{"a":1}' > probes/playtest/suites/x.clients.json
+printf 'a-lib' > probes/playtest/suites/x_lib.lua
+printf 'note' > probes/playtest/suites/x.txt
+git add probes
+git commit -qm keep-a
+keep_a=$(git rev-parse HEAD)
+printf 'b-lua' > probes/playtest/suites/x.lua
+printf '{"b":2}' > probes/playtest/suites/x.clients.json
+printf 'b-lib' > probes/playtest/suites/x_lib.lua
+git commit -qam keep-b
+keep_b=$(git rev-parse HEAD)
+[[ $keep_a != "$keep_b" ]]
+rm -f "$PLAYTEST_LOG"
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep" ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$keep_a" scripts/server start-test
+[[ $(cat "$tmp/keep/x.lua") == a-lua ]]
+[[ $(cat "$tmp/keep/x.clients.json") == '{"a":1}' ]]
+[[ $(cat "$tmp/keep/x_lib.lua") == a-lib ]]
+if [[ -e $tmp/keep/x.txt ]]; then exit 1; fi
+grep -qx "$keep_a" "$tmp/keep/COMMIT"
+if grep -q "$keep_b" "$tmp/keep/COMMIT"; then exit 1; fi
+if [[ -e $PLAYTEST_LOG ]]; then exit 1; fi
+[[ -f $STATE/cnr-testserver ]]
+scripts/server stop
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-tag" ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA=v1.2.0 scripts/server start-test
+grep -qx "$(git rev-parse v1.2.0^{commit})" "$tmp/keep-tag/COMMIT"
+scripts/server stop
+rm -f "$PLAYTEST_LOG"
+PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$keep_a" scripts/server start-test
+grep -Fxq -- '--suites' "$PLAYTEST_LOG"
+scripts/server stop
+rm -f "$PLAYTEST_LOG"
+if PLAYTEST_KEEP="$tmp/keep-alone" ARCADE_BASE="$tmp/base" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP requires PLAYTEST=1' "$tmp/out"
+if [[ -e $tmp/keep-alone || -e $PLAYTEST_LOG || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if PLAYTEST=1 PLAYTEST_KEEP= ARCADE_BASE="$tmp/base" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP is empty' "$tmp/out"
+git checkout -q develop
 if PLAYTEST=0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'PLAYTEST must be' "$tmp/out"
 rm .localserver/ServerConfig.toml
