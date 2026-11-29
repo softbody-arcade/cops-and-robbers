@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset SHA PLAYTEST ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN
+unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -37,6 +37,7 @@ cat > Makefile <<'STUB'
 package:
 	@test -z "$$FAIL_PACKAGE"
 	@pwd > "$$PACKAGE_MARKER"
+	@if [ -n "$$MAKE_SUITES" ]; then mkdir -p probes/playtest/suites; fi
 	mkdir -p dist/Server/CopsAndRobbers
 	cp server/CopsAndRobbers/config.json dist/Server/CopsAndRobbers/
 install-server: package
@@ -174,6 +175,100 @@ suite_path=$(sed -n '2p' "$PLAYTEST_LOG")
 [[ $suite_path == "$(cat "$PACKAGE_MARKER")/probes/playtest/suites" ]]
 [[ -z $(ls -A "$TMPDIR") ]]
 scripts/server stop
+git checkout -q -b keepsuites develop
+mkdir -p probes/playtest/suites
+printf 'a-lua' > probes/playtest/suites/x.lua
+printf '{"a":1}' > probes/playtest/suites/x.clients.json
+printf 'a-lib' > probes/playtest/suites/x_lib.lua
+printf 'note' > probes/playtest/suites/x.txt
+git add probes
+git commit -qm keep-a
+keep_a=$(git rev-parse HEAD)
+printf 'b-lua' > probes/playtest/suites/x.lua
+printf '{"b":2}' > probes/playtest/suites/x.clients.json
+printf 'b-lib' > probes/playtest/suites/x_lib.lua
+git commit -qam keep-b
+keep_b=$(git rev-parse HEAD)
+[[ $keep_a != "$keep_b" ]]
+rm -f "$PLAYTEST_LOG"
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep" ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$keep_a" scripts/server start-test
+[[ $(cat "$tmp/keep/x.lua") == a-lua ]]
+[[ $(cat "$tmp/keep/x.clients.json") == '{"a":1}' ]]
+[[ $(cat "$tmp/keep/x_lib.lua") == a-lib ]]
+if [[ -e $tmp/keep/x.txt ]]; then exit 1; fi
+grep -qx "$keep_a" "$tmp/keep/COMMIT"
+if grep -q "$keep_b" "$tmp/keep/COMMIT"; then exit 1; fi
+if [[ -e $PLAYTEST_LOG ]]; then exit 1; fi
+[[ -f $STATE/cnr-testserver ]]
+scripts/server stop
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-tag" ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA=v1.2.0 scripts/server start-test
+grep -qx "$(git rev-parse v1.2.0^{commit})" "$tmp/keep-tag/COMMIT"
+scripts/server stop
+rm -f "$PLAYTEST_LOG"
+PLAYTEST=1 ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$keep_a" scripts/server start-test
+grep -Fxq -- '--suites' "$PLAYTEST_LOG"
+scripts/server stop
+rm -f "$PLAYTEST_LOG"
+if PLAYTEST_KEEP="$tmp/keep-alone" ARCADE_BASE="$tmp/base" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP requires PLAYTEST=1' "$tmp/out"
+if [[ -e $tmp/keep-alone || -e $PLAYTEST_LOG || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if PLAYTEST=1 PLAYTEST_KEEP= ARCADE_BASE="$tmp/base" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP is empty' "$tmp/out"
+mkdir "$tmp/stale-suite" "$tmp/stale-clients" "$tmp/empty-keep"
+printf stale > "$tmp/stale-suite/old.lua"
+printf '{}' > "$tmp/stale-clients/old.clients.json"
+printf file > "$tmp/keep-file"
+for stale in "$tmp/stale-suite" "$tmp/stale-clients" "$tmp/keep-file"; do
+  if PLAYTEST=1 PLAYTEST_KEEP="$stale" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+  grep -q 'PLAYTEST_KEEP must be an empty or missing folder' "$tmp/out"
+  if [[ -f $STATE/cnr-testserver ]]; then exit 1; fi
+done
+[[ $(ls -A "$tmp/stale-suite") == old.lua ]]
+[[ $(ls -A "$tmp/stale-clients") == old.clients.json ]]
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/empty-keep" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test
+grep -qx "$keep_a" "$tmp/empty-keep/COMMIT"
+scripts/server stop
+mkdir "$tmp/link-target"
+ln -s "$tmp/link-target" "$tmp/keep-link"
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-link" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP must be an empty or missing folder' "$tmp/out"
+if [[ -n $(ls -A "$tmp/link-target") || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-link/" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP must not end in a slash' "$tmp/out"
+if [[ -n $(ls -A "$tmp/link-target") || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if MAKE_SUITES=1 PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-nosuites" ARCADE_BASE="$tmp/base" SHA="$(git rev-parse v0.1.0^{commit})" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'no probes/playtest/suites' "$tmp/out"
+if [[ -e $tmp/keep-nosuites/COMMIT || -f $STATE/cnr-testserver ]]; then exit 1; fi
+mkdir -p "$tmp/outside/suites"
+printf evil > "$tmp/outside/suites/e.lua"
+git checkout -q -b linkprobes keepsuites
+git rm -rq probes/playtest
+mkdir -p probes
+mkdir -p probes
+ln -s "$tmp/outside" probes/playtest
+git add probes
+git commit -qm linkprobes
+link_commit=$(git rev-parse HEAD)
+git checkout -q keepsuites
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-linked" ARCADE_BASE="$tmp/base" SHA="$link_commit" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'symbolic link' "$tmp/out"
+if [[ -e $tmp/keep-linked/e.lua || -e $tmp/keep-linked/COMMIT || -f $STATE/cnr-testserver ]]; then exit 1; fi
+mkdir "$tmp/movebin"
+real_make=$(command -v make)
+cat > "$tmp/movebin/make" <<STUB
+#!/bin/bash
+if [[ -n \${MOVE_CMD:-} ]]; then eval "\$MOVE_CMD"; fi
+exec "$real_make" "\$@"
+STUB
+chmod +x "$tmp/movebin/make"
+archived=$(git --git-dir="$tmp/origin.git" rev-parse develop)
+[[ $archived != "$keep_b" ]]
+PATH="$tmp/movebin:$PATH" MOVE_CMD="git update-ref refs/remotes/origin/develop $keep_b" PLAYTEST=1 PLAYTEST_KEEP="$tmp/moved" ARCADE_BASE="$tmp/base" scripts/server start-test
+grep -qx "$archived" "$tmp/moved/COMMIT"
+if grep -q "$keep_b" "$tmp/moved/COMMIT"; then exit 1; fi
+[[ $(git rev-parse refs/remotes/origin/develop) == "$keep_b" ]]
+scripts/server stop
+git checkout -q develop
 if PLAYTEST=0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'PLAYTEST must be' "$tmp/out"
 rm .localserver/ServerConfig.toml
@@ -201,7 +296,7 @@ scripts/server stop
 if [[ -z ${ISOLATION_CHILD:-} ]]; then
   mkdir -p "$tmp/sentinel"
   printf untouched > "$tmp/sentinel/marker"
-  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
+  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
   [[ $(find "$tmp/sentinel" -type f | wc -l) == 1 ]]
   grep -qx untouched "$tmp/sentinel/marker"
 fi

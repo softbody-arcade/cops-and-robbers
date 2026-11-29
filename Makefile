@@ -14,6 +14,7 @@ test:
 	bash tests/doctor_test.sh
 	bash tests/install_server_test.sh
 	bash tests/server_test.sh
+	bash tests/playtest_targets_test.sh
 	bash tests/base_pin_test.sh
 
 doctor:
@@ -67,7 +68,7 @@ version: export VERSION_LUA := $(LUA)
 version:
 	./scripts/version.sh "$$RELEASE_VERSION"
 
-.PHONY: start start-test stop server-log
+.PHONY: start start-test stop server-log game game-stop playtest clients-stop
 ifneq ($(origin SHA),undefined)
 start start-test: export SHA := $(value SHA)
 endif
@@ -79,3 +80,37 @@ start start-test stop:
 
 server-log:
 	./scripts/server log
+
+NEED_BASE = [ -n "$$ARCADE_BASE" ] || { echo '$@ requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1; }
+SERVER_PORT = port=$$(sed -n 's/^[[:space:]]*Port[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*$$/\1/p' .testserver/ServerConfig.toml 2>/dev/null | head -n 1); [ -n "$$port" ] || { echo '$@ could not read Port from .testserver/ServerConfig.toml; run make start-test first.' >&2; exit 1; }
+
+game playtest game-stop clients-stop: override export ARCADE_BASE := $(value ARCADE_BASE)
+playtest: override export SUITE := $(value SUITE)
+ifneq ($(origin SHA),undefined)
+playtest: override export SHA := $(value SHA)
+endif
+
+game:
+	@$(NEED_BASE); \
+	$(SERVER_PORT); \
+	"$$ARCADE_BASE/probes/playtest/run" game --checkout "$$(pwd)" --server-port "$$port" --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+game-stop:
+	@$(NEED_BASE); \
+	"$$ARCADE_BASE/probes/playtest/run" stop
+
+clients-stop:
+	@$(NEED_BASE); \
+	"$$ARCADE_BASE/probes/playtest/clients" stop-all
+
+playtest:
+	@$(NEED_BASE); \
+	[ -n "$$SUITE" ] || { echo 'playtest requires SUITE=<suite name>.' >&2; exit 1; }; \
+	if [ "$${SHA+x}" = x ] && [ -z "$$SHA" ]; then echo 'SHA is empty' >&2; exit 1; fi; \
+	$(SERVER_PORT); \
+	stamp=$$(date +%Y%m%d-%H%M%S); \
+	salt=$$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n'); \
+	run_dir=".playtest/$$SUITE-$$stamp-$$salt"; \
+	set -- --suite "$$SUITE" --checkout "$$(pwd)" --keep "$$run_dir/suites" --report "$$run_dir" --server-port "$$port" --server-unit cnr-testserver --server-log .testserver/server-run.out --stage ./scripts/server --stage-arg start-test; \
+	if [ "$${SHA+x}" = x ]; then set -- "$$@" --sha "$$SHA"; fi; \
+	"$$ARCADE_BASE/probes/playtest/run" suite "$$@"
