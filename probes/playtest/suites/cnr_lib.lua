@@ -1265,12 +1265,12 @@ return function(helpers, areas)
           for id in pairs(ctx.state.frozenAI or {}) do ctx.state.aiStart[id] = be:getObjectByID(id):getPosition() end
         end)
       end)
-    legRound("side", "side", "Your car now faces across the road; the runner stands 260 m to your left. Look forward, then left at the runner, then forward again.",
-      "Look forward, left at the runner and forward again, then answer within five minutes.", function(ctx)
+    legRound("side", "side", "Your car now faces across the road; the runner stands 260 m to your right. Look forward, then right at the runner, then forward again.",
+      "Look forward, right at the runner and forward again, then answer within five minutes.", function(ctx)
         local seen = sightSince(ctx, "cop human: runner in sight")
         local lost = seen and sightSince(ctx, "cop human: runner out of sight", seen)
-        ctx.check("side sight", lost ~= nil, lost and "cop human saw the runner when looking left and lost it when looking forward"
-          or seen and "cop human saw the runner but did not lose it when looking forward" or "cop human did not see the runner when looking left")
+        ctx.check("side sight", lost ~= nil, lost and "cop human saw the runner when looking right and lost it when looking forward"
+          or seen and "cop human saw the runner but did not lose it when looking forward" or "cop human did not see the runner when looking right")
       end)
     legRound("wall", "wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
       "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
@@ -1324,10 +1324,10 @@ return function(helpers, areas)
       error("AI cop missing", 0)
     end
     local function nightCop(ctx) return ctx.state.night.copId end
-    local function placeNight(ctx, key)
+    local function placeNight(ctx, key, copFacesAway)
       local night, spot = ctx.state.night, currentSpots()[key]
       placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot},
-        {obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = true}})
+        {obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = not copFacesAway}})
     end
     local function lamps(on)
       assert(be:getPlayerVehicle(0), "player vehicle missing"):queueLuaCommand("electrics.setLightsState(" .. (on and 1 or 0) .. ")")
@@ -1401,12 +1401,16 @@ return function(helpers, areas)
           local cop = pickCop(ctx)
           ctx.state.night.copId, ctx.state.night.copVehicleId = cop.id, cop.obj:getID()
         end)
-        run("place at lit spot, lamps off", "Placing you under the street lamp with your lamps off and the frozen cop facing you, right after release.", function(ctx)
-          placeNight(ctx, "nightLit")
+        run("place at lit spot, lamps off", "Placing you under the street lamp with your lamps off and the frozen cop facing away from you, right after release.", function(ctx)
+          placeNight(ctx, "nightLit", true)
           lamps(false)
         end)
         settle("settle at lit spot")
         waitSightOut("wait until the cop lost sight", nightCop)
+        run("turn the cop toward you", "Turning the frozen cop to face you; under the lamp it should now see you.", function(ctx)
+          local night, spot = ctx.state.night, currentSpots().nightLit
+          placeCars(ctx, {{obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = true}})
+        end)
         watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
       end)
     end)

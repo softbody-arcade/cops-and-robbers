@@ -699,6 +699,7 @@ do
   assert(sightLeg("look-back", {}, "look-back sight", IN) == false, "a runner already in sight while facing away fails the look back")
   assert(sightLeg("look-back", {OUT, IN}, "look-back sight", IN) == false, "a runner in sight while facing away fails even if it is seen again")
   assert(sightLeg("side", {IN, OUT}, "side sight") == true, "sight in then out at the side spot")
+  assert(step("#12 daylight sight side / side sight").question:find("to your right", 1, true), "the runner stands to the right at the side spot (seen in game)")
   assert(sightLeg("side", {OUT}, "side sight", IN) == false, "sight carried over and then lost is not a new acquisition on the left")
   assert(sightLeg("side", {OUT, IN, OUT}, "side sight", IN) == true, "forward, left, forward after carried sight counts")
   assert(sightLeg("side", {OUT, IN}, "side sight") == false, "out then in is not acquire-then-lose")
@@ -835,7 +836,9 @@ do
   assert(c.state.night.copId == 2 and c.state.night.copVehicleId == 202, "the lit round picks the cop again")
   start("#12 night sight lit / place at lit spot, lamps off", c)
   local lit = spots.nightLit
+  local ln = math.sqrt(lit.dx ^ 2 + lit.dy ^ 2)
   assert(near(playerCar.pos.x, lit.x) and math.abs(flat(copCar.pos, playerCar.pos) - 125) < 0.01, "cop 125 m from the runner at the lit spot")
+  assert(near(teleports[#teleports].rot.x, lit.dx / ln) and near(teleports[#teleports].rot.y, lit.dy / ln), "the cop first faces away from the runner")
   assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off under the lamp")
   c.state.sightRows = {"cnr_sight cop 2: runner in sight (60 m)"}
   local waitOut = start("#12 night sight lit / wait until the cop lost sight", c)
@@ -843,6 +846,10 @@ do
   assert(not waitOut.poll(c), "wait while the cop still sees the runner from before the move")
   c.state.sightRows[2] = "cnr_sight cop 2: runner out of sight (125 m)"
   assert(waitOut.poll(c), "continue once the cop lost sight")
+  start("#12 night sight lit / turn the cop toward you", c)
+  assert(teleports[#teleports].obj == copCar and near(teleports[#teleports].rot.x, -lit.dx / ln) and near(teleports[#teleports].rot.y, -lit.dy / ln),
+    "then the cop turns to face the runner")
+  assert(math.abs(flat(copCar.pos, playerCar.pos) - 125) < 0.01, "turning keeps the cop at 125 m")
   local litStep = start("#12 night sight lit / lit, lamps off: cop must see", c)
   c.state.sightRows[3] = "cnr_sight cop 2: runner in sight (125 m)"
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == true, "a streetlight reveals the runner")
