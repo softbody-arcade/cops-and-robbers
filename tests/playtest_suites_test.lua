@@ -1296,7 +1296,10 @@ local function gapWorld(client)
       getOwnMap = function() return world.ownMap end, getVehicles = function() return world.vehicles end},
     MPConfig = {getNickname = function() return "Driver" end, getPlayerServerID = function() return world.pid end},
     commands = {isFreeCamera = function() return world.free end},
-    settings = {getValue = function(key) return world.switching end, setValue = function(key, value) world.switching = value end},
+    settings = {getValue = function(key) return world.switching end, setValue = function(key, value)
+      world.settingsWrites = (world.settingsWrites or 0) + 1
+      world.switching = value
+    end},
     jsonDecode = function(value) return value end,
     require = function(name)
       if name == "copsAndRobbers/spectator" then return world.spectatorModule end
@@ -1710,7 +1713,7 @@ end
 do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
-  world.seat, world.traffic = 10, {[50] = {}}
+  world.seat, world.traffic = 10, {[10] = {isAi = false}, [50] = {isAi = true}}
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
     if world.switching then world.seat = 50 end
@@ -1721,6 +1724,20 @@ do
   assert(ctx.state.gap.c3a.lobbyCar == 50 and #ctx.inputs == 1 and ctx.inputs[1] == "switch_next_vehicle",
     "the vehicle switch is pressed only after the player turned switching on")
   noFails(ctx, "check 3a switch by input")
+
+  local plain = gapWorld(nil)
+  local plainSuite, plainCtx = newRun(plain)
+  plain.seat, plain.switching, plain.traffic = 10, true, {[10] = {isAi = false}}
+  assert(drive(gapStep(plainSuite, "check 3a / switch into a traffic car"), plainCtx, nil, 10), "the step ends by itself")
+  assert(plainCtx.state.gap.c3a.lobbyCar == nil, "the player's own car listed in the traffic data is never a traffic car")
+  inconclusive(plainCtx, "check 3a", "own car in the traffic data")
+
+  local seated = gapWorld(nil)
+  local seatedSuite, seatedCtx = newRun(seated)
+  seated.seat, seated.switching, seated.traffic = 50, true, {[50] = {isAi = true}}
+  seatedCtx.input = function(action) seatedCtx.inputs[#seatedCtx.inputs + 1] = action end
+  assert(drive(gapStep(seatedSuite, "check 3a / switch into a traffic car"), seatedCtx, nil, 10), "the step ends by itself")
+  assert(seatedCtx.state.gap.c3a.lobbyCar == nil, "a car seated before the switch is never counted as switched into")
 
   local switchWorld = gapWorld(nil)
   local switchSuite, switchCtx = newRun(switchWorld)
@@ -1750,18 +1767,20 @@ do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
   local g = ctx.state.gap
+  world.traffic = {[50] = {isAi = true}}
   assert(drive(gapStep(suite, "check 3a / switch into a traffic car"), ctx, function(c)
-    if c.t == 1 then world.switching = true; world.seat = 50; world.traffic = {[50] = {}} end
+    if c.t == 1 then world.switching = true; world.seat = 50 end
   end))
   assert(g.c3a.lobbyCar == 50, "a player in a traffic car meets the precondition")
-  assert(world.switching == true, "the player's own switch stays on until cleanup")
+  assert(world.switching == true, "the player's own switch stays on")
   ctx.state.gap.round = true
   ctx.state.gap.changed.trafficPerPlayer = true
   ctx.state.gap.saved = {trafficPerPlayer = 0}
   ctx.state.panel = {phase = "running"}
   local original = world.game.gameplay_traffic.removeTraffic
   suite.cleanup(ctx)
-  assert(world.switching == false, "cleanup restores trafficEnableSwitching to its saved value")
+  assert(world.switching == true and not world.settingsWrites, "cleanup never writes the player's settings")
+  assert(hasNote(ctx, "trafficEnableSwitching is now true"), "cleanup reminds the player to switch it back")
   noFails(ctx, "cleanup")
   local stopped, restored
   for _, sent in ipairs(ctx.sent) do
@@ -1929,8 +1948,9 @@ do
       panelPhase(c, "picking")
     elseif picked and c.state.panel.phase == "picking" then
       panelPhase(c, "prep")
+      c.emit("cnr_roundSetup", {role = "runner"})
     end
-  end), "the new car step ends once the round is back in preparation")
+  end), "the new car step ends once the round setup arrived and the car settled")
   assert(ctx.state.gap.normal.rerolled and picked, "the suite pressed New car and saw the new car placed")
   assert(not sentCommand(ctx, "go"), "New car never sends GO")
   local waitTicks = 0
@@ -1947,15 +1967,27 @@ do
   assert(ctx.state.gap.normal.ended == true)
   noFails(ctx, "normal route")
 
-  local stray = gapWorld(nil)
-  local straySuite, strayCtx = newRun(stray)
-  strayCtx.state.panel = {phase = "prep", can = {go = true, reroll = true}}
-  strayCtx.state.gap.normal.seated = true
-  stray.seat = 60
-  assert(drive(gapStep(straySuite, "round / new car"), strayCtx, function(c)
-    if sentCommand(c, "reroll") then stray.seat = 61 end
-  end), "a new car with a new seat ends the step even without a visible picking phase")
-  assert(strayCtx.state.gap.normal.rerolled, "a changed seat in preparation counts as the new car")
+  local inPlace = gapWorld(nil)
+  local inPlaceSuite, inPlaceCtx = newRun(inPlace)
+  inPlaceCtx.state.panel = {phase = "prep", can = {go = true, reroll = true}}
+  inPlaceCtx.state.gap.normal.seated = true
+  inPlace.seat = 60
+  local setupSent
+  assert(drive(gapStep(inPlaceSuite, "round / new car"), inPlaceCtx, function(c)
+    if sentCommand(c, "reroll") and not setupSent then setupSent = true c.emit("cnr_roundSetup", {}) end
+  end), "a car replaced in place, with the same id and no visible picking phase, ends the step after the setup")
+  assert(inPlaceCtx.state.gap.normal.rerolled, "the round setup after New car counts as the new car")
+
+  local noSetup = gapWorld(nil)
+  local noSetupSuite, noSetupCtx = newRun(noSetup)
+  noSetupCtx.state.panel = {phase = "prep", can = {go = true, reroll = true}}
+  noSetupCtx.state.gap.normal.seated = true
+  noSetup.seat = 60
+  assert(drive(gapStep(noSetupSuite, "round / new car"), noSetupCtx, function(c)
+    if sentCommand(c, "reroll") then noSetup.seat = 61 end
+  end), "the new car step ends by itself")
+  assert(not noSetupCtx.state.gap.normal.rerolled and hasNote(noSetupCtx, "new car was not placed"),
+    "a seat change without the round setup is not the new car")
 
   local lonely, lonelySuite, lonelyCtx, lonelyDriver = normalRun()
   assert(drive(gapStep(lonelySuite, "round / start"), lonelyCtx, lonelyDriver))
@@ -1977,7 +2009,9 @@ do
   slowCtx.signalSet["second:seated-runner-car"] = true
   assert(drive(gapStep(slowSuite, "round / second client in your car"), slowCtx))
   assert(drive(gapStep(slowSuite, "round / new car"), slowCtx, function(c)
-    if sentCommand(c, "reroll") then panelPhase(c, "picking") panelPhase(c, "prep") slow.seat = 62 end
+    if sentCommand(c, "reroll") and not c.state.gap.normal.setupAt then
+      panelPhase(c, "picking") panelPhase(c, "prep") c.emit("cnr_roundSetup", {})
+    end
   end))
   assert(not drive(gapStep(slowSuite, "round / second client in your new car"), slowCtx, nil, 100), "a missing re-pick signal times out")
   finishNormal(slowSuite, slowCtx, slowDriver, "no re-pick signal")
@@ -2077,11 +2111,13 @@ local function watchRun(options)
       if options.clearSeatBeforeRepick then at(2.9, function() world.seat = nil end) end
       if options.ownAtRepick then at(2.9, function() world.ownMap = {[1] = {}} end) end
       at(3, spectate(options.repickPhase or "prep", options.runnerId or 5))
-      at(3.1, function()
-        world.runnerKey = "5-1"
-        world.vehicles["5-1"] = {gameVehicleID = 77}
-        if not options.seatByInput then world.seat = 77 end
-      end)
+      if not options.inPlace then
+        at(3.1, function()
+          world.runnerKey = "5-1"
+          world.vehicles["5-1"] = {gameVehicleID = 77}
+          if not options.seatByInput then world.seat = 77 end
+        end)
+      end
       if options.foreignSecondRepick then
         at(3.9, function() world.guardForeign = false end)
         at(4, spectate("prep", options.runnerId or 5))
@@ -2140,6 +2176,10 @@ do
   assert(failures == 1 and #blocked.signals == 0, "a blocked switch is noted once and no seat is signalled")
   inconclusive(blocked, "check 2", "blocked switch")
   noFails(blocked, "blocked switch")
+
+  local replaced = watchRun({inPlace = true})
+  assert(#replaced.signals == 2 and replaced.signals[2] == "seated-new-car",
+    "a runner car replaced in place under the same key still counts as the new car after the re-pick")
 
   local unsteered = watchRun({single = true})
   assert(#unsteered.signals == 1 and unsteered.signals[1] == "seated-runner-car",

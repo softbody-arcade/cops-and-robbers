@@ -11,6 +11,7 @@ local REJOIN_SECONDS = 480
 local REJOIN_WAIT_SECONDS = 720
 local SEAT_SECONDS = 300
 local NEW_CAR_SECONDS = 60
+local REPLACE_SETTLE = 2
 
 local EXPRESSIONS = {signal = "electrics.values.lightbar", orig = "cnrOrig ~= nil"}
 
@@ -812,9 +813,10 @@ return function(helpers)
     end
     if not target then return end
     local current = not w.registrationSeen or seat.key == w.runnerKey
-    if inRunnerCar(seat, w.runnerId) and current and (target == "seated-runner-car" or seat.key ~= w.seatedKey) then
+    local settled = target == "seated-runner-car" or ctx.t - w.events[#w.events].at >= REPLACE_SETTLE
+    if inRunnerCar(seat, w.runnerId) and current and settled then
       if target == "seated-runner-car" then
-        w.seatedRunner, w.seatedEvents, w.seatedKey = true, #w.events, seat.key
+        w.seatedRunner, w.seatedEvents = true, #w.events
       else
         w.seatedNew = true
       end
@@ -950,14 +952,19 @@ return function(helpers)
       n.rerollSent = true
       return
     end
-    if p ~= "prep" then n.leftPrep = true end
     local id = seatedId()
-    if p == "prep" and id and (n.leftPrep or id ~= n.rerollFrom) then
+    if p == "prep" and id and n.setupAt and ctx.t - n.setupAt >= REPLACE_SETTLE then
       n.rerolled = true
-      ctx.note("New car placed: seated " .. tostring(n.rerollFrom) .. " before, " .. tostring(id) .. " now")
+      ctx.note("New car placed: round setup received after New car; seated " .. tostring(n.rerollFrom) .. " before, " .. tostring(id) .. " now")
       return true
     end
-  end, function(ctx) gap(ctx).normal.rerollSent = false end, function(ctx)
+  end, function(ctx)
+    local n = gap(ctx).normal
+    n.rerollSent, n.setupAt = false, nil
+    ctx.listen("cnr_roundSetup", function()
+      if n.rerollSent and not n.rerolled then n.setupAt = ctx.t end
+    end)
+  end, function(ctx)
     ctx.note("check 2 and 3b: the new car was not placed within a minute; GO is not sent and the round is stopped")
   end)
 
@@ -1141,10 +1148,17 @@ return function(helpers)
     local gt = gameplay_traffic
     local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     local switching = settings.getValue("trafficEnableSwitching") == true
-    if id and type(data) == "table" and data[id] ~= nil and switching then
+    local pool = g.c3a.aiPool
+    if id and switching and id ~= g.c3a.startSeat and pool[id] then
       g.c3a.lobbyCar = id
-      ctx.note("check 3a precondition met: seated in traffic car " .. id .. " with trafficEnableSwitching on")
+      ctx.note("check 3a precondition met: switched from car " .. tostring(g.c3a.startSeat) .. " into AI traffic car " .. id ..
+        " with trafficEnableSwitching on")
       return true
+    end
+    if type(data) == "table" then
+      for vid, vehicle in pairs(data) do
+        if vid ~= id and type(vehicle) == "table" and vehicle.isAi == true then pool[vid] = true end
+      end
     end
     if switching and (g.nextSwitch == nil or ctx.t >= g.nextSwitch) then
       g.nextSwitch = ctx.t + SWITCH_EVERY
@@ -1156,11 +1170,15 @@ return function(helpers)
     end
   end, function(ctx)
     local g = gap(ctx)
+    g.c3a.startSeat, g.c3a.aiPool = seatedId(), {}
     if g.switchSaved == nil then
       local saved = settings.getValue("trafficEnableSwitching")
       g.switchSaved = {value = saved}
-      addRestore(g, "trafficEnableSwitching", function()
-        if settings.getValue("trafficEnableSwitching") ~= saved then settings.setValue("trafficEnableSwitching", saved) end
+      addRestore(g, "trafficEnableSwitching reminder", function()
+        if settings.getValue("trafficEnableSwitching") ~= saved then
+          ctx.note("trafficEnableSwitching is now " .. tostring(settings.getValue("trafficEnableSwitching")) .. " (it was " ..
+            tostring(saved) .. " before check 3a); change it back in the game settings if you want, the suite never writes your settings")
+        end
       end)
     end
     g.nextSwitch = nil
