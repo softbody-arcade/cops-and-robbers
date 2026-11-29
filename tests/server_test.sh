@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset SHA PLAYTEST ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN
+unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -213,6 +213,35 @@ grep -q 'PLAYTEST_KEEP requires PLAYTEST=1' "$tmp/out"
 if [[ -e $tmp/keep-alone || -e $PLAYTEST_LOG || -f $STATE/cnr-testserver ]]; then exit 1; fi
 if PLAYTEST=1 PLAYTEST_KEEP= ARCADE_BASE="$tmp/base" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'PLAYTEST_KEEP is empty' "$tmp/out"
+mkdir "$tmp/stale-suite" "$tmp/stale-clients" "$tmp/empty-keep"
+printf stale > "$tmp/stale-suite/old.lua"
+printf '{}' > "$tmp/stale-clients/old.clients.json"
+printf file > "$tmp/keep-file"
+for stale in "$tmp/stale-suite" "$tmp/stale-clients" "$tmp/keep-file"; do
+  if PLAYTEST=1 PLAYTEST_KEEP="$stale" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+  grep -q 'PLAYTEST_KEEP must be an empty or missing folder' "$tmp/out"
+  if [[ -f $STATE/cnr-testserver ]]; then exit 1; fi
+done
+[[ $(ls -A "$tmp/stale-suite") == old.lua ]]
+[[ $(ls -A "$tmp/stale-clients") == old.clients.json ]]
+PLAYTEST=1 PLAYTEST_KEEP="$tmp/empty-keep" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test
+grep -qx "$keep_a" "$tmp/empty-keep/COMMIT"
+scripts/server stop
+mkdir "$tmp/movebin"
+real_make=$(command -v make)
+cat > "$tmp/movebin/make" <<STUB
+#!/bin/bash
+if [[ -n \${MOVE_CMD:-} ]]; then eval "\$MOVE_CMD"; fi
+exec "$real_make" "\$@"
+STUB
+chmod +x "$tmp/movebin/make"
+archived=$(git --git-dir="$tmp/origin.git" rev-parse develop)
+[[ $archived != "$keep_b" ]]
+PATH="$tmp/movebin:$PATH" MOVE_CMD="git update-ref refs/remotes/origin/develop $keep_b" PLAYTEST=1 PLAYTEST_KEEP="$tmp/moved" ARCADE_BASE="$tmp/base" scripts/server start-test
+grep -qx "$archived" "$tmp/moved/COMMIT"
+if grep -q "$keep_b" "$tmp/moved/COMMIT"; then exit 1; fi
+[[ $(git rev-parse refs/remotes/origin/develop) == "$keep_b" ]]
+scripts/server stop
 git checkout -q develop
 if PLAYTEST=0 scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'PLAYTEST must be' "$tmp/out"
@@ -241,7 +270,7 @@ scripts/server stop
 if [[ -z ${ISOLATION_CHILD:-} ]]; then
   mkdir -p "$tmp/sentinel"
   printf untouched > "$tmp/sentinel/marker"
-  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
+  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
   [[ $(find "$tmp/sentinel" -type f | wc -l) == 1 ]]
   grep -qx untouched "$tmp/sentinel/marker"
 fi

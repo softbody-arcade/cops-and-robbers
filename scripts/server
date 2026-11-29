@@ -31,6 +31,9 @@ case ${1:-} in
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
     cd "$root"
+    if [[ ${PLAYTEST_KEEP+x} && -e $PLAYTEST_KEEP ]] && { [[ ! -d $PLAYTEST_KEEP ]] || [[ -n $(ls -A -- "$PLAYTEST_KEEP") ]]; }; then
+      echo "PLAYTEST_KEEP must be an empty or missing folder: $PLAYTEST_KEEP" >&2; exit 1
+    fi
     fetch_releases() {
       git fetch --quiet --force --prune --no-tags origin '+refs/heads/main:refs/cnr-server/main' '+refs/tags/v*:refs/cnr-server/tags/v*'
     }
@@ -55,9 +58,10 @@ case ${1:-} in
       git fetch --quiet origin develop
       ref=refs/remotes/origin/develop
     fi
+    commit=$(git rev-parse --verify --end-of-options "$ref^{commit}") || { echo 'Cannot resolve the snapshot commit.' >&2; exit 1; }
     snapshot=$(mktemp -d)
     trap 'rm -rf "$snapshot"' EXIT
-    git archive -- "$ref" | tar -xf - -C "$snapshot"
+    git archive -- "$commit" | tar -xf - -C "$snapshot"
     installed="$dir/Resources/Server/CopsAndRobbers/config.json"
     if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
     make -C "$snapshot" package
@@ -65,7 +69,6 @@ case ${1:-} in
       echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
     fi
     if [[ ${PLAYTEST:-0} == 1 && ${PLAYTEST_KEEP+x} ]]; then
-      commit=$(git rev-parse --verify --end-of-options "$ref^{commit}")
       mkdir -p "$PLAYTEST_KEEP"
       shopt -s nullglob
       kept=("$snapshot"/probes/playtest/suites/*.lua "$snapshot"/probes/playtest/suites/*.clients.json)

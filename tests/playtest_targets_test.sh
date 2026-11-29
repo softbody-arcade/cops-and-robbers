@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset SUITE SHA ARCADE_BASE PLAYTEST PLAYTEST_KEEP BEAMNG_USER
+unset SUITE SHA ARCADE_BASE PLAYTEST PLAYTEST_KEEP BEAMNG_USER MAKEFLAGS MFLAGS MAKEOVERRIDES
 root=$(cd "$(dirname "$0")/.." && pwd)
+self=$root/tests/$(basename "$0")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 base="$tmp/base"
@@ -121,4 +122,14 @@ for target in game playtest; do
   grep -q 'ServerConfig.toml' "$tmp/out"
   if [[ -e $rec/args ]]; then exit 1; fi
 done
+if [[ -z ${ISOLATION_CHILD:-} ]]; then
+  mkdir -p "$tmp/decoy/probes/playtest"
+  for tool in run clients; do
+    printf '#!/bin/bash\ntouch "%s/decoy-called"\n' "$tmp" > "$tmp/decoy/probes/playtest/$tool"
+    chmod +x "$tmp/decoy/probes/playtest/$tool"
+  done
+  printf 'outer:\n\tbash "%s"\n' "$self" > "$tmp/outer.mk"
+  env ISOLATION_CHILD=1 make -s -f "$tmp/outer.mk" outer ARCADE_BASE="$tmp/decoy" > "$tmp/outer.log" 2>&1
+  if [[ -e $tmp/decoy-called ]]; then exit 1; fi
+fi
 printf 'playtest target checks passed\n'
