@@ -28,6 +28,84 @@ function helpers.ask(name, question, timeout)
     onTimeout = function(ctx) ctx.skip(name, "no answer") end})
 end
 
+function helpers.on(role, step)
+  local wrapped = {}
+  for k, v in pairs(step) do wrapped[k] = v end
+  wrapped.role = role
+  wrapped.enter = function(ctx)
+    if ctx.role == role and step.enter then return step.enter(ctx) end
+  end
+  wrapped.poll = function(ctx)
+    if ctx.role ~= role or not step.poll then return true end
+    return step.poll(ctx)
+  end
+  if helperSteps[step] then helperSteps[wrapped] = true end
+  return wrapped
+end
+function helpers.request(name, kind, role, opts, timeout)
+  return helper(name, {timeout = timeout or 240, kind = kind, target = role, opts = opts, poll = function() return true end})
+end
+function helpers.waitFor(name, role, signal, timeout)
+  assert(type(timeout) == "number" and timeout > 0, "waitFor needs a positive timeout")
+  return helper(name, {timeout = timeout, poll = function(ctx) return ctx.signaled(role, signal) end})
+end
+function helpers.look(name, question)
+  assert(nonempty(question), "look needs a question")
+  return helper(name, {timeout = 15, question = question, look = true, poll = function() return true end})
+end
+function helpers.input(name, action)
+  return helper(name, {action = action, enter = function() end})
+end
+
+local function decodeJson(text)
+  local pos = 1
+  local function skip() pos = text:find("[^%s]", pos) or #text + 1 end
+  local value
+  local function str()
+    local close = assert(text:find('"', pos + 1, true), "unterminated string")
+    local out = text:sub(pos + 1, close - 1)
+    assert(not out:find("\\", 1, true), "escapes are not expected in declarations")
+    pos = close + 1
+    return out
+  end
+  function value()
+    skip()
+    local c = text:sub(pos, pos)
+    if c == "{" then
+      local obj = {}
+      pos = pos + 1
+      skip()
+      if text:sub(pos, pos) == "}" then pos = pos + 1 return obj end
+      while true do
+        skip()
+        assert(text:sub(pos, pos) == '"', "object key expected at " .. pos)
+        local key = str()
+        skip()
+        assert(text:sub(pos, pos) == ":", "colon expected at " .. pos)
+        pos = pos + 1
+        assert(obj[key] == nil, "duplicate key " .. key)
+        obj[key] = value()
+        skip()
+        local sep = text:sub(pos, pos)
+        pos = pos + 1
+        if sep == "}" then return obj end
+        assert(sep == ",", "comma expected at " .. (pos - 1))
+      end
+    elseif c == '"' then
+      return str()
+    elseif text:sub(pos, pos + 3) == "true" then
+      pos = pos + 4 return true
+    elseif text:sub(pos, pos + 4) == "false" then
+      pos = pos + 5 return false
+    end
+    error("unexpected JSON at " .. pos)
+  end
+  local result = value()
+  skip()
+  assert(pos > #text, "trailing JSON content")
+  return result
+end
+
 local function loadModule(name, env)
   local path = "probes/playtest/suites/" .. name .. ".lua"
   local chunk
@@ -58,7 +136,7 @@ local function loadSuite(name, env, ...)
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -73,6 +151,54 @@ for _, name in ipairs(suiteNames) do
   onDisk[name] = nil
 end
 assert(not next(onDisk), "suite file not covered by the shape checks: " .. tostring(next(onDisk)))
+
+local declarations = io.popen('ls probes/playtest/suites')
+local declared = 0
+for file in declarations:lines() do
+  local suite = file:match("^(.+)%.clients%.json$")
+  if suite then
+    declared = declared + 1
+    local handle = assert(io.open("probes/playtest/suites/" .. file))
+    local spec = decodeJson(handle:read("a"))
+    handle:close()
+    local lua = io.open("probes/playtest/suites/" .. suite .. ".lua")
+    assert(lua, file .. " has no suite next to it")
+    lua:close()
+    local own, extra = 0, 0
+    for role, value in pairs(spec) do
+      assert(role:match("^[a-z][a-z0-9_]*$"), file .. ": invalid role name " .. role)
+      if type(value) == "string" then value = {kind = value} end
+      assert(type(value) == "table", file .. ": role " .. role .. " must be a kind or an object")
+      for key in pairs(value) do
+        assert(key == "kind" or key == "late" or key == "start", file .. ": role " .. role .. " has unknown field " .. key)
+      end
+      assert(value.kind == "own" or value.kind == "extra", file .. ": role " .. role .. " has invalid kind")
+      assert(value.late == nil or type(value.late) == "boolean", file .. ": role " .. role .. " has invalid late")
+      assert(value.start == nil or (type(value.start) == "string" and value.start:match("^[%a_][%w_]*$")),
+        file .. ": role " .. role .. " has invalid start")
+      if value.kind == "own" then own = own + 1 else extra = extra + 1 end
+    end
+    assert(own == 1, file .. " needs exactly one own role")
+    assert(extra <= 2, file .. " has more than two extra roles")
+  end
+end
+declarations:close()
+assert(declared > 0, "no client declarations found")
+for _, bad in ipairs({'{"a": "own", "b": "own"}', '{"A": "own"}', '{"a": {"kind": "own", "late": "yes"}}',
+  '{"a": "own", "b": "extra", "c": "extra", "d": "extra"}', '{"a": {"kind": "guest"}}'}) do
+  local ok = pcall(function()
+    local spec, own, extra = decodeJson(bad), 0, 0
+    for role, value in pairs(spec) do
+      assert(role:match("^[a-z][a-z0-9_]*$"))
+      if type(value) == "string" then value = {kind = value} end
+      assert(value.kind == "own" or value.kind == "extra")
+      assert(value.late == nil or type(value.late) == "boolean")
+      if value.kind == "own" then own = own + 1 else extra = extra + 1 end
+    end
+    assert(own == 1 and extra <= 2)
+  end)
+  assert(not ok, "the declaration check must refuse " .. bad)
+end
 
 for _, name in ipairs(suiteNames) do
   local plain = {assert = true, error = true, ipairs = true, type = true, tostring = true}
@@ -1186,4 +1312,88 @@ start.enter(ctx)
 emit("cnr_notice", {msg = "first notice", tone = "warn"})
 emit("cnr_panelReply", {text = "later reply", tone = "info"})
 assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
+local roundCar
+local trafficStub = {roundCar = function(pid) assert(pid == 7, "own server id") return roundCar end}
+local ljEnv = setmetatable({MPConfig = {getNickname = function() return "Runner" end, getPlayerServerID = function() return 7 end},
+  require = function(name) if name == "copsAndRobbers/traffic" then return trafficStub end return require(name) end},
+  {__index = _G})
+local lj = loadSuite("cnr_83_latejoin", ljEnv)
+assert(lj.required and lj.required.you and lj.required.you[1] == "spectates the running round", "the late joiner's check is required")
+assert(lj.required.runner and lj.required.runner[1] == "round goes on undisturbed", "the round check is required")
+local function ljIndex(name)
+  for i, step in ipairs(lj) do if step.name == name then return i end end
+  error("missing step " .. name)
+end
+assert(lj[1].role == "you" and lj[1].enter, "the late joiner's first step installs its listener in one action")
+
+local function runPart(role, opts)
+  local results, listeners, signals = {}, {}, {}
+  local c = {role = role, state = {}, t = 100}
+  c.listen = function(event, fn) listeners[event] = fn end
+  c.pass = function(name, detail) results[#results + 1] = {kind = "pass", name = name, detail = detail} end
+  c.fail = function(name, detail) results[#results + 1] = {kind = "fail", name = name, detail = detail} end
+  c.note = function() end
+  c.send = function() end
+  c.signal = function(name) signals[name] = true end
+  c.signaled = function(who, name) return opts.signaled and opts.signaled(who, name) end
+  local stopAt = opts.stopAt
+  for index, step in ipairs(lj) do
+    if stopAt and step.name == stopAt then break end
+    local started = c.t
+    c.elapsed = function() return c.t - started end
+    if step.enter then step.enter(c) end
+    if index == 1 and opts.afterListen then opts.afterListen(listeners, c) end
+    local done, limit = false, step.timeout or 120
+    while not done do
+      done = step.poll and step.poll(c) or not step.poll
+      if done == "abort" then return results, signals, c end
+      if not done then
+        c.t = c.t + 0.5
+        if c.t - started > limit then
+          if step.onTimeout then step.onTimeout(c) end
+          done = true
+        end
+      end
+    end
+  end
+  return results, signals, c
+end
+local function verdict(results, name)
+  for _, row in ipairs(results) do if row.name == name then return row.kind, row.detail end end
+end
+
+roundCar = nil
+local results, signals = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "running", runnerId = 3}) end})
+assert(verdict(results, "spectates the running round") == "pass", "a spectate in the running phase on the first frame passes")
+assert(signals.observed, "the late joiner signals observed after its check")
+
+roundCar = "7-1"
+results = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "running"}) end})
+assert(verdict(results, "spectates the running round") == "fail", "owning a round car fails the check")
+
+roundCar = nil
+results = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "prep"}) end})
+assert(verdict(results, "spectates the running round") == "fail", "a spectate outside the running phase fails the check")
+
+results = runPart("you", {})
+assert(verdict(results, "spectates the running round") == "fail", "no spectate event fails the check")
+
+local late
+results = runPart("you", {afterListen = function(listeners, c) late = listeners.cnr_spectate end})
+assert(verdict(results, "spectates the running round") == "fail", "a spectate that never arrives within 60 s fails")
+
+local waitIndex = ljIndex("runner / wait until you observed")
+local endIndex = ljIndex("runner / end the round")
+assert(waitIndex < endIndex, "the runner waits for the late joiner before ending the round")
+local waitStep = lj[waitIndex]
+local seen = false
+local waitCtx = {role = "runner", state = {}, signaled = function(who, name) return seen and who == "you" and name == "observed" end}
+assert(not waitStep.poll(waitCtx), "the runner keeps the round going until the late joiner observed it")
+seen = true
+assert(waitStep.poll(waitCtx), "the runner continues once the late joiner observed")
+local copWait = lj[ljIndex("cop / wait until you observed")]
+assert(copWait.role == "cop" and copWait.timeout >= 600, "the cop stays in the round until the late joiner observed it")
+local joinStep = lj[ljIndex("runner / join you")]
+assert(joinStep.role == "runner" and joinStep.kind == "join" and joinStep.target == "you" and joinStep.timeout >= 330,
+  "the runner asks the conductor to join the late joiner, allowing for a restart through Steam")
 print("playtest suite shapes and regressions passed")
