@@ -37,6 +37,7 @@ cat > Makefile <<'STUB'
 package:
 	@test -z "$$FAIL_PACKAGE"
 	@pwd > "$$PACKAGE_MARKER"
+	@if [ -n "$$MAKE_SUITES" ]; then mkdir -p probes/playtest/suites; fi
 	mkdir -p dist/Server/CopsAndRobbers
 	cp server/CopsAndRobbers/config.json dist/Server/CopsAndRobbers/
 install-server: package
@@ -227,6 +228,28 @@ done
 PLAYTEST=1 PLAYTEST_KEEP="$tmp/empty-keep" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test
 grep -qx "$keep_a" "$tmp/empty-keep/COMMIT"
 scripts/server stop
+mkdir "$tmp/link-target"
+ln -s "$tmp/link-target" "$tmp/keep-link"
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-link" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP must be an empty or missing folder' "$tmp/out"
+if [[ -n $(ls -A "$tmp/link-target") || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if MAKE_SUITES=1 PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-nosuites" ARCADE_BASE="$tmp/base" SHA="$(git rev-parse v0.1.0^{commit})" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'no probes/playtest/suites' "$tmp/out"
+if [[ -e $tmp/keep-nosuites/COMMIT || -f $STATE/cnr-testserver ]]; then exit 1; fi
+mkdir -p "$tmp/outside/suites"
+printf evil > "$tmp/outside/suites/e.lua"
+git checkout -q -b linkprobes keepsuites
+git rm -rq probes/playtest
+mkdir -p probes
+mkdir -p probes
+ln -s "$tmp/outside" probes/playtest
+git add probes
+git commit -qm linkprobes
+link_commit=$(git rev-parse HEAD)
+git checkout -q keepsuites
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-linked" ARCADE_BASE="$tmp/base" SHA="$link_commit" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'symbolic link' "$tmp/out"
+if [[ -e $tmp/keep-linked/e.lua || -e $tmp/keep-linked/COMMIT || -f $STATE/cnr-testserver ]]; then exit 1; fi
 mkdir "$tmp/movebin"
 real_make=$(command -v make)
 cat > "$tmp/movebin/make" <<STUB
