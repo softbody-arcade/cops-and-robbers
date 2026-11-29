@@ -431,7 +431,7 @@ end
 
 return function(helpers, areas)
   if type(areas) ~= "table" then
-    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_mapchange)", 0)
+    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_mapchange)", 0)
   end
   local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance, lastSightState = lastSightState}
   local group = "preflight"
@@ -1184,7 +1184,7 @@ return function(helpers, areas)
     ask("saved layout", "In the BeamNG layout editor, enlarge the HUD and move and resize How to play. Save, close and reopen How to play: does it return to the saved rectangle?", "Resize and save the HUD layout, reopen How to play, and answer within ten minutes.", 600)
   end
 
-  areas_.sight = function()
+  areas_.daylight = function()
     group = "#12 daylight sight"
     settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = SIGHT_MAX, dayLength = "off", weatherChanges = false})
     when(noSpots, function()
@@ -1278,7 +1278,9 @@ return function(helpers, areas)
         ctx.check("wall sight", unseen, unseen and "cop human did not see the runner through the embankment"
           or "cop human saw the runner through the embankment")
       end)
+  end
 
+  areas_.night = function()
     group = "#12 night sight"
     settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false, weatherChanges = false})
     local function nightRound(fn)
@@ -1414,6 +1416,11 @@ return function(helpers, areas)
         watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
       end)
     end)
+  end
+
+  areas_.sight = function()
+    areas_.daylight()
+    areas_.night()
   end
 
   areas_.mapchange = function()

@@ -57,7 +57,7 @@ local function loadSuite(name, env, ...)
   return factory(helpers, ...)
 end
 
-local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_mapchange"}
+local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
 local suiteNames = {"cnr_all", "cnr_71"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
@@ -909,6 +909,16 @@ do
   assert(not c.state.autoHitchTried and #c.notes > 0, "missing coupler data is noted, not fatal")
   assert(hitchPoll.poll(c) and manual.active(c) == true, "missing coupler data falls back to the prompt")
 
+  do
+    local _, nightSet = names(loadSuite("cnr_night", setmetatable({}, {__index = _G})))
+    local _, sightSet = names(loadSuite("cnr_sight", setmetatable({}, {__index = _G})))
+    assert(nightSet["#12 night sight dark / measure night ranges"] and nightSet["#12 night sight lit / lit, lamps off: cop must see"],
+      "cnr_night runs the dark and the lit round")
+    for name in pairs(nightSet) do
+      assert(not name:find("daylight", 1, true), "cnr_night has no daylight steps: " .. name)
+      assert(sightSet[name], "every cnr_night step is also in cnr_sight: " .. name)
+    end
+  end
   for _, suite in ipairs({"cnr_sight", "cnr_weather", "cnr_helicopter", "cnr_all"}) do
     local _, set = names(loadSuite(suite, setmetatable({}, {__index = _G})))
     local wanted = {
