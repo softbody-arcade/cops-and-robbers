@@ -589,7 +589,7 @@ do
 
   local c = newCtx()
   assert(step("#12 daylight sight / stop on straight").active(c) == false, "no drive prompt on West Coast USA")
-  assert(step("#12 daylight sight / place at look-back spot").active(c) == true, "spot steps run on West Coast USA")
+  assert(step("#12 daylight sight look-back / place at look-back spot").active(c) == true, "spot steps run on West Coast USA")
   for _, name in ipairs({"#12 daylight sight / stop on straight", "#12 daylight sight / freeze AI", "#12 daylight sight / look back",
       "#12 daylight sight / side street", "#73 rain roof / rain under cover", "#12 helicopter at dusk / drive downtown",
       "#12 night sight / sample night ranges", "#12 night sight / night ranges"}) do
@@ -604,15 +604,15 @@ do
       "#12 night sight / sample night ranges", "#12 night sight / night ranges"}) do
     assert(step(name).active(c) == true, name .. " keeps its prompt on other levels")
   end
-  for _, name in ipairs({"#12 daylight sight / place at look-back spot", "#12 daylight sight / check wall sight",
-      "#73 rain roof / place at covered spot", "#12 helicopter at dusk / place at helicopter spot", "#12 night sight / measure night ranges"}) do
+  for _, name in ipairs({"#12 daylight sight look-back / place at look-back spot", "#12 daylight sight wall / check wall sight",
+      "#73 rain roof / place at covered spot", "#12 helicopter at dusk / place at helicopter spot", "#12 night sight dark / measure night ranges"}) do
     assert(step(name).active(c) == false, name .. " is skipped without spots")
   end
   local before = #teleports
   local gridCtx = newCtx()
   gridCtx.state.releaseSeen = true
-  step("#12 daylight sight / place at look-back spot").enter(gridCtx)
-  assert(#teleports == before and step("#12 daylight sight / place at look-back spot").poll(gridCtx) == true, "spot steps do nothing on another level")
+  step("#12 daylight sight look-back / place at look-back spot").enter(gridCtx)
+  assert(#teleports == before and step("#12 daylight sight look-back / place at look-back spot").poll(gridCtx) == true, "spot steps do nothing on another level")
   step("#12 daylight sight / freeze AI").enter(gridCtx)
   assert(#teleports == before + 1 and teleports[#teleports].obj == runnerCar, "the old freeze step still runs on another level")
   steps.cleanup(gridCtx)
@@ -620,9 +620,9 @@ do
   level = "/levels/west_coast_usa/info.json"
 
   c = newCtx()
-  start("#12 daylight sight / freeze all AI", c)
+  start("#12 daylight sight look-back / freeze all AI", c)
   assert(runnerCar.commands[1] == 'ai.setMode("disabled") controller.setFreeze(1)' and copCar.commands[1] == runnerCar.commands[1], "freeze all AI before placing")
-  start("#12 daylight sight / place at look-back spot", c)
+  start("#12 daylight sight look-back / place at look-back spot", c)
   assert(#teleports == 2 and teleports[1].obj == playerCar and teleports[2].obj == runnerCar, "place the player and the runner")
   assert(teleports[1].via == "set", "the player's car is moved without a vehicle reset, which the game would undo during a round")
   assert(teleports[2].via == "safe", "AI cars keep the safe teleport")
@@ -633,7 +633,7 @@ do
   assert(near(teleports[1].rot.x, lb.dx / norm) and near(teleports[1].rot.y, lb.dy / norm) and up.z == 1, "rotation follows the heading")
   assert(c.state.placed[1] == 1 and c.state.placed[2] == 201, "placed cars are tracked")
 
-  local settle = start("#12 daylight sight / settle at look-back spot", c)
+  local settle = start("#12 daylight sight look-back / settle at look-back spot", c)
   assert(settle.timeout == 30, "settle times out after 30 s")
   playerCar.speed = 5
   c.t = 0
@@ -649,7 +649,7 @@ do
   playerCar.speed = 0
   c.t = 2.1
   assert(settle.poll(c), "settled after a second below 0.3 m/s")
-  settle = start("#12 daylight sight / settle at look-back spot", c)
+  settle = start("#12 daylight sight look-back / settle at look-back spot", c)
   playerCar.speed = 25000
   c.t = 3
   assert(not settle.poll(c), "a garbage first reading never counts as moving or still")
@@ -659,14 +659,28 @@ do
   assert(not settle.poll(c))
   c.t = 5
   assert(settle.poll(c), "0.29 m/s counts as still")
+  do
+    local held = playerCar.pos
+    playerCar.pos = game.vec3(held.x + 900, held.y, held.z)
+    local pc = newCtx()
+    pc.state.placed, pc.state.placedTargets = c.state.placed, c.state.placedTargets
+    local held_settle = start("#12 daylight sight look-back / settle at look-back spot", pc)
+    playerCar.speed = 0
+    pc.t = 6
+    held_settle.poll(pc)
+    pc.t = 7.1
+    local ok, err = pcall(held_settle.poll, pc)
+    assert(not ok and tostring(err):find("placement did not hold", 1, true), "a car the game sent back fails the leg instead of passing quietly")
+    playerCar.pos = held
+  end
 
   c.t = 10
-  local stays = start("#12 daylight sight / AI stays put", c)
+  local stays = start("#12 daylight sight look-back / AI stays put", c)
   c.t = 12
   assert(not stays.poll(c), "watch the AI for three seconds")
   c.t = 13
   assert(stays.poll(c) and c.checks["AI stays put"] == true, "frozen AI stays put")
-  stays = start("#12 daylight sight / AI stays put", c)
+  stays = start("#12 daylight sight look-back / AI stays put", c)
   runnerCar.pos = game.vec3(runnerCar.pos.x + 2, runnerCar.pos.y, runnerCar.pos.z)
   c.t = 16
   assert(stays.poll(c) and c.checks["AI stays put"] == false, "an AI car that moves 2 m fails the check")
@@ -674,9 +688,9 @@ do
   local function sightLeg(label, rows, expected, before)
     local lc = newCtx()
     lc.state.sightRows = {before or "cnr_sight cop human: runner out of sight (54 m)"}
-    start("#12 daylight sight / mark " .. label .. " sight", lc)
+    start("#12 daylight sight " .. label .. " / mark " .. label .. " sight", lc)
     for _, row in ipairs(rows) do lc.state.sightRows[#lc.state.sightRows + 1] = row end
-    start("#12 daylight sight / check " .. label .. " sight", lc)
+    start("#12 daylight sight " .. label .. " / check " .. label .. " sight", lc)
     return lc.checks[expected]
   end
   local IN, OUT = "cnr_sight cop human: runner in sight (46 m)", "cnr_sight cop human: runner out of sight (54 m)"
@@ -698,7 +712,7 @@ do
     local originalSend = fakeGame.sendServer
     local savedExtensions = game.extensions
     game.extensions = {isExtensionLoaded = function() return false end, load = function() end, unload = function() end}
-    start("#12 daylight sight / record sight lines", rc)
+    start("#12 daylight sight look-back / record sight lines", rc)
     assert(fakeGame.sendServer ~= originalSend, "recording taps the game's sight report to the server")
     fakeGame.sendServer("cnr_sight", {seen = true})
     fakeGame.sendServer("cnr_sight", {seen = true})
@@ -720,16 +734,25 @@ do
     return indexOf(groupName .. " / " .. first) < indexOf(groupName .. " / " .. second)
   end
   assert(before("#12 daylight sight", "record sight lines", "go"), "daylight recording starts before GO, so earlier sight is known")
-  assert(before("#12 night sight", "record night sight lines", "go"), "night recording starts before GO, so earlier sight is known")
+  for _, leg in ipairs({"look-back", "side", "wall"}) do
+    local g = "#12 daylight sight " .. leg
+    assert(before(g, "practice prep", "go") and before(g, "record sight lines", "go") and before(g, "go", "place at " .. leg .. " spot")
+      and before(g, "place at " .. leg .. " spot", "stop round"), "each daylight leg runs in its own round: prep, recording, GO, placement, stop")
+  end
+  assert(before("#12 night sight dark", "go", "place at dark spot, lamps off") and before("#12 night sight lit", "go", "place at lit spot, lamps off"),
+    "the dark and the lit spot each get their own round")
+  assert(before("#73 rain roof open", "go", "place at open spot"), "the open rain spot gets its own round")
+  assert(before("#12 night sight", "record night sight lines", "go") and before("#12 night sight dark", "record night sight lines", "go")
+    and before("#12 night sight lit", "record night sight lines", "go"), "night recording starts before GO, so earlier sight is known")
   local lastState = steps.lastSightState
   assert(lastState({state = {sightRows = {"cnr_sight cop -10: runner in sight (125 m)"}}}, -10) == "in", "negative AI ids are read")
   assert(lastState({state = {sightRows = {"cnr_sight cop -10: runner in sight (125 m)", "cnr_sight cop -11: runner out of sight (9 m)"}}}, -10) == "in", "another cop's line does not count")
   assert(lastState({state = {sightRows = {"cnr_sight cop -1: runner in sight (125 m)"}}}, -10) == nil, "a prefix of another id does not count")
   assert(lastState({state = {sightRows = {"cnr_sight cop human: runner in sight (5 m)", "cnr_sight cop human: runner out of sight (5 m)"}}}, "human", 1) == "in", "state up to a row")
   c = newCtx()
-  start("#12 daylight sight / place at side spot", c)
+  start("#12 daylight sight side / place at side spot", c)
   assert(near(playerCar.pos.x, sd.x) and near(teleports[#teleports - 1].rot.x, spots.side.player.dx / math.sqrt(spots.side.player.dx ^ 2 + spots.side.player.dy ^ 2)), "turn the player 90 degrees at the side spot")
-  start("#12 daylight sight / place at wall spot", c)
+  start("#12 daylight sight wall / place at wall spot", c)
   assert(near(playerCar.pos.x, spots.wall.player.x) and near(runnerCar.pos.x, spots.wall.runner.x), "place both at the wall spot")
 
   c = newCtx()
@@ -737,11 +760,11 @@ do
   assert(near(playerCar.pos.x, spots.rainCovered.x) and near(playerCar.pos.z, spots.rainCovered.z), "place the player at the covered spot")
   start("#73 rain roof / check roof overhead", c)
   assert(c.checks["under a roof"] == true and roofedPos == playerCar.pos, "roofedAt is true at the covered spot")
-  start("#73 rain roof / place at open spot", c)
-  start("#73 rain roof / check open sky", c)
+  start("#73 rain roof open / place at open spot", c)
+  start("#73 rain roof open / check open sky", c)
   assert(c.checks["open sky"] == true, "roofedAt is false at the open spot")
   assert(step("#73 rain roof / rain quiet under cover").question == "Is the rain quiet here?" and
-    step("#73 rain roof / rain back in the open").question == "Does the rain come back?", "rain questions")
+    step("#73 rain roof open / rain back in the open").question == "Does the rain come back?", "rain questions")
 
   c = newCtx()
   local commandsBefore, copCommandsBefore = #runnerCar.commands, #copCar.commands
@@ -766,10 +789,10 @@ do
     return nc
   end
   c = nightCtx()
-  start("#12 night sight / measure night ranges", c)
+  start("#12 night sight dark / measure night ranges", c)
   assert(c.state.night and c.state.night.distance == 125 and c.state.night.copId == 2, "choose the cop distance")
-  assert(step("#12 night sight / place at dark spot, lamps off").active(c), "night steps run when a distance exists")
-  start("#12 night sight / place at dark spot, lamps off", c)
+  assert(step("#12 night sight dark / place at dark spot, lamps off").active(c), "night steps run when a distance exists")
+  start("#12 night sight dark / place at dark spot, lamps off", c)
   local dk = spots.nightDark
   local copDistance = flat(copCar.pos, playerCar.pos)
   assert(near(playerCar.pos.x, dk.x) and math.abs(copDistance - 125) < 0.01, "cop 125 m from the runner")
@@ -778,67 +801,70 @@ do
   assert(near(teleports[#teleports].rot.x, -dk.dx / dn) and near(teleports[#teleports].rot.y, -dk.dy / dn), "cop faces the runner")
   assert(playerCar.commands[1] == "electrics.setLightsState(0)", "lamps off in the dark")
   c.state.sightRows = {}
-  local off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  local off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.t = 4
   assert(not off.poll(c), "watch for five seconds")
   c.t = 5
   assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == true, "no sight in the dark without lamps")
   c.state.sightRows = {}
-  off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
   c.t = 6
   assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == false, "sight in the dark fails the check")
   c.state.sightRows = {"cnr_sight cop 7: runner in sight (50 m)"}
   c.t = 10
-  off = start("#12 night sight / dark, lamps off: cop must not see", c)
+  off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.t = 15
   assert(off.poll(c) and c.checks["dark, lamps off: cop out of sight"] == true, "another cop's sight line does not count")
-  start("#12 night sight / lamps on in the dark", c)
+  start("#12 night sight dark / lamps on in the dark", c)
   assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(1)", "lamps on")
   c.state.sightRows = {}
-  local on = start("#12 night sight / dark, lamps on: cop must see", c)
+  local on = start("#12 night sight dark / dark, lamps on: cop must see", c)
   c.t = 16
   assert(not on.poll(c), "keep waiting for sight")
   c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
   assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == true, "lamps on reveal the runner")
-  on = start("#12 night sight / dark, lamps on: cop must see", c)
+  on = start("#12 night sight dark / dark, lamps on: cop must see", c)
   c.state.sightRows = {"cnr_sight cop 2: runner out of sight (125 m)"}
   c.t = 25
   assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == false, "no sight within five seconds fails")
-  start("#12 night sight / lamps off again", c)
-  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off again")
-  local lose = start("#12 night sight / cop loses sight", c)
-  c.state.sightRows = {"cnr_sight cop 2: runner in sight (125 m)"}
-  c.t = 30
-  assert(not lose.poll(c), "wait for the cop to lose sight")
-  c.state.sightRows[2] = "cnr_sight cop 2: runner out of sight (125 m)"
-  assert(lose.poll(c), "continue once the cop lost sight")
-  start("#12 night sight / move to lit spot", c)
+  start("#12 night sight dark / lamps off", c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off at the end of the dark round")
+  assert(step("#12 night sight lit / pick the cop").active(c), "the lit round runs when a distance exists")
+  start("#12 night sight lit / pick the cop", c)
+  assert(c.state.night.copId == 2 and c.state.night.copVehicleId == 202, "the lit round picks the cop again")
+  start("#12 night sight lit / place at lit spot, lamps off", c)
   local lit = spots.nightLit
   assert(near(playerCar.pos.x, lit.x) and math.abs(flat(copCar.pos, playerCar.pos) - 125) < 0.01, "cop 125 m from the runner at the lit spot")
-  c.state.sightRows = {}
-  local litStep = start("#12 night sight / lit, lamps off: cop must see", c)
-  c.state.sightRows[1] = "cnr_sight cop 2: runner in sight (125 m)"
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off under the lamp")
+  c.state.sightRows = {"cnr_sight cop 2: runner in sight (60 m)"}
+  local waitOut = start("#12 night sight lit / wait until the cop lost sight", c)
+  c.t = c.started + 1
+  assert(not waitOut.poll(c), "wait while the cop still sees the runner from before the move")
+  c.state.sightRows[2] = "cnr_sight cop 2: runner out of sight (125 m)"
+  assert(waitOut.poll(c), "continue once the cop lost sight")
+  local litStep = start("#12 night sight lit / lit, lamps off: cop must see", c)
+  c.state.sightRows[3] = "cnr_sight cop 2: runner in sight (125 m)"
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == true, "a streetlight reveals the runner")
-  lose = start("#12 night sight / cop loses sight", c)
   c.state.sightRows = {"cnr_sight cop 2: runner in sight (125 m)"}
+  waitOut = start("#12 night sight lit / wait until the cop lost sight", c)
   c.t = c.started + 11
-  assert(lose.poll(c), "stop waiting after ten seconds")
+  assert(waitOut.poll(c), "stop waiting after ten seconds")
   c.checks["lit, lamps off: cop in sight"] = nil
-  litStep = start("#12 night sight / lit, lamps off: cop must see", c)
+  litStep = start("#12 night sight lit / lit, lamps off: cop must see", c)
   c.t = c.t + 1
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == nil and c.skips["lit, lamps off: cop in sight"],
     "a cop that never lost sight makes the lit check a skip, not a pass")
 
   c = nightCtx()
   lampBonus = 0
-  start("#12 night sight / measure night ranges", c)
+  start("#12 night sight dark / measure night ranges", c)
   assert(c.state.night == nil and c.skips["night sight checks"] and c.skips["night sight checks"]:find("no gap", 1, true), "no gap: recorded as a skip")
-  assert(step("#12 night sight / place at dark spot, lamps off").active(c) == false, "night steps are skipped without a gap")
+  assert(step("#12 night sight dark / place at dark spot, lamps off").active(c) == false, "night steps are skipped without a gap")
   lampBonus = 50
   c = nightCtx()
   blocked = true
-  start("#12 night sight / measure night ranges", c)
+  start("#12 night sight dark / measure night ranges", c)
   assert(c.state.night == nil and c.skips["night sight checks"] and c.skips["night sight checks"]:find("blocked", 1, true), "blocked line of sight: recorded as a skip")
   blocked = false
 
@@ -879,11 +905,11 @@ do
   for _, suite in ipairs({"cnr_sight", "cnr_weather", "cnr_helicopter", "cnr_all"}) do
     local _, set = names(loadSuite(suite, setmetatable({}, {__index = _G})))
     local wanted = {
-      cnr_sight = {"#12 daylight sight / place at look-back spot", "#12 daylight sight / AI stays put", "#12 night sight / measure night ranges", "#12 night sight / lit, lamps off: cop must see"},
-      cnr_weather = {"#73 rain roof / place at covered spot", "#73 rain roof / rain back in the open"},
+      cnr_sight = {"#12 daylight sight look-back / place at look-back spot", "#12 daylight sight look-back / AI stays put", "#12 night sight dark / measure night ranges", "#12 night sight lit / lit, lamps off: cop must see"},
+      cnr_weather = {"#73 rain roof / place at covered spot", "#73 rain roof open / rain back in the open"},
       cnr_helicopter = {"#12 helicopter at dusk / place at helicopter spot"},
-      cnr_all = {"#12 daylight sight / check wall sight", "#73 rain roof / check open sky", "#12 helicopter at dusk / place at helicopter spot",
-        "#12 night sight / dark, lamps on: cop must see", "#12 spectating with a rig / rig hitched automatically"},
+      cnr_all = {"#12 daylight sight wall / check wall sight", "#73 rain roof open / check open sky", "#12 helicopter at dusk / place at helicopter spot",
+        "#12 night sight dark / dark, lamps on: cop must see", "#12 spectating with a rig / rig hitched automatically"},
     }
     for _, name in ipairs(wanted[suite]) do assert(set[name], suite .. " is missing " .. name) end
   end
