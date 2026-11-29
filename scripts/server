@@ -31,6 +31,9 @@ case ${1:-} in
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
     cd "$root"
+    if [[ ${PLAYTEST_KEEP+x} && $PLAYTEST_KEEP == */ ]]; then
+      echo "PLAYTEST_KEEP must not end in a slash: $PLAYTEST_KEEP" >&2; exit 1
+    fi
     if [[ ${PLAYTEST_KEEP+x} ]] && [[ -e $PLAYTEST_KEEP || -L $PLAYTEST_KEEP ]]; then
       keep_listing=
       if [[ -L $PLAYTEST_KEEP || ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; then

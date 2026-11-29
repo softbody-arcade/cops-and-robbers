@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN
+unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -232,6 +232,9 @@ mkdir "$tmp/link-target"
 ln -s "$tmp/link-target" "$tmp/keep-link"
 if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-link" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'PLAYTEST_KEEP must be an empty or missing folder' "$tmp/out"
+if [[ -n $(ls -A "$tmp/link-target") || -f $STATE/cnr-testserver ]]; then exit 1; fi
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-link/" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'PLAYTEST_KEEP must not end in a slash' "$tmp/out"
 if [[ -n $(ls -A "$tmp/link-target") || -f $STATE/cnr-testserver ]]; then exit 1; fi
 if MAKE_SUITES=1 PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep-nosuites" ARCADE_BASE="$tmp/base" SHA="$(git rev-parse v0.1.0^{commit})" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'no probes/playtest/suites' "$tmp/out"
