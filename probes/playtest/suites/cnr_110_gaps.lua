@@ -1,7 +1,11 @@
 local PRESS_SECONDS = 5
+local BASELINE_SECONDS = 5
 local PATCH_SECONDS = 25
 local HOLD_SECONDS = 8
 local AFTER_SECONDS = 2
+local CLEANUP_WINDOW = 3
+local END_READ_SECONDS = 5
+local END_SECONDS = 40
 
 local EXPRESSIONS = {signal = "electrics.values.lightbar or 0", orig = "cnrOrig ~= nil"}
 
@@ -14,7 +18,7 @@ end
 local function gap(ctx)
   local s = ctx.state
   if not s.gap then
-    s.gap = {restore = {}, reads = {}, changed = {}, c1 = {}, c3a = {}, c4 = {}, watch = {}}
+    s.gap = {restore = {}, reads = {}, changed = {}, c1 = {}, c3a = {}, c4 = {}, normal = {}, watch = {}}
   end
   return s.gap
 end
@@ -39,6 +43,12 @@ end
 
 local function exists(id)
   return id ~= nil and be:getObjectByID(id) ~= nil
+end
+
+local function isOwn(id)
+  local mp = MPVehicleGE
+  if id and mp and mp.isOwn then return mp.isOwn(id) == true end
+  return false
 end
 
 local function request(ctx, id, key, what)
@@ -102,32 +112,34 @@ local function ownCount()
   return n
 end
 
-local function inRoundCar(id, runnerId)
-  if id == nil then return false end
-  local ok, found = pcall(function()
+local function roundCarOf(id)
+  if id == nil then return nil, false end
+  local ok, owner, current = pcall(function()
     for key, vehicle in pairs(MPVehicleGE.getVehicles()) do
       if tonumber(vehicle.gameVehicleID) == id then
-        local owner = tostring(key):match("^(%d+)%-")
-        local round = owner and require("copsAndRobbers/traffic").roundCarOwners()[owner]
-        return round == key and (runnerId == nil or tostring(runnerId) == owner)
+        local who = tostring(key):match("^(%d+)%-")
+        return who, who ~= nil and require("copsAndRobbers/traffic").roundCarOwners()[who] == key
       end
     end
-    return false
+    return nil, false
   end)
-  return ok and found == true
+  if not ok then return nil, false end
+  return owner, current == true
 end
 
 local function sample(ctx)
-  local w = gap(ctx).watch
   local id = seatedId()
-  local own = false
-  local mp = MPVehicleGE
-  if id and mp and mp.isOwn then own = mp.isOwn(id) == true end
+  local owner, current = roundCarOf(id)
   local spectator = require("copsAndRobbers/spectator")
   return {
-    id = id, own = own, free = commands and commands.isFreeCamera and commands.isFreeCamera() == true or false,
-    spot = spectator.spot() ~= nil, inRound = not own and inRoundCar(id, w.runnerId), t = ctx.t,
+    id = id, own = isOwn(id), free = commands and commands.isFreeCamera and commands.isFreeCamera() == true or false,
+    spot = spectator.spot() ~= nil, owner = owner, round = current, t = ctx.t,
   }
+end
+
+local function inRunnerCar(s, runnerId)
+  return s ~= nil and runnerId ~= nil and s.id ~= nil and not s.own and not s.free and s.round == true and
+    s.owner == tostring(runnerId)
 end
 
 local function describeSeat(s)
@@ -163,11 +175,16 @@ return function(helpers)
   local function act(side, name, description, fn)
     return add(side, helpers.action(name, fn), description)
   end
-  local function pause(side, name, seconds, description)
-    return add(side, helpers.wait(name, seconds), description)
-  end
-  local function poll(side, name, timeout, description, fn, enter, onTimeout)
-    return add(side, {name = name, timeout = timeout, poll = fn, enter = enter, onTimeout = onTimeout}, description)
+  local function poll(side, name, timeout, description, fn, enter, onDeadline)
+    local function body(ctx)
+      local done = fn(ctx)
+      if done then return done end
+      if onDeadline and ctx.elapsed() >= timeout then
+        onDeadline(ctx)
+        return true
+      end
+    end
+    return add(side, {name = name, timeout = timeout, poll = body, enter = enter}, description)
   end
 
   local function settingsStep(name, description, valuesFn)
@@ -199,10 +216,11 @@ return function(helpers)
     end, function() sent = false end)
   end
 
-  local function practiceStep(name, description, role, key, ready)
+  local function practiceStep(name, description, role, key, ready, sameCarOk)
     local sent = false
     poll("first", name, 90, description, function(ctx)
       local g = gap(ctx)
+      local c = g[key]
       if ready and not ready(g) then return true end
       if not sent then
         if phase(ctx) ~= "idle" then return end
@@ -214,12 +232,13 @@ return function(helpers)
       end
       local p = phase(ctx)
       local id = seatedId()
-      if (p == "prep" or p == "ready") and id and id ~= g.lobbyId then
-        g[key].car = id
+      if (p == "prep" or p == "ready") and id and (sameCarOk or id ~= g.lobbyId) then
+        c.car = id
         return true
       end
     end, function() sent = false end, function(ctx)
       gap(ctx)[key].unplaced = true
+      ctx.note(name .. ": the round car was not placed within 90 seconds")
     end)
   end
 
@@ -227,7 +246,8 @@ return function(helpers)
     local sent, since = false, nil
     poll("first", name, 60 + (settle or 0), description, function(ctx)
       local g = gap(ctx)
-      if not g.round then return true end
+      local c = g[key]
+      if not g.round or c.unplaced then return true end
       local p, panel = phase(ctx), ctx.state.panel
       if (p == "prep" or p == "ready") and panel.can and panel.can.go and not panel.goBlocked and not sent then
         command(ctx, "go")
@@ -236,7 +256,8 @@ return function(helpers)
       if p == "running" then
         since = since or ctx.t
         if ctx.t - since >= (settle or 0) then
-          g[key].running = seatedId()
+          c.running, c.ran = seatedId(), true
+          if c.running then c.runningAlive = exists(c.running) end
           return true
         end
       end
@@ -244,31 +265,51 @@ return function(helpers)
   end
 
   local function endStep(label, description, key, after)
-    local sent = false
-    poll("first", label .. " / end round", 30, description, function(ctx)
+    local sent, idleAt = false, nil
+    poll("first", label .. " / end round", END_SECONDS, description, function(ctx)
       local g = gap(ctx)
+      local c = g[key]
       local p = phase(ctx)
-      if not sent and p == "running" then
-        command(ctx, "end")
-        sent = true
+      if p == nil then return end
+      if p ~= "idle" then
+        c.lastSeat = seatedId()
+        if not sent then
+          if p == "running" then
+            command(ctx, "end")
+            sent = true
+          elseif not c.ran then
+            command(ctx, "stop")
+            sent = true
+          end
+        end
         return
       end
-      if p == "idle" then
+      if not idleAt then
+        idleAt = ctx.t
         g.round = nil
-        g[key].endAt = g[key].endAt or ctx.t
-        if after then return after(ctx, g) end
-        return true
+        c.endAt = c.endAt or ctx.t
+        c.ended = c.ran == true
       end
-    end, function() sent = false end)
+      if after and c.ended then
+        if after(ctx, g) == true then return true end
+        if ctx.t - idleAt >= END_READ_SECONDS or ctx.elapsed() >= END_SECONDS then
+          c.endReadMissing = true
+          return true
+        end
+        return
+      end
+      return true
+    end, function() sent, idleAt = false, nil end)
   end
 
   act(nil, "setup / client", "Reading which client this is and installing the reply hook for vehicle queries.", function(ctx)
     local g = gap(ctx)
     ctx.note("gap suite running on the " .. client() .. " client")
+    local original = rawget(_G, "cnr110Reply")
     _G.cnr110Reply = function(id, key, value)
       g.reads[key] = {id = id, value = value}
     end
-    addRestore(g, "reply hook", function() _G.cnr110Reply = nil end)
+    addRestore(g, "reply hook", function() _G.cnr110Reply = original end)
   end)
 
   poll("first", "setup / panel", 15, "Opening the host panel and checking that the server is idle, within 15 seconds.", function(ctx)
@@ -329,35 +370,41 @@ return function(helpers)
       return true
     end
   end, function(ctx) gap(ctx).roundSent = false end, function(ctx)
+    gap(ctx).normal.unplaced = true
     ctx.note("check 2 and 3b inconclusive: the normal round did not reach preparation (it needs the second client as a participant)")
   end)
 
   poll("second", "check 2 / watch the round", 900, "Cycle to the runner's car as a late joiner and stay seated there until the round ends. This client samples its seat every frame.", function(ctx)
-    local w = gap(ctx).watch
+    local g = gap(ctx)
+    local w = g.watch
     w.cur = sample(ctx)
-    for _, call in ipairs(gap(ctx).removeCalls or {}) do
+    w.sampledTo = ctx.t
+    for _, call in ipairs(g.removeCalls or {}) do
       if call.own ~= true and call.exists2 == nil and ctx.t - call.at >= AFTER_SECONDS then
         call.exists2 = exists(call.id)
       end
     end
-    if w.endAt and not w.after and ctx.t - w.endAt >= AFTER_SECONDS then
-      w.after = w.cur
-      for _, call in ipairs(gap(ctx).removeCalls or {}) do
-        if call.own ~= true and call.exists2 == nil then call.exists2 = exists(call.id) end
-      end
-      return true
+    if w.endAt and not w.after and ctx.t > w.endAt then w.after = w.cur end
+    if not w.after then return end
+    for _, call in ipairs(g.removeCalls or {}) do
+      if call.own ~= true and call.exists2 == nil then return end
     end
+    return true
   end, function(ctx)
-    local w = {events = {}, ownAtEntry = ownCount()}
+    local w = {events = {}}
     gap(ctx).watch = w
     ctx.listen("cnr_spectate", function(data)
       local d = data
       if type(d) == "string" and jsonDecode then d = jsonDecode(d) end
       d = type(d) == "table" and d or {}
-      w.runnerId = d.runnerId or w.runnerId
       local n = ownCount()
+      local event = {at = ctx.t, phase = d.phase, runnerId = d.runnerId, before = w.cur, own = n}
+      w.events[#w.events + 1] = event
+      if d.runnerId ~= nil then w.runnerId = d.runnerId end
       if n > 0 then w.ownSeen = true end
-      w.events[#w.events + 1] = {at = ctx.t, before = w.cur, own = n}
+      if #w.events > 1 and not w.repick and d.phase == "prep" and inRunnerCar(w.cur, d.runnerId) then
+        w.repick = event
+      end
     end)
     ctx.listen("cnr_roundEnd", function()
       w.endAt = w.endAt or ctx.t
@@ -366,69 +413,89 @@ return function(helpers)
     say(ctx, "Cycle to the runner's car and stay in it")
   end, function(ctx)
     gap(ctx).watch.timedOut = true
+    ctx.note("check 2 and 3b inconclusive: the round end was not observed on this client within 15 minutes")
   end)
 
-  poll("first", "check 3b / New car", 600, "When the second client is watching your round car as a late joiner, press New car in the host panel. The suite waits up to ten minutes for your car to change.", function(ctx)
+  poll("first", "check 3b / New car", 600, "When the second client watches your round car as a late joiner, press New car in the host panel, then press it a second time once the second client has cycled into your new car. The suite waits up to ten minutes.", function(ctx)
     local g = gap(ctx)
     if not g.normalRound then return true end
     local id = seatedId()
-    if id and id ~= g.normalFrom then
-      ctx.note("check 3b: New car pressed, round car " .. tostring(g.normalFrom) .. " -> " .. tostring(id))
-      g.reroll = true
-      return true
+    if id and id ~= g.rerollFrom then
+      g.rerollFrom = id
+      g.rerolls = (g.rerolls or 0) + 1
+      ctx.note("check 3b: New car press " .. g.rerolls .. ", round car " .. tostring(id))
+      if g.rerolls >= 2 then return true end
+      return
     end
   end, function(ctx)
-    if gap(ctx).normalRound then say(ctx, "Press New car once the second client watches your car") end
+    local g = gap(ctx)
+    g.rerollFrom, g.rerolls = nil, 0
+    if g.normalRound then
+      g.rerollFrom = seatedId()
+      say(ctx, "Press New car once the second client watches your car, then once more after it cycled into the new car")
+    end
   end, function(ctx)
-    ctx.note("check 3b inconclusive on this client: New car was not pressed within ten minutes")
+    ctx.note("check 3b inconclusive on this client: New car was not pressed twice within ten minutes")
   end)
 
   goStep("round / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "normal")
-  pause("first", "round / hold", HOLD_SECONDS, "Holding the round for a few seconds so the second client samples its seat before the end.")
-  endStep("round", "Ending the round and waiting up to 30 seconds for the server to return to idle.", "normal")
+  poll("first", "round / hold", HOLD_SECONDS + 10, "Holding the round for a few seconds so the second client samples its seat before the end.", function(ctx)
+    if not gap(ctx).normal.ran then return true end
+    return ctx.elapsed() >= HOLD_SECONDS
+  end)
+  endStep("round", "Ending the round and waiting up to 40 seconds for the server to return to idle.", "normal")
 
   act("second", "check 2 / observe", "Checking where the late joiner sits after the round.", function(ctx)
     local w = gap(ctx).watch
-    if not w.after or not w.beforeEnd then
-      ctx.note("check 2 inconclusive: the round end was not observed on this client")
-      return
+    local reasons = {}
+    if #(w.events or {}) == 0 then
+      reasons[#reasons + 1] = "no cnr_spectate was seen, so spectator entry is unobserved"
+    else
+      local first = w.events[1]
+      if first.own ~= 0 or w.ownSeen then
+        reasons[#reasons + 1] = "getOwnMap() was not empty at spectator entry, so the late joiner has a car to park"
+      end
     end
-    local before, reasons = w.beforeEnd, {}
-    if w.ownAtEntry ~= 0 or w.ownSeen then
-      reasons[#reasons + 1] = "getOwnMap() was not empty at spectator entry, so the late joiner has a car to park"
+    if not w.repick then
+      reasons[#reasons + 1] = "no New car re-pick was confirmed (a cnr_spectate in phase prep after the entry, while seated in the runner's car)"
     end
-    if before.spot then
-      reasons[#reasons + 1] = "spectator.spot() was set before round end, so a parked car would re-seat the player"
-    end
-    if not (before.id and before.inRound and not before.free) then
-      reasons[#reasons + 1] = "the seat before round end was not the runner's current round car (" .. describeSeat(before) ..
-        ", in a round car: " .. tostring(before.inRound) .. ")"
+    if not (w.endAt and w.after and w.beforeEnd) then
+      reasons[#reasons + 1] = "the round end was not observed on this client"
+    else
+      local before = w.beforeEnd
+      if before.spot then
+        reasons[#reasons + 1] = "spectator.spot() was set before round end, so a parked car would re-seat the player"
+      end
+      if not inRunnerCar(before, w.runnerId) then
+        reasons[#reasons + 1] = "the seat before round end was not the runner's current round car (" .. describeSeat(before) ..
+          ", runner " .. tostring(w.runnerId) .. ", owner " .. tostring(before.owner) .. ", current round car " .. tostring(before.round) .. ")"
+      end
     end
     if #reasons > 0 then
       ctx.note("check 2 inconclusive: " .. table.concat(reasons, "; "))
       return
     end
-    local after = w.after
+    local before, after = w.beforeEnd, w.after
     local seatedElsewhere = after.id ~= nil and not after.own and not after.free
     ctx.check("check 2 seat after the round", not seatedElsewhere,
-      "precondition: no own car, no parked car, seated in runner's car " .. before.id .. " before the end; observation " ..
-      AFTER_SECONDS .. " s after round end: " .. describeSeat(after))
+      "precondition: no own car at entry, re-pick confirmed, no parked car, seated in runner's current car " .. before.id ..
+      " before the end; observation at the first sample after the round end: " .. describeSeat(after))
   end)
 
   act("second", "check 3b / observe", "Checking whether removeTraffic was called on another player's car.", function(ctx)
     local g = gap(ctx)
-    local w, repick = g.watch, nil
-    for _, event in ipairs(w.events or {}) do
-      local b = event.before
-      if not repick and b and b.id and b.inRound and not b.free then repick = event end
-    end
+    local w, repick = g.watch, g.watch.repick
     if not repick then
-      ctx.note("check 3b inconclusive: no cnr_spectate arrived while seated in the runner's car (the late joiner did not cycle to it before New car, or New car was not pressed)")
+      ctx.note("check 3b inconclusive: no confirmed New car re-pick (a cnr_spectate in phase prep after the entry, seen while seated in the runner's car)")
+      return
+    end
+    if (w.sampledTo or 0) < repick.at + CLEANUP_WINDOW then
+      ctx.note("check 3b inconclusive: the round ended before the re-pick's cleanup window of " .. CLEANUP_WINDOW .. " s closed")
       return
     end
     local targets, nonOwn, unknown = {}, {}, false
     for _, call in ipairs(g.removeCalls or {}) do
-      if call.at >= repick.at then
+      if call.at >= repick.at and call.at <= repick.at + CLEANUP_WINDOW then
         targets[#targets + 1] = tostring(call.id) .. " own=" .. tostring(call.own)
         if call.own == nil then unknown = true elseif call.own == false then nonOwn[#nonOwn + 1] = call end
       end
@@ -440,34 +507,61 @@ return function(helpers)
     local survivors = {}
     for _, call in ipairs(nonOwn) do survivors[#survivors + 1] = tostring(call.id) .. " exists " .. AFTER_SECONDS .. " s later=" .. tostring(call.exists2) end
     ctx.check("check 3b removeTraffic targets", #nonOwn == 0,
-      "precondition: re-pick seen while seated in runner's car " .. tostring(repick.before.id) .. "; observation: " ..
-      (#targets > 0 and table.concat(targets, ", ") or "no removeTraffic call") ..
+      "precondition: re-pick confirmed while seated in runner's car " .. tostring(repick.before.id) .. "; observation within " ..
+      CLEANUP_WINDOW .. " s of the re-pick: " .. (#targets > 0 and table.concat(targets, ", ") or "no removeTraffic call") ..
       (#nonOwn > 0 and "; another player's car was targeted (" .. table.concat(survivors, ", ") .. ")" or ""))
   end)
 
   practiceStep("check 1 / practice as runner", "Starting a runner practice and waiting up to 90 seconds for your placed round car.", "runner", "c1")
   goStep("check 1 / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c1")
 
+  poll("first", "check 1 / baseline", BASELINE_SECONDS, "Reading the light-bar signal on your placed car before asking you to press anything; it must be 0.", function(ctx)
+    local g = gap(ctx)
+    local c = g.c1
+    if not c.car or not c.ran then return true end
+    local r = reading(ctx, "base", c.car)
+    if r and not r.unusable and tonumber(r.value) then
+      if tonumber(r.value) == 0 then
+        c.baseline = 0
+      else
+        c.unmet = "the signal already read " .. tostring(r.value) .. " on car " .. c.car .. " before the key was pressed"
+      end
+      return true
+    end
+    if ctx.t >= (c.nextAt or 0) then
+      c.nextAt = ctx.t + 0.5
+      request(ctx, c.car, "base", "signal")
+    end
+  end, function(ctx)
+    gap(ctx).c1.nextAt = nil
+  end, function(ctx)
+    gap(ctx).c1.unmet = "no baseline reading arrived from car " .. tostring(gap(ctx).c1.car)
+  end)
+
   poll("first", "check 1 / press the light-bar key", PRESS_SECONDS, "Press your own light-bar key now. You have five seconds.", function(ctx)
     local g = gap(ctx)
     local c = g.c1
-    if not c.car then return true end
+    if c.baseline ~= 0 then return true end
     local r = reading(ctx, "press", c.car)
-    if r and not r.unusable and tonumber(r.value) and tonumber(r.value) > 0 then
-      c.met = true
-      ctx.note("check 1 precondition met: signal " .. tostring(r.value) .. " on car " .. c.car)
-      return true
+    if r and not r.unusable and tonumber(r.value) then
+      c.lastSignal = r.value
+      if tonumber(r.value) > 0 then
+        c.met = true
+        ctx.note("check 1 precondition met: signal " .. tostring(r.value) .. " on car " .. c.car .. " after a baseline of 0")
+        return true
+      end
     end
     if ctx.t >= (c.nextAt or 0) then
       c.nextAt = ctx.t + 0.5
       request(ctx, c.car, "press", "signal")
     end
   end, function(ctx)
-    gap(ctx).c1.nextAt = nil
-    say(ctx, "Press your light-bar key now")
+    local c = gap(ctx).c1
+    c.nextAt = nil
+    if c.baseline == 0 then say(ctx, "Press your light-bar key now") end
   end, function(ctx)
-    local r = gap(ctx).reads.press
-    gap(ctx).c1.lastSignal = r and r.value
+    local c = gap(ctx).c1
+    c.unmet = LIGHT_BAR_UNMET .. (c.lastSignal and "; last signal " .. tostring(c.lastSignal) or "")
   end)
 
   endStep("check 1", "Ending the round and reading the light-bar signal on the same car.", "c1", function(ctx, g)
@@ -487,7 +581,11 @@ return function(helpers)
     local g = gap(ctx)
     local c = g.c1
     if not c.met then
-      ctx.note("check 1 inconclusive: " .. LIGHT_BAR_UNMET .. (c.lastSignal and "; last signal " .. tostring(c.lastSignal) or ""))
+      ctx.note("check 1 inconclusive: " .. (c.unmet or LIGHT_BAR_UNMET))
+      return true
+    end
+    if not c.ended then
+      ctx.note("check 1 inconclusive: the round end was not confirmed")
       return true
     end
     if type(c.atEnd) ~= "number" then
@@ -506,7 +604,7 @@ return function(helpers)
       return true
     end
     ctx.check("check 1 light bar after the round", c.atEnd == 0 and tonumber(r.value) == 0,
-      "precondition: signal above 0 on car " .. c.car .. " within " .. PRESS_SECONDS .. " s; observation: signal " ..
+      "precondition: signal 0 then above 0 on car " .. c.car .. " within " .. PRESS_SECONDS .. " s; observation: signal " ..
       tostring(c.atEnd) .. " at round end, " .. tostring(r.value) .. " " .. AFTER_SECONDS .. " s later")
     return true
   end, nil, function(ctx)
@@ -517,13 +615,13 @@ return function(helpers)
     return {trafficPerPlayer = 3}
   end)
 
-  poll("first", "check 3a / allow switching into traffic cars", 120, "Switch into a traffic car in the lobby (the suite turns lobby switching on). The suite waits up to two minutes.", function(ctx)
+  poll("first", "check 3a / switch into a traffic car", 120, "Turn on lobby traffic switching in the game settings yourself, then switch into a traffic car. The suite waits up to two minutes.", function(ctx)
     local g = gap(ctx)
     local id = seatedId()
     local data = gameplay_traffic.getTrafficData and gameplay_traffic.getTrafficData() or {}
-    if id and data[id] then
+    if id and data[id] and settings.getValue("trafficEnableSwitching") == true then
       g.c3a.lobbyCar = id
-      ctx.note("check 3a precondition met: seated in traffic car " .. id)
+      ctx.note("check 3a precondition met: seated in traffic car " .. id .. " with trafficEnableSwitching on")
       return true
     end
   end, function(ctx)
@@ -531,23 +629,19 @@ return function(helpers)
     if g.switchSaved == nil then
       local saved = settings.getValue("trafficEnableSwitching")
       g.switchSaved = {value = saved}
-      addRestore(g, "trafficEnableSwitching", function() settings.setValue("trafficEnableSwitching", saved) end)
+      addRestore(g, "trafficEnableSwitching", function()
+        if settings.getValue("trafficEnableSwitching") ~= saved then settings.setValue("trafficEnableSwitching", saved) end
+      end)
     end
-    settings.setValue("trafficEnableSwitching", true)
-    say(ctx, "Switch into a traffic car")
+    say(ctx, "Turn on traffic switching in the settings, then switch into a traffic car")
   end, function(ctx)
-    ctx.note("check 3a: no lobby traffic car was entered within two minutes")
+    ctx.note("check 3a inconclusive: no lobby traffic car was entered with traffic switching on within two minutes")
   end)
 
   local function lobbyCar(g) return g.c3a.lobbyCar ~= nil end
-  practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar)
+  practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar, true)
   goStep("check 3a / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c3a", 3)
-
-  endStep("check 3a", "Ending the round and noting whether the round car survived traffic start.", "c3a", function(ctx, g)
-    local c = g.c3a
-    if c.car and c.aliveRunning == nil then c.aliveRunning = exists(c.car) end
-    return true
-  end)
+  endStep("check 3a", "Ending the round and noting whether the round car survived traffic start.", "c3a")
 
   poll("first", "check 3a / observe", 15, "Checking that the round car still exists two seconds after the round ended.", function(ctx)
     local g = gap(ctx)
@@ -556,20 +650,26 @@ return function(helpers)
       ctx.note("check 3a inconclusive: no lobby traffic car was entered, so the protection could not be exercised")
       return true
     end
-    if not c.car then
-      ctx.note("check 3a inconclusive: the round car was not seen")
+    if not c.ran then
+      ctx.note("check 3a inconclusive: the round did not reach the running phase")
       return true
     end
-    if c.car ~= c.lobbyCar then
-      ctx.note("check 3a inconclusive: the round car " .. c.car .. " is not the lobby traffic car " .. c.lobbyCar .. ", so object reuse was not exercised")
+    if c.running ~= c.lobbyCar then
+      ctx.note("check 3a inconclusive: the round car " .. tostring(c.running) .. " is not the lobby traffic car " .. c.lobbyCar .. ", so object reuse was not exercised")
+      return true
+    end
+    if not c.ended then
+      ctx.note("check 3a inconclusive: the round end was not confirmed")
       return true
     end
     if ctx.t - (c.endAt or ctx.t) < AFTER_SECONDS then return end
-    local alive = exists(c.car)
-    ctx.check("check 3a round car survives traffic", alive and c.aliveRunning == true,
-      "precondition: seated in traffic car " .. c.lobbyCar .. " before the round and reused as round car; observation: exists after traffic start " ..
-      tostring(c.aliveRunning) .. ", exists " .. AFTER_SECONDS .. " s after round end " .. tostring(alive))
+    local alive = exists(c.lobbyCar)
+    ctx.check("check 3a round car survives traffic", alive and c.runningAlive == true,
+      "precondition: seated in traffic car " .. c.lobbyCar .. " before the round and reused as round car; observation: exists while traffic ran " ..
+      tostring(c.runningAlive) .. ", exists " .. AFTER_SECONDS .. " s after round end " .. tostring(alive))
     return true
+  end, nil, function(ctx)
+    ctx.note("check 3a inconclusive: the observation did not finish")
   end)
 
   practiceStep("check 4 / practice as cop", "Starting a cop practice and waiting up to 90 seconds for preparation.", "cop", "c4")
@@ -578,19 +678,25 @@ return function(helpers)
   poll("first", "check 4 / patch reading", PATCH_SECONDS, "Waiting for the recovery patch on your car to show up, up to 25 seconds. Do not switch cars yet.", function(ctx)
     local g = gap(ctx)
     local c = g.c4
-    if not g.round then return true end
+    if not g.round or not c.ran then return true end
     c.first = c.first or c.running or seatedId()
     local r = reading(ctx, "c4patch", c.first)
     if r and not r.unusable and r.value == true then
+      if not isOwn(c.first) then
+        c.unmet = "car " .. tostring(c.first) .. " is not an own car"
+        return true
+      end
       c.patchSeen = true
-      ctx.note("check 4 precondition met: cnrOrig set on car " .. c.first .. " before any seat change")
+      ctx.note("check 4 precondition met: cnrOrig set on own car " .. c.first .. " before any seat change")
       return true
     end
     if ctx.t >= (c.nextAt or 0) then
       c.nextAt = ctx.t + 1
       request(ctx, c.first, "c4patch", "orig")
     end
-  end, function(ctx) gap(ctx).c4.nextAt = nil end)
+  end, function(ctx) gap(ctx).c4.nextAt = nil end, function(ctx)
+    gap(ctx).c4.unmet = "no cnrOrig reading was taken on the first car before the seat change"
+  end)
 
   poll("first", "check 4 / switch cars", 90, "Switch to another car with your own input (for example the vehicle switch key). The suite waits up to 90 seconds.", function(ctx)
     local c = gap(ctx).c4
@@ -603,6 +709,8 @@ return function(helpers)
     end
   end, function(ctx)
     if gap(ctx).c4.patchSeen then say(ctx, "Switch to another car") end
+  end, function(ctx)
+    gap(ctx).c4.unmet = "the seat never changed away from car " .. tostring(gap(ctx).c4.first) .. " (the locks may block the switch)"
   end)
 
   endStep("check 4", "Ending the round.", "c4")
@@ -610,12 +718,15 @@ return function(helpers)
   poll("first", "check 4 / observe", 15, "Reading the recovery patch and the light-bar signal on the first car after the round.", function(ctx)
     local g = gap(ctx)
     local c = g.c4
-    if not c.patchSeen then
-      ctx.note("check 4 inconclusive: no cnrOrig reading was taken on the first car before the seat change")
-      return true
+    local reasons = {}
+    if not c.patchSeen then reasons[#reasons + 1] = c.unmet or "no cnrOrig reading was taken on the first car before the seat change" end
+    if not c.switched then reasons[#reasons + 1] = c.unmet or "the seat never changed away from the first car" end
+    if not c.ended then reasons[#reasons + 1] = "the round end was not confirmed" end
+    if c.switched and (c.lastSeat == nil or c.lastSeat == c.first) then
+      reasons[#reasons + 1] = "the seat right before the round end was " .. tostring(c.lastSeat) .. ", not a different car than " .. tostring(c.first)
     end
-    if not c.switched then
-      ctx.note("check 4 inconclusive: the seat never changed away from car " .. tostring(c.first) .. " (the locks may block the switch)")
+    if #reasons > 0 then
+      ctx.note("check 4 inconclusive: " .. table.concat(reasons, "; "))
       return true
     end
     if not c.asked then
@@ -629,7 +740,8 @@ return function(helpers)
       ctx.note("check 4 inconclusive: the first car " .. tostring(c.first) .. " is gone or answered for another car after the round")
       return true
     end
-    local detail = "precondition: cnrOrig set on car " .. c.first .. " before the seat change to " .. tostring(c.second) .. "; observation: "
+    local detail = "precondition: cnrOrig set on own car " .. c.first .. " before the seat change to " .. tostring(c.second) ..
+      ", seated in car " .. tostring(c.lastSeat) .. " right before the round end; observation: "
     ctx.check("check 4 recovery patch after the round", orig.value == false, detail .. "cnrOrig ~= nil is " .. tostring(orig.value))
     ctx.check("check 4 light bar after the round", tonumber(light.value) == 0, detail .. "light-bar signal " .. tostring(light.value))
     return true
