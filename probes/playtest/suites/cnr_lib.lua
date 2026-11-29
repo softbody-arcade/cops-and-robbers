@@ -1144,8 +1144,8 @@ return function(helpers, areas)
     group = "#12 daylight sight"
     settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = SIGHT_MAX, dayLength = "off", weatherChanges = false})
     practice("cop", false)
+    run("record sight lines", "Starting the daylight sight recording before GO, so every sight change is captured.", captureSight)
     go()
-    run("record sight lines", "Starting the daylight sight recording.", captureSight)
     when(noSpots, function()
       ask("stop on straight", "Drive to an open road that runs straight for at least 260 m behind your car and stop facing along it. Press Pass when stopped.", "Stop on an open road with at least 260 m of straight road behind you, then press Pass within five minutes.")
     end)
@@ -1207,21 +1207,22 @@ return function(helpers, areas)
       end)
       leg("look-back", "The AI runner stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?",
         "Look ahead and then back at the frozen runner, and answer within five minutes.", function(ctx)
-          local seen = sightSince(ctx, "cop human: runner in sight") ~= nil or lastSightState(ctx, "human") == "in"
-          ctx.check("look-back sight", seen, "cop human reported the runner in sight while looking back")
+          local facingAway = lastSightState(ctx, "human", ctx.state.sightMark) ~= "in"
+          local seen = sightSince(ctx, "cop human: runner in sight") ~= nil
+          ctx.check("look-back sight", facingAway and seen, facingAway and "cop human acquired the runner when looking back"
+            or "cop human already saw the runner while facing away from it")
         end)
       place("side", "side")
       leg("side", "Your car now faces away from the runner, which stands 260 m to your left. Look forward, then left at the runner, then forward again.",
         "Look forward, left at the runner and forward again, then answer within five minutes.", function(ctx)
-          local mark = ctx.state.sightMark
-          local seen = lastSightState(ctx, "human", mark) == "in" and mark or sightSince(ctx, "cop human: runner in sight")
+          local seen = sightSince(ctx, "cop human: runner in sight")
           local lost = seen and sightSince(ctx, "cop human: runner out of sight", seen)
           ctx.check("side sight", lost ~= nil, "cop human saw the runner when looking left and lost it when looking forward")
         end)
       place("wall", "wall")
       leg("wall", "The runner stands 130 m away behind an embankment. Look toward it and orbit the camera over the embankment: is the runner still unseen?",
         "Look toward the runner and orbit the camera over the embankment, then answer within five minutes.", function(ctx)
-          local unseen = sightSince(ctx, "cop human: runner in sight") == nil and lastSightState(ctx, "human") ~= "in"
+          local unseen = lastSightState(ctx, "human", ctx.state.sightMark) ~= "in" and sightSince(ctx, "cop human: runner in sight") == nil
           ctx.check("wall sight", unseen, "cop human did not see the runner through the embankment")
         end)
     end)
@@ -1231,6 +1232,7 @@ return function(helpers, areas)
     group = "#12 night sight"
     settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false, weatherChanges = false})
     practice("runner", false)
+    run("record night sight lines", "Starting the night sight recording before GO, so every sight change is captured.", captureSight)
     go()
     awaitAI("cop", "Waiting up to 15 seconds for release and the AI cops to be ready.")
     run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
@@ -1240,7 +1242,6 @@ return function(helpers, areas)
       assert(#cops > 0, "AI cops missing")
       freezeAI(ctx, cops)
     end)
-    run("record night sight lines", "Starting the night sight recording while the AI cops are frozen.", captureSight)
     when(noSpots, function()
       ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
       local nightPrompt = helpers.ask(group .. " / night ranges",
