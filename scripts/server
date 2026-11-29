@@ -31,8 +31,11 @@ case ${1:-} in
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
     cd "$root"
-    if [[ ${PLAYTEST_KEEP+x} && -e $PLAYTEST_KEEP ]] && { [[ ! -d $PLAYTEST_KEEP ]] || [[ -n $(ls -A -- "$PLAYTEST_KEEP") ]]; }; then
-      echo "PLAYTEST_KEEP must be an empty or missing folder: $PLAYTEST_KEEP" >&2; exit 1
+    if [[ ${PLAYTEST_KEEP+x} && -e $PLAYTEST_KEEP ]]; then
+      keep_listing=
+      if [[ ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; then
+        echo "PLAYTEST_KEEP must be an empty or missing folder: $PLAYTEST_KEEP" >&2; exit 1
+      fi
     fi
     fetch_releases() {
       git fetch --quiet --force --prune --no-tags origin '+refs/heads/main:refs/cnr-server/main' '+refs/tags/v*:refs/cnr-server/tags/v*'
