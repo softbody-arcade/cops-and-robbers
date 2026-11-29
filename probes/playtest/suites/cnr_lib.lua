@@ -331,7 +331,7 @@ local SPOTS = {
     helicopter = {x = -483.7, y = 493.3, z = 97.5, dx = 0.71, dy = 0.70},
     nightLit = {x = -92.5, y = 665.2, z = 74.7, dx = -1.0, dy = 0.0},
     nightDark = {x = -305.4, y = 173.8, z = 90.8, dx = -0.731, dy = -0.683},
-    rig = {x = -140.0, y = -100.0, z = 119.4, dx = -0.80, dy = -0.60},
+    rig = {x = -164.4, y = -128.7, z = 119.4, dx = -0.809, dy = -0.588},
   },
 }
 
@@ -1033,7 +1033,7 @@ return function(helpers, areas)
       ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
     end)
     when(function(ctx) return ctx.state.autoHitched == true end, function()
-      ask("bend the hitched rig", "The truck and trailer are hitched and you are in the truck. Drive a little so the rig stands at an angle, then press Pass.", "Drive the hitched rig a little so it stands at an angle, then press Pass within five minutes.", 300)
+      ask("bend the hitched rig", "The truck and trailer are hitched and you are in the truck. Drive on into the open paddock and turn until the trailer clearly stands at an angle (15 degrees or more), then stop and press Pass.", "Drive the hitched rig into the open and turn until the trailer stands at a clear angle, then press Pass within five minutes.", 300)
     end)
     run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
       local truck = be:getPlayerVehicle(0)
