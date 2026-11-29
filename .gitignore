@@ -11,3 +11,4 @@ docs/.obsidian/*
 !docs/.obsidian/app.json
 
 .localserver/
+.playtest/
