@@ -623,9 +623,21 @@ local function gapWorld(client)
         for id in pairs(world.ownMap) do world.game.gameplay_traffic.removeTraffic(id) end
       end
     end,
-    start = function() world.started = world.started + 1 end,
-    stop = function() world.stopped = world.stopped + 1 end,
+    start = function()
+      world.started = world.started + 1
+      if world.startEarly then return end
+      world.game.gameplay_traffic.deleteVehicles()
+      world.game.gameplay_traffic.spawnTraffic(3, {})
+      world.trafficRunning = true
+    end,
+    stop = function()
+      world.stopped = world.stopped + 1
+      if not world.trafficRunning or world.stopSkips then return end
+      world.game.gameplay_traffic.deleteVehicles()
+      world.trafficRunning = false
+    end,
   }
+  world.spectatorModule = {spot = function() return world.spot end, parked = function() return world.parkedFlag end}
   world.game = setmetatable({
     _G = fakeG,
     be = {
@@ -645,7 +657,9 @@ local function gapWorld(client)
       end,
     },
     gameplay_traffic = {removeTraffic = function(id) world.removed[#world.removed + 1] = id end,
-      getTrafficData = function() return world.traffic or {} end},
+      getTrafficData = function() return world.traffic or {} end,
+      deleteVehicles = function() world.deletes = (world.deletes or 0) + 1 end,
+      spawnTraffic = function() world.spawns = (world.spawns or 0) + 1 end},
     MPVehicleGE = {isOwn = function(id) return world.own[id] == true end,
       getOwnMap = function() return world.ownMap end, getVehicles = function() return world.vehicles end},
     MPConfig = {getNickname = function() return "Driver" end, getPlayerServerID = function() return world.pid end},
@@ -653,7 +667,7 @@ local function gapWorld(client)
     settings = {getValue = function(key) return world.switching end, setValue = function(key, value) world.switching = value end},
     jsonDecode = function(value) return value end,
     require = function(name)
-      if name == "copsAndRobbers/spectator" then return {spot = function() return world.spot end, parked = function() return world.parkedFlag end} end
+      if name == "copsAndRobbers/spectator" then return world.spectatorModule end
       if name == "copsAndRobbers/traffic" then return world.trafficModule end
       error("unexpected require " .. name)
     end,
@@ -667,13 +681,13 @@ local function gapWorld(client)
 end
 
 local function gapCtx()
-  local ctx = {state = {}, t = 0, notes = {}, checks = {}, passes = {}, fails = {}, sent = {}, listeners = {}, started = 0}
+  local ctx = {state = {}, t = 0, notes = {}, checks = {}, passes = {}, fails = {}, skips = {}, said = {}, sent = {}, listeners = {}, started = 0}
   ctx.note = function(text) ctx.notes[#ctx.notes + 1] = text end
   ctx.check = function(name, ok, detail) ctx.checks[#ctx.checks + 1] = {name = name, ok = ok, detail = detail} end
   ctx.pass = function(name, detail) ctx.passes[#ctx.passes + 1] = name end
   ctx.fail = function(name, why) ctx.fails[#ctx.fails + 1] = tostring(name) .. ": " .. tostring(why) end
-  ctx.skip = function() end
-  ctx.say = function() end
+  ctx.skip = function(name, why) ctx.skips[#ctx.skips + 1] = tostring(name) .. ": " .. tostring(why) end
+  ctx.say = function(text) ctx.said[#ctx.said + 1] = text end
   ctx.send = function(channel, payload) ctx.sent[#ctx.sent + 1] = {channel = channel, payload = payload} end
   ctx.callbacks = {}
   ctx.listen = function(event, fn)
@@ -731,6 +745,36 @@ local function byCheck(ctx)
   local result = {}
   for _, c in ipairs(ctx.checks) do result[c.name] = c end
   return result
+end
+
+local function copyTable(value)
+  if type(value) ~= "table" then return value end
+  local out = {}
+  for key, item in pairs(value) do out[key] = copyTable(item) end
+  return out
+end
+
+local function without(record, path)
+  local out = copyTable(record)
+  local keys = {}
+  for key in path:gmatch("[^.]+") do keys[#keys + 1] = tonumber(key) or key end
+  local node = out
+  for i = 1, #keys - 1 do node = node[keys[i]] end
+  assert(node[keys[#keys]] ~= nil, "the evidence record has no field " .. path)
+  node[keys[#keys]] = nil
+  return out
+end
+
+local function sentCommand(ctx, text)
+  for _, sent in ipairs(ctx.sent) do
+    if sent.channel == "cnr_panel" and sent.payload.action == "command" and sent.payload.text == text then return true end
+  end
+  return false
+end
+
+local function inconclusive(ctx, label, what)
+  assert(hasNote(ctx, label .. " inconclusive"), what .. ": expected a NOTE with \"" .. label .. " inconclusive\"")
+  assert(#ctx.passes == 0, what .. ": an inconclusive check never passes")
 end
 
 local function newRun(world, name)
@@ -824,7 +868,9 @@ do
     if c.t >= 1 then met.readings.signal = 1 end
   end), "a keypress after a dark baseline meets the precondition")
   assert(metCtx.state.gap.c1.met, "the precondition is recorded")
-  metCtx.state.gap.c1.atEnd, metCtx.state.gap.c1.endAt, metCtx.state.gap.c1.ended = 1, metCtx.t, true
+  local metC = metCtx.state.gap.c1
+  metC.endEntry, metC.roundEndSeq, metC.endAfterIdle, metC.endAt, metC.ended = "running", 1, false, metCtx.t, true
+  metCtx.state.gap.reads.c1event = {id = 42, value = 1}
   assert(drive(gapStep(metSuite, "check 1 / observe"), metCtx), "the observation concludes")
   assert(#metCtx.checks == 1 and metCtx.checks[1].ok == false, "a light bar still lit after the round fails the check")
   assert(metCtx.checks[1].detail:find("42", 1, true), "the check names the car")
@@ -873,11 +919,15 @@ do
   assert(kept.G.cnr110Reply == sentinel, "cleanup puts back the reply global that was there before")
 end
 
-local function c4State(world, fields)
+local C4_FULL = {first = 10, ran = true, patchSeen = true, switched = true, second = 11, endEntry = "running", ended = true,
+  endSeat = 11, roundEndSeq = 1, endAfterIdle = false, endAt = 0}
+
+local function c4State(world, fields, eventReading)
   local suite, ctx = newRun(world)
-  local c = {first = 10, ran = true, patchSeen = true, switched = true, second = 11, ended = true, endSeat = 11, roundEndSeq = 1}
+  local c = copyTable(C4_FULL)
   for key, value in pairs(fields) do c[key] = value end
   ctx.state.gap.c4 = c
+  if eventReading ~= false then ctx.state.gap.reads.c4event = eventReading or {id = 10, value = 1} end
   return suite, ctx
 end
 
@@ -1027,24 +1077,33 @@ do
   noFails(offCtx, "switching never enabled")
 end
 
-do
-  local function practice(options)
+local function practice(options)
+  do
     local world = gapWorld(nil)
     world.existing[50], world.existing[60] = true, true
     world.seat = 50
     world.traffic = {[50] = {}}
     world.switching = true
     local registered = options.registered or options.placeSeat
-    world.myKey = "7-0"
+    world.myKey = not options.registerLate and "7-0" or nil
     world.vehicles = {["7-0"] = {gameVehicleID = registered}}
+    world.startEarly, world.stopSkips = options.startEarly, options.stopSkips
+    if options.mutate then options.mutate(world) end
     local suite, ctx = newRun(world)
     local g = ctx.state.gap
     g.c3a.lobbyCar = 50
     ctx.state.panel = {phase = "idle", can = {go = true}}
     local base = panelDriver(world, {placeSeat = options.placeSeat})
+    local runningFrames = 0
     local driver = function(c)
       local before = c.state.panel.phase
       base(c)
+      if before == "running" and options.registerLate then world.myKey = "7-0" end
+      if before == "running" and options.otherMidRound then
+        runningFrames = runningFrames + 1
+        world.vehicles["7-0"].gameVehicleID = (runningFrames == 2 or runningFrames == 3) and 60 or registered
+      end
+      if options.unregisterBeforeStop and sentCommand(c, "end") then world.myKey = nil end
       if before ~= "running" and c.state.panel.phase == "running" then
         if options.seatAfterGo then world.seat = options.seatAfterGo end
         if not options.noTraffic then world.trafficModule.start(3, false, c.t) end
@@ -1062,6 +1121,9 @@ do
     assert(g.c3a.ended == true)
     return suite, ctx, world, g
   end
+end
+
+do
   local suite, ctx, world = practice({placeSeat = 50})
   assert(drive(gapStep(suite, "check 3a / observe"), ctx))
   local results = byCheck(ctx)
@@ -1106,33 +1168,60 @@ do
   local driver = panelDriver(world)
   assert(drive(gapStep(suite, "round / start"), ctx, driver), "the normal round starts")
   assert(ctx.state.gap.normalRound and ctx.state.gap.normalFrom == 60)
+  assert(#ctx.said == 1 and ctx.said[1]:find("before it rejoins", 1, true),
+    "the host prompt tells the second client to start its console line before it rejoins")
   local ticks = 0
   local function panelPhase(c, phase)
     c.state.panel.phase = phase
-    c.listeners.cnr_panelState({phase = phase})
+    if c.listeners.cnr_panelState then c.listeners.cnr_panelState({phase = phase}) end
   end
-  local newCar = gapStep(suite, "check 3b / New car")
+  local newCar = gapStep(suite, "round / confirm the re-pick on the second client")
+  assert(newCar.ask == true and nonempty(newCar.question), "the re-pick is confirmed by the human through an ask step")
   assert(drive(newCar, ctx, function(c)
     ticks = ticks + 1
     if ticks == 3 then world.seat = 61 end
-    if ticks == 6 then world.seat = 62 end
-    if ticks == 8 then assert(c.state.gap.repicks == 0, "ordinary seat changes are not New car presses") end
-    if ticks == 10 then panelPhase(c, "prep") end
-    if ticks == 11 then panelPhase(c, "picking") end
-    if ticks == 12 then panelPhase(c, "applying") end
-    if ticks == 13 then panelPhase(c, "prep") end
-    if ticks == 14 then assert(c.state.gap.repicks == 1, "one completed New car is counted once") end
-    if ticks == 15 then panelPhase(c, "picking") end
-    if ticks == 17 then panelPhase(c, "prep") end
-  end), "two completed New car presses are seen")
-  assert(ctx.state.gap.repicks == 2, "each return to preparation after leaving it counts once")
+    if ticks == 5 then panelPhase(c, "picking") end
+    if ticks == 6 then panelPhase(c, "prep") end
+    if ticks == 7 then panelPhase(c, "picking") end
+    if ticks == 8 then panelPhase(c, "prep") end
+    if ticks == 12 then
+      assert(not sentCommand(c, "go"), "seat changes and New car presses never send GO by themselves")
+      c.answer = "pass"
+    end
+  end), "the ask step ends when the human answers")
+  assert(ticks == 12, "the ask step waits for the answer")
+  assert(not sentCommand(ctx, "go"), "GO is not sent before the go step")
+  ctx.answer = nil
   ctx.state.panel.phase = "prep"
   assert(drive(gapStep(suite, "round / go"), ctx, driver), "go on the normal route")
   assert(ctx.state.gap.normal.ran == true)
   assert(drive(gapStep(suite, "round / hold"), ctx, driver))
+  assert(sentCommand(ctx, "go"), "GO is sent once the human confirmed the re-pick")
   assert(drive(gapStep(suite, "round / end round"), ctx, driver), "end on the normal route")
   assert(ctx.state.gap.normal.ended == true)
   noFails(ctx, "normal route")
+
+  for _, answer in ipairs({"fail", "skip", "none"}) do
+    local quiet = gapWorld(nil)
+    local quietSuite, quietCtx = newRun(quiet)
+    quietCtx.state.panel = {phase = "idle", can = {go = true}}
+    local quietDriver = panelDriver(quiet)
+    assert(drive(gapStep(quietSuite, "round / start"), quietCtx, quietDriver))
+    local finished = drive(gapStep(quietSuite, "round / confirm the re-pick on the second client"), quietCtx, function(c)
+      if answer ~= "none" then c.answer = answer end
+    end, 100)
+    if answer == "none" then
+      assert(not finished and #quietCtx.skips == 1 and quietCtx.skips[1]:find("no answer", 1, true), "an unanswered ask is a SKIP")
+    end
+    quietCtx.answer = nil
+    assert(drive(gapStep(quietSuite, "round / go"), quietCtx, quietDriver), "the go step ends by itself")
+    assert(not sentCommand(quietCtx, "go"), "GO is never sent after the answer " .. answer)
+    assert(not quietCtx.state.gap.normal.ran, "the round is not marked as run")
+    assert(drive(gapStep(quietSuite, "round / hold"), quietCtx, quietDriver))
+    assert(drive(gapStep(quietSuite, "round / end round"), quietCtx, quietDriver))
+    assert(sentCommand(quietCtx, "stop"), "the unconfirmed round is stopped")
+    noFails(quietCtx, "unconfirmed re-pick, answer " .. answer)
+  end
 
   local silent = gapWorld(nil)
   local silentSuite, silentCtx = newRun(silent)
@@ -1141,7 +1230,7 @@ do
   assert(drive(gapStep(silentSuite, "round / start"), silentCtx, silentDriver), "the start step ends by itself")
   assert(hasNote(silentCtx, "inconclusive"))
   noFails(silentCtx, "round never prepared")
-  assert(drive(gapStep(silentSuite, "check 3b / New car"), silentCtx), "nothing to wait for")
+  assert(drive(gapStep(silentSuite, "round / confirm the re-pick on the second client"), silentCtx), "nothing to wait for")
   assert(drive(gapStep(silentSuite, "round / go"), silentCtx), "go skips")
   assert(drive(gapStep(silentSuite, "round / hold"), silentCtx), "hold skips")
   assert(drive(gapStep(silentSuite, "round / end round"), silentCtx, silentDriver), "end stops what never started")
@@ -1157,6 +1246,7 @@ local function watchRun(options)
   world.ownMap = options.ownMap or {}
   world.guardForeign = options.guardForeign
   if options.alreadySpectating then world.parkedFlag, world.seat = true, 76 end
+  if options.mutate then options.mutate(world) end
   local suite, ctx = newRun(world)
   gapStep(suite, "check 3b / record removeTraffic targets").enter(ctx)
   local traffic = world.game.gameplay_traffic
@@ -1183,14 +1273,22 @@ local function watchRun(options)
     if not options.single then
       for _, t in ipairs(options.callsBefore or {}) do at(t, function() traffic.removeTraffic(76) end) end
       if options.clearSeatBeforeRepick then at(2.9, function() world.seat = nil end) end
+      if options.ownAtRepick then at(2.9, function() world.ownMap = {[1] = {}} end) end
       at(3, spectate(options.repickPhase or "prep", options.runnerId or 5))
       at(3.1, function() world.runnerKey = "5-1"; world.vehicles["5-1"] = {gameVehicleID = 77}; world.seat = 77 end)
+      if options.foreignSecondRepick then
+        at(3.9, function() world.guardForeign = false end)
+        at(4, spectate("prep", options.runnerId or 5))
+      end
       for _, t in ipairs(options.callsAt or {}) do at(t, function() traffic.removeTraffic(76) end) end
       for _, t in ipairs(options.callsAfter or {}) do at(t, function() traffic.removeTraffic(76) end) end
     end
   end
   if options.dropSeat then at(5, function() world.seat = 76 end) end
-  at(8, function() ctx.listeners.cnr_roundEnd({}) end)
+  at(8, function()
+    if options.gameEndsFirst then world.runnerKey = nil end
+    ctx.listeners.cnr_roundEnd({})
+  end)
   if options.lateSeat then
     at(9.5, function() world.seat, world.free = nil, true end)
   else
@@ -1221,18 +1319,32 @@ do
   local r3f = byCheck(first)["check 3b removeTraffic targets"]
   assert(r3f and r3f.ok == false and byCheck(first)["check 2 seat after the round"], "the verdicts do not depend on which handler runs first")
 
-  local outside = watchRun({guardForeign = true, callsBefore = {1}, callsAfter = {7}})
+  local outside = watchRun({guardForeign = true, ownAtRepick = true, callsBefore = {1}, callsAfter = {7}})
   local r3o = byCheck(outside)["check 3b removeTraffic targets"]
   assert(r3o and r3o.ok == true, "calls outside the re-pick's own cleanup are not counted")
 
-  local unrelated = watchRun({guardForeign = true, callsAt = {3.2}})
+  local unrelated = watchRun({guardForeign = true, ownAtRepick = true, callsAt = {3.2}})
   local r3u = byCheck(unrelated)["check 3b removeTraffic targets"]
   assert(r3u and r3u.ok == true, "an unrelated removeTraffic call right after the re-pick is not counted")
   noFails(unrelated, "unrelated call")
 
   local none = watchRun({guardForeign = true})
-  assert(byCheck(none)["check 3b removeTraffic targets"].ok == true, "a re-pick cleanup that skipped the foreign car passes")
-  assert(byCheck(none)["check 3b removeTraffic targets"].detail:find("no removeTraffic call", 1, true))
+  assert(not byCheck(none)["check 3b removeTraffic targets"], "a re-pick cleanup without any removeTraffic call gives no check 3b result")
+  inconclusive(none, "check 3b", "zero removals")
+  assert(hasNote(none, "no removeTraffic call"), "the NOTE says that nothing was removed")
+  noFails(none, "zero removals")
+
+  local ownOnly = watchRun({guardForeign = true, ownAtRepick = true})
+  local r3own = byCheck(ownOnly)["check 3b removeTraffic targets"]
+  assert(r3own and r3own.ok == true and r3own.detail:find("1 own=true", 1, true), "a non-empty, own-only removal list passes check 3b")
+  noFails(ownOnly, "own-only removals")
+
+  local second = watchRun({guardForeign = true, ownAtRepick = true, foreignSecondRepick = true})
+  local r3second = byCheck(second)["check 3b removeTraffic targets"]
+  assert(r3second and r3second.ok == false and r3second.detail:find("77 own=false", 1, true),
+    "a foreign removal on the second confirmed re-pick fails check 3b even when the first re-pick was own-only")
+  assert(r3second.detail:find("1 own=true", 1, true), "every confirmed re-pick is listed")
+  noFails(second, "second re-pick")
 
   local noSeat = watchRun({clearSeatBeforeRepick = true, guardForeign = true})
   assert(hasNote(noSeat, "check 3b inconclusive") and not byCheck(noSeat)["check 3b removeTraffic targets"],
@@ -1305,6 +1417,409 @@ do
   assert(not ctx.state.gap.c1.met, "a first positive reading that arrives at the deadline does not meet the precondition")
   assert(ctx.state.gap.c1.unmet, "the late reading leaves the precondition unmet")
   noFails(ctx, "late reading")
+end
+
+do
+  local function observe(c, eventReading, signal, mutate)
+    local world = gapWorld(nil)
+    world.existing[42] = true
+    world.readings.signal = signal
+    if mutate then mutate(world) end
+    local suite, ctx = newRun(world)
+    ctx.state.gap.c1 = c
+    if eventReading then ctx.state.gap.reads.c1event = copyTable(eventReading) end
+    drive(gapStep(suite, "check 1 / observe"), ctx, function() world.deliver() end)
+    return ctx
+  end
+  local full = {car = 42, ran = true, baseline = 0, met = true, pressSignal = 1, endEntry = "running", roundEndSeq = 1,
+    endAfterIdle = false, ended = true, endAt = 0}
+  local lit = {id = 42, value = 1}
+
+  local pass = observe(copyTable(full), lit, 0)
+  assert(#pass.checks == 1 and pass.checks[1].ok == true, "lit at the round-end event and dark two seconds later passes check 1")
+  assert(pass.checks[1].detail:find("42", 1, true))
+  noFails(pass, "check 1 pass")
+
+  local fail = observe(copyTable(full), lit, 1)
+  assert(#fail.checks == 1 and fail.checks[1].ok == false, "a signal still lit two seconds after the round fails check 1")
+
+  for _, field in ipairs({"car", "ran", "baseline", "met", "endEntry", "roundEndSeq", "endAfterIdle", "ended", "endAt"}) do
+    local ctx = observe(without(full, field), lit, 0)
+    assert(#ctx.checks == 0, "check 1 without " .. field .. " gives no result")
+    inconclusive(ctx, "check 1", "check 1 without " .. field)
+    noFails(ctx, "check 1 without " .. field)
+  end
+
+  local cases = {
+    {"no reading at the round-end event", copyTable(full), nil, 0},
+    {"a round-end reading from another car", copyTable(full), {id = 43, value = 1}, 0},
+    {"a round-end reading without a signal value", copyTable(full), {id = 42}, 0},
+    {"a round-end reading from a deleted car", copyTable(full), {id = 42, gone = true}, 0},
+    {"a signal that was already 0 at the round-end event", copyTable(full), {id = 42, value = 0}, 0},
+    {"a later reading without a signal value", copyTable(full), lit, nil},
+    {"a car that is gone two seconds later", copyTable(full), lit, 0, function(world) world.existing[42] = nil end},
+    {"a later reading that never arrives", copyTable(full), lit, 0, function(world) world.async = true; world.deliver = function() end end},
+    {"an end step that started on an idle panel", without(full, "endEntry"), lit, 0, nil, "idle"},
+    {"an idle panel before the round-end event", copyTable(full), lit, 0, nil, nil, true},
+    {"a baseline that was not 0", copyTable(full), lit, 0, nil, nil, nil, 1},
+  }
+  for _, case in ipairs(cases) do
+    local c = case[2]
+    if case[6] then c.endEntry = case[6] end
+    if case[7] then c.endAfterIdle = true end
+    if case[8] then c.baseline = case[8] end
+    local ctx = observe(c, case[3], case[4], case[5])
+    assert(#ctx.checks == 0, "check 1 with " .. case[1] .. " gives no result")
+    inconclusive(ctx, "check 1", "check 1 with " .. case[1])
+    noFails(ctx, "check 1 with " .. case[1])
+  end
+end
+
+do
+  local world = gapWorld(nil)
+  world.existing[42] = true
+  world.async = true
+  local suite, ctx = newRun(world)
+  ctx.state.gap.c1 = {car = 42, ran = true, baseline = 0}
+  world.readings.signal = 1
+  local step = gapStep(suite, "check 1 / press the light-bar key")
+  local started = ctx.t
+  assert(drive(step, ctx, function(c)
+    if c.t - started >= 5 then
+      local now = c.t
+      c.t = started + 4.9
+      world.deliver()
+      c.t = now
+    end
+  end, 0.3), "the press step ends")
+  assert(ctx.state.gap.c1.met == true and ctx.state.gap.c1.pressSignal == 1,
+    "a reply stamped inside the five seconds counts even when it is first polled after them")
+  noFails(ctx, "reply across a frame boundary")
+
+  local nilWorld = gapWorld(nil)
+  nilWorld.existing[42] = true
+  nilWorld.readings.signal = nil
+  local nilSuite, nilCtx = newRun(nilWorld)
+  nilCtx.state.gap.c1 = {car = 42, ran = true}
+  assert(drive(gapStep(nilSuite, "check 1 / baseline"), nilCtx), "a car without a light-bar value ends the baseline by itself")
+  assert(nilCtx.state.gap.c1.baseline == nil and nilCtx.state.gap.c1.unmet, "a missing light-bar value is never read as a baseline of 0")
+  noFails(nilCtx, "no light-bar value")
+  for _, cmd in ipairs(nilWorld.queued) do
+    assert(not cmd:find("or 0", 1, true), "the vehicle query never substitutes 0 for a missing light-bar value")
+  end
+end
+
+do
+  local function observe(fields, eventReading, mutate)
+    local world = gapWorld(nil)
+    world.readings.orig, world.readings.signal = false, 0
+    if mutate then mutate(world) end
+    local suite, ctx = c4State(world, {}, eventReading)
+    ctx.state.gap.c4 = fields
+    drive(gapStep(suite, "check 4 / observe"), ctx)
+    return ctx
+  end
+  local PATCH, LIGHT = "check 4 recovery patch after the round", "check 4 light bar after the round"
+
+  local pass = byCheck(observe(copyTable(C4_FULL)))
+  assert(pass[PATCH].ok == true and pass[LIGHT].ok == true, "a removed patch and a light bar that was lit at the round end and dark after it pass check 4")
+
+  for _, field in ipairs({"first", "ran", "patchSeen", "switched", "endEntry", "ended", "endSeat", "roundEndSeq", "endAfterIdle"}) do
+    local ctx = observe(without(C4_FULL, field))
+    assert(#ctx.checks == 0, "check 4 without " .. field .. " gives no result")
+    inconclusive(ctx, "check 4", "check 4 without " .. field)
+    noFails(ctx, "check 4 without " .. field)
+  end
+
+  local idleEntry = copyTable(C4_FULL)
+  idleEntry.endEntry = "idle"
+  local idleCtx = observe(idleEntry)
+  assert(#idleCtx.checks == 0, "an end step that started on an idle panel gives no check 4 result")
+  inconclusive(idleCtx, "check 4", "idle entry")
+
+  local lightCases = {
+    {"no reading at the round-end event", false},
+    {"a round-end reading from another car", {id = 12, value = 1}},
+    {"a round-end reading without a signal value", {id = 10}},
+    {"a light bar that was already off at the round-end event", {id = 10, value = 0}},
+    {"a later reading without a signal value", nil, function(world) world.readings.signal = nil end},
+  }
+  for _, case in ipairs(lightCases) do
+    local ctx = observe(copyTable(C4_FULL), case[2], case[3])
+    local results = byCheck(ctx)
+    assert(not results[LIGHT], "the light-bar line with " .. case[1] .. " gives no result")
+    assert(hasNote(ctx, "check 4 light bar inconclusive"), "the light-bar line with " .. case[1] .. " is inconclusive")
+    assert(results[PATCH] and results[PATCH].ok == true, "the patch line keeps its own evidence")
+    noFails(ctx, "check 4 light with " .. case[1])
+  end
+
+  local lit = byCheck(observe(copyTable(C4_FULL), {id = 10, value = 0}, function(world) world.readings.signal = 1 end))
+  assert(lit[LIGHT] and lit[LIGHT].ok == false, "a light bar that is on after the round fails")
+
+  local noOrig = observe(copyTable(C4_FULL), nil, function(world) world.readings.orig = nil end)
+  assert(not byCheck(noOrig)[PATCH] and hasNote(noOrig, "check 4 recovery patch inconclusive"),
+    "a reply without a cnrOrig value is never read as a removed patch")
+  noFails(noOrig, "no cnrOrig value")
+
+  local unknownOwner = gapWorld(nil)
+  unknownOwner.game.MPVehicleGE.isOwn = nil
+  unknownOwner.readings.orig = true
+  local ownerSuite, ownerCtx = newRun(unknownOwner)
+  ownerCtx.state.gap.round = true
+  ownerCtx.state.gap.c4 = {ran = true, running = 10}
+  assert(drive(gapStep(ownerSuite, "check 4 / patch reading"), ownerCtx), "the patch step ends by itself")
+  assert(not ownerCtx.state.gap.c4.patchSeen and ownerCtx.state.gap.c4.unmet, "a patch on a car of unknown ownership is no precondition")
+  noFails(ownerCtx, "unknown owner")
+end
+
+do
+  local world = gapWorld(nil)
+  world.existing[10], world.existing[11] = true, true
+  local suite, ctx = newRun(world)
+  ctx.state.gap.saved = {}
+  ctx.state.panel = {phase = "idle", can = {go = true}}
+  local c = copyTable(C4_FULL)
+  c.endEntry, c.ended, c.endSeat, c.roundEndSeq, c.endAfterIdle, c.endAt = nil, nil, nil, nil, nil, nil
+  ctx.state.gap.c4 = c
+  world.seat = 11
+  assert(drive(gapStep(suite, "check 4 / end round"), ctx), "an end step on an idle panel ends at once")
+  ctx.listeners.cnr_roundEnd({})
+  world.readings.orig, world.readings.signal = false, 0
+  drive(gapStep(suite, "check 4 / observe"), ctx)
+  assert(#ctx.checks == 0, "a round-end event after an end step that started idle gives no check 4 result")
+  inconclusive(ctx, "check 4", "idle entry with a late round-end event")
+  noFails(ctx, "idle entry with a late round-end event")
+
+  local quiet = gapWorld(nil)
+  quiet.existing[10], quiet.existing[11] = true, true
+  local quietSuite, quietCtx = newRun(quiet)
+  quietCtx.state.gap.saved = {}
+  quietCtx.state.panel = {phase = "running", can = {go = true}}
+  quietCtx.state.gap.round = true
+  quietCtx.state.gap.c4 = {first = 10, ran = true, patchSeen = true, switched = true, second = 11}
+  quiet.seat = 11
+  assert(drive(gapStep(quietSuite, "check 4 / end round"), quietCtx, function(c)
+    if sentCommand(c, "end") then c.state.panel.phase = "idle" end
+  end), "the end step ends on an idle panel that was only polled")
+  quietCtx.listeners.cnr_roundEnd({})
+  assert(quietCtx.state.gap.c4.endAfterIdle == true, "a round-end event after a polled idle panel is recorded as arriving after idle")
+  quiet.readings.orig, quiet.readings.signal = false, 0
+  drive(gapStep(quietSuite, "check 4 / observe"), quietCtx)
+  assert(#quietCtx.checks == 0, "a round-end event after the panel went idle gives no check 4 result")
+  inconclusive(quietCtx, "check 4", "round-end event after a polled idle panel")
+  noFails(quietCtx, "round-end event after a polled idle panel")
+end
+
+do
+  local suite, ctx, world, g = practice({placeSeat = 50})
+  assert(world.deletes == 2 and world.spawns == 1, "the game's traffic calls still run through the recorder")
+  local gt = world.game.gameplay_traffic
+  local before = {gt.deleteVehicles, gt.spawnTraffic}
+  world.trafficModule.start(3, false, 0)
+  assert(gt.deleteVehicles == before[1] and gt.spawnTraffic == before[2], "the recorder leaves no wrapper on gameplay_traffic")
+  local full = copyTable(g.c3a)
+  local NAME = "check 3a round car survives traffic"
+  local function observe(record, mutate)
+    local w = gapWorld(nil)
+    w.existing[50] = true
+    if mutate then mutate(w) end
+    local s, c = newRun(w)
+    c.state.gap.c3a = record
+    c.t = 1000
+    drive(gapStep(s, "check 3a / observe"), c)
+    return c
+  end
+  local pass = observe(copyTable(full))
+  assert(byCheck(pass)[NAME] and byCheck(pass)[NAME].ok == true, "the recorded evidence passes check 3a on its own")
+  local fields = {"lobbyCar", "car", "ran", "registeredAt", "ended",
+    "trafficStart", "trafficStart.seat", "trafficStart.existed", "trafficStart.deleteVehicles", "trafficStart.spawnTraffic", "trafficStart.returned",
+    "trafficStop", "trafficStop.at", "trafficStop.seat", "trafficStop.existed", "trafficStop.deleteVehicles", "trafficStop.returned"}
+  for _, field in ipairs(fields) do
+    local c = observe(without(full, field))
+    assert(#c.checks == 0, "check 3a without " .. field .. " gives no result")
+    inconclusive(c, "check 3a", "check 3a without " .. field)
+    noFails(c, "check 3a without " .. field)
+  end
+  local other = copyTable(full)
+  other.registeredOther = 60
+  local otherCtx = observe(other)
+  assert(#otherCtx.checks == 0, "a second registered round car gives no check 3a result")
+  inconclusive(otherCtx, "check 3a", "another registered car")
+  local gone = copyTable(full)
+  gone.trafficStop.existed = false
+  assert(byCheck(observe(gone))[NAME].ok == false, "a round car that was gone when traffic stopped fails")
+
+  local early, earlyCtx = practice({placeSeat = 50, startEarly = true})
+  drive(gapStep(early, "check 3a / observe"), earlyCtx)
+  assert(#earlyCtx.checks == 0, "traffic.start that returned before spawning gives no check 3a result")
+  inconclusive(earlyCtx, "check 3a", "traffic never started")
+  noFails(earlyCtx, "traffic never started")
+
+  local skipped, skippedCtx = practice({placeSeat = 50, stopSkips = true})
+  drive(gapStep(skipped, "check 3a / observe"), skippedCtx)
+  assert(#skippedCtx.checks == 0, "traffic.stop that skipped its deletion gives no check 3a result")
+  inconclusive(skippedCtx, "check 3a", "stop skipped")
+  noFails(skippedCtx, "stop skipped")
+
+  local late, lateCtx = practice({placeSeat = 50, registerLate = true})
+  drive(gapStep(late, "check 3a / observe"), lateCtx)
+  assert(byCheck(lateCtx)[NAME] and byCheck(lateCtx)[NAME].ok == true,
+    "a round car published after traffic opened still counts as the registered round car")
+  noFails(lateCtx, "late registration")
+
+  local cleared, clearedCtx = practice({placeSeat = 50, registerLate = true, unregisterBeforeStop = true})
+  drive(gapStep(cleared, "check 3a / observe"), clearedCtx)
+  assert(byCheck(clearedCtx)[NAME] and byCheck(clearedCtx)[NAME].ok == true,
+    "a registration read while the round runs counts even when it is unreadable at traffic start and stop")
+  noFails(clearedCtx, "registration read between the traffic operations")
+
+  local swapped, swappedCtx = practice({placeSeat = 50, otherMidRound = true})
+  drive(gapStep(swapped, "check 3a / observe"), swappedCtx)
+  assert(#swappedCtx.checks == 0, "another car registered in the middle of the round gives no check 3a result")
+  inconclusive(swappedCtx, "check 3a", "another car registered mid-round")
+  noFails(swappedCtx, "another car registered mid-round")
+
+  local unavailable = {
+    {"gameplay_traffic.deleteVehicles", function(w) w.game.gameplay_traffic.deleteVehicles = nil
+      w.trafficModule.start = function() w.game.gameplay_traffic.spawnTraffic(3, {}) end
+      w.trafficModule.stop = function() end end},
+    {"gameplay_traffic.spawnTraffic", function(w) w.game.gameplay_traffic.spawnTraffic = nil
+      w.trafficModule.start = function() w.game.gameplay_traffic.deleteVehicles() end end},
+    {"MPConfig.getPlayerServerID", function(w) w.game.MPConfig.getPlayerServerID = nil end},
+    {"MPVehicleGE.getVehicles", function(w) w.game.MPVehicleGE.getVehicles = nil end},
+    {"traffic.roundCarOwners", function(w) w.trafficModule.roundCarOwners = nil end},
+  }
+  for _, case in ipairs(unavailable) do
+    local s, c = practice({placeSeat = 50, mutate = case[2]})
+    drive(gapStep(s, "check 3a / observe"), c)
+    assert(#c.checks == 0, "check 3a without " .. case[1] .. " gives no result")
+    inconclusive(c, "check 3a", "check 3a without " .. case[1])
+    noFails(c, "check 3a without " .. case[1])
+  end
+
+  local blind = gapWorld(nil)
+  blind.game.gameplay_traffic.getTrafficData = nil
+  blind.seat, blind.switching = 50, true
+  local blindSuite, blindCtx = newRun(blind)
+  assert(drive(gapStep(blindSuite, "check 3a / switch into a traffic car"), blindCtx), "the step ends by itself")
+  assert(not blindCtx.state.gap.c3a.lobbyCar and hasNote(blindCtx, "inconclusive"), "without traffic data no car counts as a lobby traffic car")
+  noFails(blindCtx, "no traffic data")
+end
+
+do
+  local SEAT, TARGETS = "check 2 seat after the round", "check 3b removeTraffic targets"
+  local base = {guardForeign = true, ownAtRepick = true, noSpot = true}
+  local function with(extra)
+    local options = copyTable(base)
+    for key, value in pairs(extra) do options[key] = value end
+    return options
+  end
+  local ctx = watchRun(base)
+  local results = byCheck(ctx)
+  assert(results[SEAT] and results[SEAT].ok == true and results[TARGETS] and results[TARGETS].ok == true,
+    "the full two-client evidence passes checks 2 and 3b")
+  noFails(ctx, "full evidence")
+  local full = copyTable(ctx.state.gap.watch)
+
+  local function observe(record)
+    local world = gapWorld("second")
+    local suite, c = newRun(world)
+    c.state.gap.watch = record
+    gapStep(suite, "check 2 / observe").enter(c)
+    gapStep(suite, "check 3b / observe").enter(c)
+    return c
+  end
+  local again = byCheck(observe(copyTable(full)))
+  assert(again[SEAT].ok == true and again[TARGETS].ok == true, "the recorded evidence passes on its own")
+
+  local seatFields = {"start", "start.parked", "events", "events.1.cleanup", "events.1.cleanup.own", "events.1.cleanup.parked",
+    "events.2.at", "events.2.phase", "events.2.runnerId", "events.2.cleanup", "events.2.cleanup.seat", "events.2.cleanup.seat.id",
+    "events.2.cleanup.seat.own", "events.2.cleanup.seat.free", "events.2.cleanup.seat.round", "events.2.cleanup.seat.owner",
+    "runnerId", "endAt", "beforeEnd", "beforeEnd.t", "beforeEnd.id", "beforeEnd.own", "beforeEnd.free", "beforeEnd.round",
+    "beforeEnd.owner", "beforeEnd.spot", "after", "after.free"}
+  for _, field in ipairs(seatFields) do
+    local c = observe(without(full, field))
+    assert(not byCheck(c)[SEAT], "check 2 without " .. field .. " gives no result")
+    assert(hasNote(c, "check 2 inconclusive"), "check 2 without " .. field .. " is inconclusive")
+    noFails(c, "check 2 without " .. field)
+  end
+  local targetFields = {"events", "events.2.phase", "events.2.runnerId", "events.2.cleanup", "events.2.cleanup.seat",
+    "events.2.cleanup.seat.id", "events.2.cleanup.seat.own", "events.2.cleanup.seat.free", "events.2.cleanup.seat.round",
+    "events.2.cleanup.seat.owner", "events.2.cleanup.returned", "events.2.cleanup.calls", "events.2.cleanup.calls.1",
+    "events.2.cleanup.calls.1.own", "events.2.cleanup.calls.1.done"}
+  for _, field in ipairs(targetFields) do
+    local c = observe(without(full, field))
+    assert(not byCheck(c)[TARGETS], "check 3b without " .. field .. " gives no result")
+    assert(hasNote(c, "check 3b inconclusive"), "check 3b without " .. field .. " is inconclusive")
+    noFails(c, "check 3b without " .. field)
+  end
+
+  local stale = copyTable(full)
+  stale.beforeEnd.t = stale.endAt - 5
+  assert(not byCheck(observe(stale))[SEAT], "a seat sample from long before the round end is not evidence for it")
+  local afterEnd = copyTable(full)
+  afterEnd.events[2].at = afterEnd.endAt + 1
+  assert(not byCheck(observe(afterEnd))[SEAT], "a re-pick received after the round end is no precondition for check 2")
+  local seatless = copyTable(full)
+  seatless.after = {t = seatless.after.t}
+  assert(not byCheck(observe(seatless))[SEAT], "no seat and no free camera after the round is not a returned seat")
+  local unknownOwn = copyTable(full)
+  unknownOwn.after = {t = unknownOwn.after.t, id = 77, free = false}
+  assert(not byCheck(observe(unknownOwn))[SEAT], "a seat of unknown ownership after the round is neither a pass nor a fail")
+  local inForeign = copyTable(full)
+  inForeign.after = {t = inForeign.after.t, id = 77, own = false, free = false}
+  assert(byCheck(observe(inForeign))[SEAT].ok == false, "a seat in another player's car after the round fails check 2")
+  local parkedAtStart = copyTable(full)
+  parkedAtStart.start.parked = true
+  assert(not byCheck(observe(parkedAtStart))[SEAT], "a client that already spectated at the start has no observed entry")
+  local foreignAtStart = copyTable(full)
+  foreignAtStart.start.id, foreignAtStart.start.own = 76, false
+  assert(not byCheck(observe(foreignAtStart))[SEAT], "a client that started in another player's car has no observed entry")
+  local foreignUnknown = copyTable(full)
+  foreignUnknown.events[2].cleanup.calls[2] = {id = 76, own = false, at = 3}
+  foreignUnknown.events[2].cleanup.calls[1].own = nil
+  assert(byCheck(observe(foreignUnknown))[TARGETS].ok == false, "a known foreign removal fails check 3b even next to an unknown one")
+
+  local unavailable = {
+    {"MPVehicleGE.getOwnMap", function(w) w.game.MPVehicleGE.getOwnMap = nil end, true, false},
+    {"an own-car map (getOwnMap returned nil)", function(w) w.game.MPVehicleGE.getOwnMap = function() return nil end end, true, false},
+    {"MPVehicleGE.isOwn", function(w) w.game.MPVehicleGE.isOwn = nil end, true, true},
+    {"MPVehicleGE.getVehicles", function(w) w.game.MPVehicleGE.getVehicles = nil end, true, true},
+    {"traffic.roundCarOwners", function(w) w.trafficModule.roundCarOwners = nil end, true, true},
+    {"commands.isFreeCamera", function(w) w.game.commands.isFreeCamera = nil end, true, true},
+    {"spectator.spot", function(w) w.spectatorModule.spot = nil end, true, false},
+    {"spectator.parked", function(w) w.spectatorModule.parked = nil end, true, false},
+  }
+  for _, case in ipairs(unavailable) do
+    local c = watchRun(with({mutate = case[2]}))
+    local r = byCheck(c)
+    if case[3] then
+      assert(not r[SEAT], "check 2 without " .. case[1] .. " gives no result")
+      assert(hasNote(c, "check 2 inconclusive"), "check 2 without " .. case[1] .. " is inconclusive")
+    end
+    if case[4] then
+      assert(not r[TARGETS], "check 3b without " .. case[1] .. " gives no result")
+      assert(hasNote(c, "check 3b inconclusive"), "check 3b without " .. case[1] .. " is inconclusive")
+    end
+    noFails(c, "two-client run without " .. case[1])
+  end
+
+  local order = watchRun(with({gameEndsFirst = true}))
+  assert(byCheck(order)[SEAT] and byCheck(order)[SEAT].ok == true,
+    "the seat evidence from before the round end survives the game clearing round-car ownership first")
+  noFails(order, "game handler first")
+
+  local thrown = gapWorld("second")
+  local thrownSuite, thrownCtx = newRun(thrown)
+  gapStep(thrownSuite, "check 3b / record removeTraffic targets").enter(thrownCtx)
+  local originalRemove = thrown.removed
+  thrown.game.MPVehicleGE.getOwnMap = function() error("own map unavailable") end
+  thrown.seat = 7
+  assert(pcall(thrown.trafficModule.removeOwn), "a failing reader inside the recorder never breaks the game's cleanup")
+  assert(#originalRemove == 1 and originalRemove[1] == 7, "the game's cleanup still ran")
+  assert(thrownCtx.state.gap.cleanups[1].own == nil and thrownCtx.state.gap.cleanups[1].returned == true,
+    "an unreadable own-car map stays unknown")
+  thrownSuite.cleanup(thrownCtx)
 end
 
 print("playtest suite shapes and regressions passed")
