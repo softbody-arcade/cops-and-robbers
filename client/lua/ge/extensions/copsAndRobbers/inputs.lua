@@ -38,9 +38,9 @@ local VEHICLE_UNPATCH = "if cnrOrig then recovery.startRecovering, recovery.stop
 
 M.VEHICLE_PATCH = table.concat({
   "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end",
-  "recovery.startRecovering = function() obj:queueGameEngineLua('if copsAndRobbers then copsAndRobbers.requestReset(\"place\") end') end",
+  "recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end",
   "recovery.stopRecovering = function() end",
-  "recovery.loadHome = function() obj:queueGameEngineLua('if copsAndRobbers then copsAndRobbers.requestReset(\"road\") end') end",
+  "recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end",
 }, " ")
 
 local PART_EDITS = {

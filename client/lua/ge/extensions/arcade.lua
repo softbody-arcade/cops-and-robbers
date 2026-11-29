@@ -110,6 +110,16 @@ function M.onClientEndMission()
   protectedCleanup(streetLights.clear)
 end
 
+function M.requestReset(kind)
+  local g = rawget(_G, GAME_EXTENSION)
+  if g and g.requestReset then g.requestReset(kind) end
+end
+
+function M.vehicleModes(data)
+  local g = rawget(_G, GAME_EXTENSION)
+  if g and g.vehicleModes then g.vehicleModes(data) end
+end
+
 function M.onExtensionUnloaded()
   protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
   protectedCleanup(extensions.unload, GAME_EXTENSION)

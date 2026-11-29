@@ -906,3 +906,33 @@ for _, target in ipairs({ "cnr_lightning_flash", "cnr_lightning_bolt_1_1", "cnr_
     assert(env.sky.objects.cnr_lightning_flash, "the next storm has no flash")
   end)
 end
+
+test("vehicle Lua calls reach the game through arcade", function()
+  local env = bootClient()
+  env.fire("cnr_roundSetup", { role = "cop", runnerId = 2, model = "pickup", config = "vehicles/pickup/base.pc", phase = "prep", runnerPos = { x = 0, y = 0, z = 0 } })
+  env.tick(1)
+  env.fire("cnr_release", {})
+  env.fire("cnr_state", { resetAllowed = true })
+  env.tick(0.2)
+  local before = env.teleported
+  env.veh.pos = vec3(500, 500, 0)
+  env.manager.requestReset("place")
+  assertEq(env.teleported, before + 1)
+end)
+
+test("forwarders do nothing with no game loaded", function()
+  local env = bootClient()
+  extensions.unload("copsAndRobbers")
+  local commands, teleported = #env.veh.commands, env.teleported
+  env.manager.requestReset("road")
+  env.manager.vehicleModes({})
+  assertEq(#env.veh.commands, commands)
+  assertEq(env.teleported, teleported)
+end)
+
+test("the recovery patch calls arcade", function()
+  local patch = require("copsAndRobbers/inputs").VEHICLE_PATCH
+  assert(patch:find('arcade.requestReset("place")', 1, true), "no place reset call")
+  assert(patch:find('arcade.requestReset("road")', 1, true), "no road reset call")
+  assertEq(patch:find("copsAndRobbers", 1, true), nil)
+end)

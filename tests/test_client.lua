@@ -1467,9 +1467,9 @@ test("your traction control and drive mode are noted during a round, not right a
   startCop(env)
   local mark = #env.veh.commands + 1
   env.tick(1)
-  assertEq(hasCommand(env, "copsAndRobbers.vehicleModes", mark), false)
+  assertEq(hasCommand(env, "arcade.vehicleModes", mark), false)
   env.tick(4)
-  assertEq(hasCommand(env, "copsAndRobbers.vehicleModes", mark), true)
+  assertEq(hasCommand(env, "arcade.vehicleModes", mark), true)
 end)
 
 test("noted modes are saved and put back on the next car", function()

@@ -5,7 +5,7 @@ M.FILE = "/settings/cnr_vehicle_modes.json"
 M.CAPTURE = table.concat({
   "local s = {controller = controller.getState and controller.getState() or nil,",
   " powertrain = powertrain and powertrain.getState and powertrain.getState() or nil}",
-  " obj:queueGameEngineLua('if copsAndRobbers then copsAndRobbers.vehicleModes(' .. serialize(s) .. ') end')",
+  " obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ') end')",
 })
 
 local function literal(v)
