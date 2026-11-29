@@ -20,6 +20,46 @@ local function originals(ctx)
   return values, table.concat(rows, ", ")
 end
 
+local function unfreezeAI(ctx)
+  local frozen = ctx.state.frozenAI
+  if not frozen then return end
+  local runners, cops = false, false
+  for id, role in pairs(frozen) do
+    local obj = be:getObjectByID(id)
+    if obj then
+      obj:queueLuaCommand("controller.setFreeze(0)")
+      if role == "runner" then runners = true elseif role == "cop" then cops = true end
+    end
+  end
+  if runners or cops then
+    local ai = require("copsAndRobbers/ai")
+    if runners then ai.releaseRunner() end
+    if cops then
+      local player = be:getPlayerVehicle(0)
+      ai.releaseCops(player and player:getID() or nil)
+    end
+  end
+  ctx.state.frozenAI, ctx.state.freezeEntries, ctx.state.nextFreezeAt = nil, nil, nil
+end
+
+local function freezeAI(ctx, entries)
+  local frozen = ctx.state.frozenAI or {}
+  ctx.state.frozenAI = frozen
+  ctx.state.freezeEntries = ctx.state.freezeEntries or {}
+  local ai = require("copsAndRobbers/ai")
+  for _, entry in ipairs(entries) do
+    if entry.role == "runner" or entry.role == "cop" then
+      local id = entry.obj:getID()
+      frozen[id] = entry.role
+      ctx.state.freezeEntries[id] = entry.id
+      ai.penalty(entry.id)
+      entry.obj:queueLuaCommand('ai.setMode("disabled") controller.setFreeze(1)')
+    end
+  end
+end
+
+local restoredRig, trailerOf
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -27,6 +67,7 @@ local function cleanup(ctx, continuing)
     local ok, err = pcall(fn, s[key])
     if ok then s[key] = nil else ctx.fail("cleanup " .. key, tostring(err)) end
   end
+  undo("frozenAI", function() unfreezeAI(ctx) end)
   undo("throttleId", function(id)
     local car = be:getObjectByID(id)
     if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
@@ -38,6 +79,7 @@ local function cleanup(ctx, continuing)
     require("copsAndRobbers/hudfeed").connect(true)
     ctx.note("Reconnected HUD after reload (workaround for #117)")
   end)
+  undo("reloadRoute", function(value) copsAndRobbers.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
@@ -47,6 +89,32 @@ local function cleanup(ctx, continuing)
     if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
+  if not s.rigComplete then
+    local tracked = false
+    for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
+      local id = s[key]
+      local vehicle = id and be:getObjectByID(id)
+      if vehicle and vehicle:getID() == id then tracked = true end
+      undo(key, function(vid)
+        local car = be:getObjectByID(vid)
+        if car and car:getID() == vid then car:delete() end
+      end)
+    end
+    if not tracked and s.truckPose and s.trailerPose then
+      local found, truck, trailer, matches = pcall(restoredRig, s)
+      if not found then
+        ctx.fail("clean up restored rig", tostring(truck) .. "; remove the test truck and trailer by hand")
+      elseif truck then
+        for _, car in ipairs({trailer, truck}) do
+          local id = car:getID()
+          local ok, err = pcall(car.delete, car)
+          if not ok then ctx.fail("clean up restored rig", "could not delete vehicle " .. id .. " (" .. tostring(err) .. "); remove it by hand") end
+        end
+      elseif matches > 1 then
+        ctx.fail("clean up restored rig", matches .. " hitched rigs match the test rig's position; remove the test truck and trailer by hand")
+      end
+    end
+  end
   if s.changed and next(s.changed) then
     local values, detail = originals(ctx)
     ctx.note("Original settings for the host to verify: " .. detail)
@@ -131,11 +199,22 @@ local function recordNew(seen, current, baseline)
   end
 end
 
-local function names(set)
-  local list = {}
-  for name in pairs(set) do list[#list + 1] = name end
-  table.sort(list)
-  return table.concat(list, ", ")
+local function boltCounts(bolts)
+  local serials, segments = {}, 0
+  for name in pairs(bolts) do
+    segments = segments + 1
+    local serial = name:match("^cnr_lightning_bolt_(%d+)_")
+    if serial then serials[serial] = true end
+  end
+  local count = 0
+  for _ in pairs(serials) do count = count + 1 end
+  return count, segments
+end
+
+local function countSet(set)
+  local count = 0
+  for _ in pairs(set) do count = count + 1 end
+  return count
 end
 
 local function remainingObjects(ctx, all)
@@ -147,7 +226,7 @@ local function remainingObjects(ctx, all)
   ctx.check("scene cleanup", #left == 0, #left .. " remaining " .. table.concat(left, ", "))
 end
 
-local function trailerOf(truck)
+function trailerOf(truck)
   if not truck then return end
   local entry = core_trailerRespawn.getTrailerData()[truck:getID()]
   local id = type(entry) == "table" and entry.trailerId or entry
@@ -156,7 +235,29 @@ end
 
 local function pose(car)
   local d = car:getDirectionVector()
-  return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg(math.atan2(d.x, d.y))}
+  return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg((math.atan2 or math.atan)(d.x, d.y))}
+end
+
+function restoredRig(s)
+  local function matches(car, saved)
+    return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 5
+  end
+  local own = MPVehicleGE and MPVehicleGE.isOwn
+  local function owned(car)
+    return not own or own(car:getID()) == true
+  end
+  local foundTruck, foundTrailer, count = nil, nil, 0
+  for i = 0, be:getObjectCount() - 1 do
+    local truck = be:getObject(i)
+    if matches(truck, s.truckPose) and owned(truck) then
+      local trailer = trailerOf(truck)
+      if trailer and matches(trailer, s.trailerPose) and owned(trailer) then
+        foundTruck, foundTrailer, count = truck, trailer, count + 1
+      end
+    end
+  end
+  if count == 1 then return foundTruck, foundTrailer, 1 end
+  return nil, nil, count
 end
 
 local function checkPose(ctx, name, car, saved)
@@ -200,60 +301,100 @@ return function(helpers)
 
   local function add(step, question)
     local section = group
+    if not step.description then
+      step.description, step.generic = "Waiting for " .. step.name .. ".", true
+    end
     local enter, poll, timedOut = step.enter, step.poll, step.onTimeout
+    local nextStatus, lastStatus = 0, nil
     local function guarded(ctx, fn)
       local ok, value = pcall(fn, ctx)
       if ok then return value end
       cleanup(ctx, true)
       ctx.fail(step.name, tostring(value))
-      ctx.state.failedGroup, ctx.state.failedStep = section, step.name
+      ctx.state.failedGroup, ctx.state.failedStep, ctx.state.failedReason = section, step.name, nil
       return true
     end
     step.enter = function(ctx)
+      nextStatus, lastStatus = 0, nil
       if ctx.state.failedGroup == section then
-        ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed")
+        ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed" .. (ctx.state.failedReason and ": " .. ctx.state.failedReason or ""))
+      elseif ctx.state.round and ctx.state.unexpectedRoundEnd then
+        cleanup(ctx, true)
+        ctx.fail(step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd))
+        ctx.state.failedGroup, ctx.state.failedStep, ctx.state.failedReason = section, step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd)
       elseif enter then
         return guarded(ctx, enter)
       end
     end
     step.poll = function(ctx)
       if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
+      if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
+        guarded(ctx, function(c)
+          local ai = require("copsAndRobbers/ai")
+          for _, id in pairs(c.state.freezeEntries) do ai.penalty(id) end
+          c.state.nextFreezeAt = c.t + 0.5
+        end)
+      end
       if ctx.state.failedGroup == section then return step.fatal and "abort" or true end
+      if ctx.state.round and ctx.state.unexpectedRoundEnd then
+        cleanup(ctx, true)
+        ctx.fail(step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd))
+        ctx.state.failedGroup, ctx.state.failedStep, ctx.state.failedReason = section, step.name, "round ended: " .. tostring(ctx.state.unexpectedRoundEnd)
+        return step.fatal and "abort" or true
+      end
       if not poll then return true end
-      local result = guarded(ctx, poll)
+      local result = guarded(ctx, function(c)
+        local say = c.say
+        if say then
+          c.say = function(text)
+            if text ~= lastStatus and c.t >= nextStatus then nextStatus, lastStatus = c.t + 5, text say(text) end
+          end
+        end
+        local ok, value = pcall(poll, c)
+        c.say = say
+        if not ok then error(value, 0) end
+        return value
+      end)
       if step.fatal and ctx.state.failedGroup == section then return "abort" end
       return result
     end
     step.onTimeout = function(ctx)
       if question then return timedOut(ctx) end
       cleanup(ctx, true)
-      ctx.state.failedGroup, ctx.state.failedStep = section, step.name
+      ctx.state.failedGroup, ctx.state.failedStep, ctx.state.failedReason = section, step.name, nil
       if timedOut then timedOut(ctx) end
     end
     steps[#steps + 1] = step
   end
 
-  local function run(label, fn)
-    add(helpers.action(group .. " / " .. label, fn))
+  local function run(label, description, fn)
+    local step = helpers.action(group .. " / " .. label, fn)
+    step.description = description
+    add(step)
   end
-  local function wait(seconds, label)
-    add(helpers.wait(group .. " / " .. (label or "wait " .. seconds .. " s"), seconds))
+  local function wait(seconds, label, description)
+    local step = helpers.wait(group .. " / " .. (label or "wait " .. seconds .. " s"), seconds)
+    step.description = description or "Waiting " .. seconds .. " seconds for the current scene to settle."
+    step.generic = not description
+    add(step)
   end
-  local function ask(label, question, timeout)
-    add(helpers.ask(group .. " / " .. label, question, timeout or 300), true)
+  local function ask(label, question, description, timeout)
+    local step = helpers.ask(group .. " / " .. label, question, timeout or 300)
+    step.description = description
+    add(step, true)
   end
-  local function poll(label, timeout, fn, enter, fatal)
-    add({name = group .. " / " .. label, timeout = timeout, enter = enter, poll = fn, fatal = fatal})
+  local function poll(label, timeout, description, fn, enter, fatal)
+    add({name = group .. " / " .. label, timeout = timeout, description = description, enter = enter, poll = fn, fatal = fatal})
   end
   local function idle(ctx) return ctx.state.panel.phase == "idle" end
   local function awaitIdle(label)
-    poll(label, 30, function(ctx) if idle(ctx) then return true end end)
+    poll(label, 30, "Waiting up to 30 seconds for the server to return to idle after the practice.", function(ctx) if idle(ctx) then return true end end)
   end
   local function settings(values, restoring, fatal)
     local name = restoring and "restore host settings" or group .. " settings"
     local id = "step3-" .. name
     local sent = false
-    poll(name, 30, function(ctx)
+    poll(name, 30, (restoring and "Restoring" or "Saving") .. " host settings and waiting up to 30 seconds for confirmation.", function(ctx)
       local s = ctx.state
       if not sent then
         if not idle(ctx) then return end
@@ -277,13 +418,15 @@ return function(helpers)
   end
   local function practice(role, spectator, label)
     local sent = false
-    poll(label or "practice prep", 90, function(ctx)
+    poll(label or "practice prep", 90, "Starting a " .. role .. " practice and waiting up to 90 seconds for preparation.", function(ctx)
       local s = ctx.state
       if not sent then
         if not idle(ctx) then return end
         s.sittingOut = spectator
         sitOut(spectator)
         s.round = true
+        s.releaseSeen = false
+        s.expectedRoundEnd, s.unexpectedRoundEnd = nil, nil
         command(ctx, "test " .. role)
         sent = true
       end
@@ -294,7 +437,7 @@ return function(helpers)
     end)
   end
   local function go(after)
-    poll("go", 60, function(ctx)
+    poll("go", 60, "The suite presses GO itself as soon as the round allows it; nothing to do.", function(ctx)
       local p = ctx.state.panel
       if (p.phase == "prep" or p.phase == "ready") and p.can and p.can.go and not p.goBlocked then
         command(ctx, "go")
@@ -303,11 +446,10 @@ return function(helpers)
       end
     end)
   end
-  local function finishRound(how, seconds)
-    run(how .. " round", function(ctx) command(ctx, how) end)
-    if seconds then wait(seconds) end
-    poll("back to idle after " .. how, 30, function(ctx)
-      if idle(ctx) then
+  local function finishRound(how, ready)
+    run(how .. " round", "Ending the round with " .. how .. ".", function(ctx) ctx.state.expectedRoundEnd = true command(ctx, how) end)
+    poll("back to idle after " .. how, 20, ready and "Waiting up to 20 seconds for the round to end and the rig to return to its original position." or "Waiting up to 20 seconds for the round to end and the server to return to idle.", function(ctx)
+      if idle(ctx) and (not ready or ready(ctx)) then
         ctx.state.round = nil
         cleanup(ctx, true)
         return true
@@ -315,7 +457,7 @@ return function(helpers)
     end)
   end
 
-  poll("connected and idle", 15, function(ctx)
+  poll("connected and idle", 15, "Opening the host panel and checking that the server is idle, within 15 seconds.", function(ctx)
     local s = ctx.state
     if not s.panel then return end
     if not idle(ctx) then
@@ -340,29 +482,31 @@ return function(helpers)
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
-    ctx.listen("cnr_release", function() end)
+    ctx.listen("cnr_release", function() s.releaseSeen = true end)
+    ctx.listen("cnr_roundEnd", function(data)
+      if s.round and not s.expectedRoundEnd then s.unexpectedRoundEnd = tostring(data and data.reason) end
+    end)
     s.panelOpen = true
     ctx.send("cnr_panel", {action = "open"})
   end, true)
 
   settings(function(s)
-    if s.saved.carMode == "evolving" then return {carMode = "random"} end
+    return {catchHoldSeconds = 3600, runnerCountdownSeconds = 0, headStartSeconds = 0, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end, false, true)
 
   group = "#73 load"
-  run("extensions and handlers", function(ctx)
+  run("extensions and handlers", "Checking that the extensions and event handlers are loaded.", function(ctx)
     ctx.check("extensions loaded", loaded("arcade") and loaded("copsAndRobbers"), "arcade=" .. tostring(loaded("arcade")) .. ", copsAndRobbers=" .. tostring(loaded("copsAndRobbers")))
     checkHandlers(ctx, true)
   end)
-  ask("HUD and panel", "Are the Cops and Robbers HUD and host panel showing?")
+  ask("HUD and panel", "Are the Cops and Robbers HUD and host panel showing?", "Check that the HUD and host panel are visible, then answer in the app within five minutes.")
 
-  group = "#73 rain"
-  settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
-    weatherChangeMinMinutes = 3, weatherChangeMaxMinutes = 3, badWeatherChancePercent = 0,
-    runnerCountdownSeconds = 3, headStartSeconds = 7, roundTimeLimitSeconds = 0})
+  group = "#73 rain roof"
+  settings({weather = "rain", timeOfDay = "noon", weatherChanges = false,
+    runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0})
   practice("cop", false)
   local nextRainCheck = 0
-  poll("wet asphalt and rain objects", 20, function(ctx)
+  poll("wet asphalt and rain objects", 20, "Waiting up to 20 seconds for rain and wet asphalt to appear in preparation.", function(ctx)
     if ctx.t < nextRainCheck then return end
     nextRainCheck = ctx.t + 0.25
     local static = grip()
@@ -372,19 +516,37 @@ return function(helpers)
     end
   end)
   go()
-  ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?")
-  poll("weather changes from rain", 330, function(ctx)
+  ask("rain under cover", "Can you see and hear rain? Drive under a roof (canopy, bridge, tunnel): does the rain go quiet, and come back outside?", "Drive under cover and back into the rain, then answer about the sound and visuals within five minutes.")
+  finishRound("end")
+
+  group = "#73 rain"
+  settings({weather = "rain", timeOfDay = "noon", weatherChanges = true,
+    weatherChangeMinMinutes = 1, weatherChangeMaxMinutes = 1, badWeatherChancePercent = 0,
+    runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0})
+  practice("cop", false)
+  go()
+  poll("weather changes from rain", 120, "Waiting up to two minutes for the rain to start clearing, about 60 seconds after GO.", function(ctx)
     local weather = arcade.conditions.weather()
-    if weather and weather ~= "rain" and ctx.state.panel.phase == "running" then
-      ctx.pass("weather change", "rain -> " .. weather)
+    if ctx.say then ctx.say("Weather: " .. tostring(weather) .. "; phase: " .. tostring(ctx.state.panel.phase)) end
+    local target
+    if arcade.conditions.weatherBlend then
+      local from
+      from, target = arcade.conditions.weatherBlend()
+    end
+    if ctx.state.panel.phase == "running" and ((target and target ~= "rain") or (weather and weather ~= "rain")) then
+      ctx.pass("weather change", "rain -> " .. tostring(target or weather))
       return true
     end
   end)
-  ask("weather notice", "Did a weather-change notice show on the HUD?")
+  ask("weather notice", "Did a weather-change notice show on the HUD?", "Check whether the weather-change notice appeared, then answer within five minutes.")
   finishRound("end")
   group = "#73 rain restoration"
-  wait(4)
-  run("dry environment", function(ctx)
+  poll("rain cleanup settled", 10, "Waiting up to ten seconds for dry grip, rain cleanup and environment control to return.", function(ctx)
+    local a, b = grip()
+    if a == ctx.state.static and b == ctx.state.sliding and not scenetree.findObject("cnr_precipitation")
+        and not scenetree.findObject("cnr_rain_sound") and core_environment.canChange() then return true end
+  end)
+  run("dry environment", "Checking that the rain effects and road grip have reset.", function(ctx)
     checkDry(ctx, "grip after rain")
     remainingObjects(ctx, false)
     checkEnvironment(ctx, "environment after rain")
@@ -392,12 +554,12 @@ return function(helpers)
 
   group = "#73 thunderstorm"
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false,
+    return {weather = "thunderstorm", timeOfDay = "night", weatherChanges = false, lightningMinSeconds = 2, lightningMaxSeconds = 2,
       weatherChangeMinMinutes = s.saved.weatherChangeMinMinutes, weatherChangeMaxMinutes = s.saved.weatherChangeMaxMinutes,
-      badWeatherChancePercent = s.saved.badWeatherChancePercent, runnerCountdownSeconds = s.saved.runnerCountdownSeconds,
-      headStartSeconds = s.saved.headStartSeconds, roundTimeLimitSeconds = s.saved.roundTimeLimitSeconds}
+      badWeatherChancePercent = s.saved.badWeatherChancePercent, runnerCountdownSeconds = 0,
+      headStartSeconds = 0, roundTimeLimitSeconds = s.saved.roundTimeLimitSeconds}
   end)
-  run("enable flashes", function(ctx)
+  run("enable flashes", "Enabling lightning flashes.", function(ctx)
     ctx.state.prefChanged = true
     flashes(true)
   end)
@@ -408,24 +570,43 @@ return function(helpers)
     assert(phase == "running" and weather == "thunderstorm",
       "expected an active thunderstorm chase, saw " .. tostring(phase) .. " / " .. tostring(weather))
   end
-  poll("storm chase running", 30, function(ctx)
-    if ctx.state.panel.phase == "running" then
-      requireStorm(ctx)
-      return true
-    end
-  end)
+  local function awaitStormRunning()
+    poll("storm chase running", 30, "Waiting up to 30 seconds for the thunderstorm chase to start.", function(ctx)
+      if ctx.state.panel.phase == "running" then
+        requireStorm(ctx)
+        return true
+      end
+    end)
+  end
+  awaitStormRunning()
+  local function awaitStormEffects()
+    local nextScan, seenBolts, seenThunder = 0, {}, {}
+    poll("storm effects ready", 30, "Waiting up to 30 seconds for rain, a lightning bolt and thunder before continuing.", function(ctx)
+      if ctx.t < nextScan then return end
+      nextScan = ctx.t + 0.25
+      local bolts, thunder = stormObjects()
+      recordNew(seenBolts, bolts)
+      recordNew(seenThunder, thunder)
+      if scenetree.findObject("cnr_precipitation") and next(seenBolts) and next(seenThunder) then return true end
+    end, function() nextScan, seenBolts, seenThunder = 0, {}, {} end)
+  end
   local function stormSample(off)
     local bolts, thunder, baseBolts, baseThunder, nextScan
-    local label = off and "flashes disabled for 60 s" or "lightning and thunder"
-    poll(label, off and 62 or 120, function(ctx)
+    local label = off and "flashes disabled for 20 s" or "lightning and thunder"
+    poll(label, off and 22 or 30, off and "Watching for thunder without flashes for 20 seconds; look at the sky." or "Watching for lightning and thunder for up to 30 seconds; look at the sky.", function(ctx)
       if ctx.t < nextScan then return end
       nextScan = ctx.t + 0.25
       local b, t = stormObjects()
       recordNew(bolts, b, baseBolts)
       recordNew(thunder, t, baseThunder)
       requireStorm(ctx)
-      if off and ctx.elapsed() >= 60 or not off and next(bolts) and next(thunder) then
-        local detail = "bolts=[" .. names(bolts) .. "], thunder=[" .. names(thunder) .. "]"
+      if ctx.say then
+        local count, segments = boltCounts(bolts)
+        ctx.say(string.format("%d bolts (%d segments), %d thunders", count, segments, countSet(thunder)))
+      end
+      if off and ctx.elapsed() >= 20 or not off and next(bolts) and next(thunder) then
+        local count, segments = boltCounts(bolts)
+        local detail = string.format("%d bolts (%d segments), %d thunders", count, segments, countSet(thunder))
         ctx.check(label, (not off or not next(bolts)) and next(thunder) ~= nil, detail)
         return true
       end
@@ -440,45 +621,55 @@ return function(helpers)
     end)
   end
   stormSample(false)
-  ask("storm effects", "Did you see lightning flashes and hear thunder?")
+  ask("storm effects", "Did you see lightning flashes and hear thunder?", "Watch the sky and listen for thunder, then answer within five minutes.")
   stormSample(true)
-  ask("thunder only", "With flashes off: thunder still, no flashes?")
-  run("enable lightning again", function(ctx) flashes(true) ctx.state.flashesOff = nil end)
+  ask("thunder only", "With flashes off: thunder still, no flashes?", "Watch and listen with flashes disabled, then answer within five minutes.")
+  run("enable lightning again", "Turning lightning flashes back on.", function(ctx) flashes(true) ctx.state.flashesOff = nil end)
   finishRound("stop")
 
   group = "#73 prep sky"
   settings({weather = "random", timeOfDay = "random", dayLength = "off"})
   practice("cop", false)
-  wait(4, "wait for prep sky to settle")
-  ask("observe original sky", "Note the sky and the HUD weather line, then press Pass.")
-  run("record sky", function(ctx)
+  wait(4, "wait for prep sky to settle", "Waiting four seconds for the initial sky to settle before you inspect it.")
+  ask("observe original sky", "Note the sky and the HUD weather line, then press Pass.", "Observe the sky and HUD weather line, then press Pass within five minutes.")
+  run("record sky", "Recording the current sky and time.", function(ctx)
     ctx.state.weather, ctx.state.time = arcade.conditions.weather(), core_environment.getTimeOfDay().time
     assert(ctx.state.weather and ctx.state.time, "missing prep sky")
   end)
-  run("request new sky", function(ctx) command(ctx, "sky") end)
-  wait(4)
-  run("compare sky", function(ctx)
+  run("request new sky", "Requesting a new sky.", function(ctx) command(ctx, "sky") end)
+  wait(4, nil, "Waiting four seconds for the new sky to settle before comparing it.")
+  run("compare sky", "Comparing the new sky with the original.", function(ctx)
     local s = ctx.state
     local weather, time = arcade.conditions.weather(), core_environment.getTimeOfDay().time
     local delta = math.abs((time - s.time + 0.5) % 1 - 0.5)
     ctx.check("new sky", weather and (weather ~= s.weather or delta > 0.01),
       string.format("%s at %.3f -> %s at %.3f", s.weather, s.time, tostring(weather), time))
   end)
-  ask("sky and HUD", "Did the sky and the HUD line change?")
+  ask("sky and HUD", "Did the sky and the HUD line change?", "Compare the sky and HUD with the earlier view, then answer within five minutes.")
   finishRound("stop")
 
   group = "#73 reload"
-  settings({weather = "thunderstorm"})
+  run("enable flashes", "Enabling flashes for the reload storm check.", function(ctx) ctx.state.prefChanged = true flashes(true) end)
+  settings({weather = "thunderstorm", lightningMinSeconds = 2, lightningMaxSeconds = 2})
   practice("cop", true)
   go()
-  wait(25)
-  run("unload arcade", function(ctx)
+  awaitStormEffects()
+  run("unload arcade", "Unloading the arcade extension during the storm.", function(ctx)
     requireStorm(ctx)
+    local playerSettings = require("copsAndRobbers/playerSettings")
+    local ok, saved = pcall(jsonReadFile, playerSettings.FILE)
+    local current = playerSettings.load(ok and saved or nil)
+    ctx.state.reloadRoute = current.route
+    local changed = current.route == "never" and "always" or "never"
+    copsAndRobbers.ui({action = "setting", key = "route", value = changed})
+    local readOk, written = pcall(jsonReadFile, playerSettings.FILE)
+    assert(readOk and type(written) == "table" and written.route == changed, "could not save test route preference")
+    ctx.state.reloadPreferences = playerSettings.load(written)
     ctx.state.unloaded = true
     extensions.unload("arcade")
   end)
-  wait(1)
-  run("inspect after unload", function(ctx)
+  wait(1, nil, "Waiting one second for the extensions to unload before checking cleanup.")
+  run("inspect after unload", "Checking that the storm and handlers were cleaned up.", function(ctx)
     local a, c = loaded("arcade"), loaded("copsAndRobbers")
     ctx.check("extensions unloaded", not a and not c, "arcade=" .. tostring(a) .. ", copsAndRobbers=" .. tostring(c))
     remainingObjects(ctx, false)
@@ -486,46 +677,123 @@ return function(helpers)
     checkEnvironment(ctx, "environment after unload")
     checkHandlers(ctx, false)
   end)
-  ask("storm vanished", "Did the storm vanish cleanly, without errors on screen?")
-  run("reload arcade", function(ctx)
+  ask("storm vanished", "Did the storm vanish cleanly, without errors on screen?", "Check that the storm disappeared without errors, then answer within five minutes.")
+  run("reload arcade", "Reloading the arcade extension and reconnecting the HUD.", function(ctx)
     extensions.load("arcade")
     assert(loaded("arcade") and loaded("copsAndRobbers"), "both extensions should reload")
     ctx.pass("reload", "arcade and copsAndRobbers loaded")
     checkHandlers(ctx, true)
     require("copsAndRobbers/hudfeed").connect(true)
-    ctx.note("Reconnected HUD after reload (workaround for #117)")
+    ctx.note("Reconnected HUD after reload (workaround for #117); colour, rules and lobby are expected to be missing until #117 is fixed.")
     ctx.state.unloaded = nil
+    if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
+  end)
+  run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
+    local loadedPrefs, i = nil, 1
+    while true do
+      local key, value = debug.getupvalue(copsAndRobbers.onUpdate, i)
+      if not key then break end
+      if key == "prefs" then loadedPrefs = value break end
+      i = i + 1
+    end
+    assert(type(loadedPrefs) == "table", "reloaded onUpdate has no preferences upvalue")
+    local expected, differences = ctx.state.reloadPreferences, {}
+    for key, value in pairs(expected) do
+      if loadedPrefs[key] ~= value then differences[#differences + 1] = key end
+    end
+    for key in pairs(loadedPrefs) do
+      if expected[key] == nil then differences[#differences + 1] = key end
+    end
+    table.sort(differences)
+    ctx.check("local preferences kept after reload", #differences == 0,
+      "source: reloaded onUpdate preferences; " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
+  end)
+  run("restore route preference", "Restoring the original route preference.", function(ctx)
+    copsAndRobbers.ui({action = "setting", key = "route", value = ctx.state.reloadRoute})
+    ctx.state.reloadRoute = nil
   end)
   finishRound("stop")
   practice("cop", true, "practice after reload")
-  run("stop reloaded practice", function(ctx) cleanup(ctx, true) end)
+  run("stop reloaded practice", "Stopping the practice after the reload.", function(ctx) cleanup(ctx, true) end)
   awaitIdle("reloaded practice idle")
+  run("check player car after reload", "Checking for the known missing-car issue after the reload.", function(ctx)
+    if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
+  end)
 
   group = "#12 spectating with a rig"
-  ask("park rig", "Park a hitched truck and trailer at an angle beside a landmark, then press Pass.", 600)
-  run("record hitch and poses", function(ctx)
+  local carPrompt = helpers.ask(group .. " / replace missing car", "Your car was removed by the reload check (known issue #124). Spawn any car and get in, then press Pass.", 300)
+  carPrompt.description = "If your car is missing after reload, spawn one and get in, then press Pass within five minutes."
+  local promptPoll, carPresent = carPrompt.poll, false
+  carPrompt.enter = function(ctx)
+    carPresent = be:getPlayerVehicle(0) ~= nil
+    if carPresent then ctx.note("Player car is present after the reload; no replacement needed.") end
+  end
+  carPrompt.poll = function(ctx)
+    if carPresent then return true end
+    if promptPoll then return promptPoll(ctx) end
+  end
+  add(carPrompt, true)
+  run("spawn rig", "Spawning a truck and a trailer lined up behind it next to your car.", function(ctx)
+    local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+    local direction = car:getDirectionVector()
+    local d = vec3(direction.x, direction.y, 0):normalized()
+    local p = car:getPosition() + d:cross(vec3(0, 0, 1)) * 15
+    local truck = assert(core_vehicles.spawnNewVehicle("us_semi", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "truck spawn failed")
+    ctx.state.spawnedTruckId = truck:getID()
+    local trailer = assert(core_vehicles.spawnNewVehicle("dryvan", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "trailer spawn failed")
+    ctx.state.spawnedTrailerId = trailer:getID()
+    local truckDirection = truck:getDirectionVector()
+    local dTruck = vec3(truckDirection.x, truckDirection.y, 0):normalized()
+    local truckPos = truck:getPosition()
+    local trailerPos = truckPos - dTruck * 13
+    trailerPos.z = truckPos.z + 1
+    local q = quatFromDir(-dTruck, vec3(0, 0, 1))
+    trailer:setPositionRotation(trailerPos.x, trailerPos.y, trailerPos.z, q.x, q.y, q.z, q.w)
+  end)
+  ask("hitch spawned rig", "Get in the truck and reverse onto the trailer to hitch it (or press the couple key). Then drive a little so the rig stands at an angle, and press Pass.", "Hitch the spawned rig and drive it to an angle, then press Pass within five minutes.", 300)
+  run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
     local truck = be:getPlayerVehicle(0)
     local trailer = trailerOf(truck)
-    assert(trailer, "no trailer coupled to the player's truck; skipping rig practice")
+    if not truck or truck:getID() ~= ctx.state.spawnedTruckId or not trailer or trailer:getID() ~= ctx.state.spawnedTrailerId then
+      error("rig not hitched", 0)
+    end
+    ctx.pass("rig hitched", "spawned truck and trailer are coupled")
+  end)
+  run("record hitch and poses", "Recording the hitched rig and its position.", function(ctx)
+    local truck = be:getObjectByID(ctx.state.spawnedTruckId)
+    local trailer = trailerOf(truck)
+    assert(trailer and trailer:getID() == ctx.state.spawnedTrailerId, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
     ctx.state.truckPose, ctx.state.trailerPose = pose(truck), pose(trailer)
     ctx.pass("original coupling", truck:getID() .. " -> " .. trailer:getID())
   end)
   practice("cop", true)
   go()
-  wait(30)
-  finishRound("end", 8)
-  run("inspect restored rig", function(ctx)
-    local truck = be:getPlayerVehicle(0)
-    local trailer = trailerOf(truck)
-    ctx.check("restored coupling", trailer ~= nil, trailer and (truck:getID() .. " -> " .. trailer:getID()) or "no trailer on player's truck")
+  wait(5, nil, "Watching the spectator chase for five seconds before ending the round.")
+  finishRound("end", function(ctx)
+    local truck, trailer = restoredRig(ctx.state)
+    return truck ~= nil and trailer ~= nil
+  end)
+  poll("inspect restored rig", 15, "Waiting up to 15 seconds for the game to hitch the restored trailer again, then checking the rig's position and angle.", function(ctx)
+    local truck, trailer = restoredRig(ctx.state)
+    if not truck then
+      ctx.state.coupledAt = nil
+      return
+    end
+    if truck:getID() ~= ctx.state.spawnedTruckId or trailer:getID() ~= ctx.state.spawnedTrailerId then ctx.state.coupledAt = nil end
+    ctx.state.spawnedTruckId, ctx.state.spawnedTrailerId = truck:getID(), trailer:getID()
+    ctx.state.coupledAt = ctx.state.coupledAt or ctx.t
+    if ctx.t - ctx.state.coupledAt < 1 then return end
+    ctx.state.coupledAt = nil
+    ctx.pass("restored coupling", truck:getID() .. " -> " .. trailer:getID())
     checkPose(ctx, "restored truck", truck, ctx.state.truckPose)
     checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
+    return true
   end)
-  ask("pull away", "Drive the truck away: does the trailer follow?")
+  ask("pull away", "Drive the truck away: does the trailer follow?", "Drive the restored truck away and answer whether the trailer follows within five minutes.")
 
   group = "#12 driving with a rig"
-  ask("hitch rig", "Re-hitch the rig if needed, then Pass.")
-  run("spawn spare and save IDs", function(ctx)
+  ask("hitch rig", "Re-hitch the rig if needed, then Pass.", "Re-hitch the rig if needed, then press Pass within five minutes.")
+  run("spawn spare and save IDs", "Spawning a spare vehicle and recording the vehicle IDs.", function(ctx)
     local truck = be:getPlayerVehicle(0)
     local trailer = trailerOf(truck)
     assert(trailer, "no trailer coupled to the player's truck; skipping driving practice")
@@ -540,8 +808,13 @@ return function(helpers)
   end)
   settings({trafficPerPlayer = 3})
   practice("cop", false)
-  wait(12)
-  run("inspect round vehicles", function(ctx)
+  poll("round vehicles ready", 30, "Waiting up to 30 seconds for at least two other round vehicles to spawn.", function(ctx)
+    local car = be:getPlayerVehicle(0)
+    local trailer, spare = be:getObjectByID(ctx.state.trailerId), be:getObjectByID(ctx.state.spareId)
+    local others = be:getObjectCount() - (car and 1 or 0) - (trailer and 1 or 0) - (spare and 1 or 0)
+    return car and others >= 2
+  end)
+  run("inspect round vehicles", "Checking the vehicles spawned for the round.", function(ctx)
     local s = ctx.state
     local car = be:getPlayerVehicle(0)
     local id = car and car:getID()
@@ -553,16 +826,17 @@ return function(helpers)
     ctx.check("AI and traffic vehicles", others >= 2, others .. " other vehicles")
   end)
   go()
-  wait(20)
-  finishRound("end", 8)
-  run("inspect player's round car", function(ctx)
+  wait(5, nil, "Waiting five seconds during the chase before ending the round.")
+  finishRound("end")
+  run("inspect player's round car", "Checking that the player kept the round car.", function(ctx)
     local car = be:getPlayerVehicle(0)
     local id = car and car:getID()
     ctx.check("kept round car", id == ctx.state.truckId, ctx.state.truckId .. " -> " .. tostring(id))
+    ctx.state.rigComplete = true
   end)
 
   group = "#12 throttle"
-  local dusk = {weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0}
+  local dusk = {weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 1, headStartSeconds = 2}
   settings(dusk)
   practice("cop", false)
   local hold = 'input.event("throttle", 1, 2) input.event("parkingbrake", 0, 2) input.event("brake", 0, 2)'
@@ -576,8 +850,9 @@ return function(helpers)
     s.jump = nil
     car:queueLuaCommand(hold)
   end)
-  poll("hold from go", 30, function(ctx)
+  poll("hold from go", 20, "Holding the throttle until five seconds after release or movement; do not touch the controls.", function(ctx)
     local s = ctx.state
+    if ctx.say then ctx.say("Sampling throttle and vehicle position.") end
     local car = assert(be:getObjectByID(s.throttleId), "held vehicle disappeared")
     car:queueLuaCommand(hold)
     local pos = car:getPosition()
@@ -593,7 +868,9 @@ return function(helpers)
     end
     s.maxFrame = math.max(s.maxFrame, moved)
     s.lastPos, s.lastFrameAt = pos, ctx.t
-    if ctx.t - s.goAt < 25 then return end
+    local sampleStart = released and released.at or (s.firstMove and s.goAt + s.firstMove)
+    if s.firstMove and released then sampleStart = math.min(released.at, s.goAt + s.firstMove) end
+    if not sampleStart or ctx.t - sampleStart < 5 then return end
     local release = released and released.at - s.goAt
     ctx.check("held in slot until cop release", release and s.beforeRelease <= 0.1,
       string.format("maximum displacement %.3f m before release at %s s", s.beforeRelease, tostring(release)))
@@ -606,37 +883,88 @@ return function(helpers)
   awaitIdle("idle after throttle release")
 
   group = "#12 helicopter at dusk"
-  ask("drive downtown", "Drive downtown, near a hillside, then Pass.")
+  ask("drive downtown", "Drive downtown, near a hillside, then Pass.", "Drive downtown near a hillside, then press Pass within five minutes.")
   settings({weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopter = true,
-    helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0})
+    helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 0, headStartSeconds = 0})
   practice("cop", false)
   go()
-  ask("roof and hillside clearance", "Chase toward the hillside and over roofs: does the helicopter clear roofs and slopes smoothly, then settle back?")
-  ask("searchlight at dusk", "At dusk, do the searchlight, glare and beam brighten together over about one second?")
-  ask("HUD readability", "Are the HUD and announcements readable, with no clipped text, and no invisible area swallowing clicks?")
+  ask("roof and hillside clearance", "Chase toward the hillside and over roofs: does the helicopter clear roofs and slopes smoothly, then settle back?", "Chase near roofs and the hillside and answer about helicopter clearance within five minutes.")
+  ask("searchlight at dusk", "At dusk, do the searchlight, glare and beam brighten together over about one second?", "Watch the helicopter searchlight at dusk and answer about its transition within five minutes.")
+  ask("HUD readability", "Are the HUD and announcements readable, with no clipped text, and no invisible area swallowing clicks?", "Inspect the HUD and announcements and answer about readability and clicks within five minutes.")
   finishRound("stop")
 
   group = "#12 How to play"
-  ask("saved layout", "In the BeamNG layout editor, enlarge the HUD and move and resize How to play. Save, close and reopen How to play: does it return to the saved rectangle?", 600)
+  ask("saved layout", "In the BeamNG layout editor, enlarge the HUD and move and resize How to play. Save, close and reopen How to play: does it return to the saved rectangle?", "Resize and save the HUD layout, reopen How to play, and answer within ten minutes.", 600)
 
   group = "#12 daylight sight"
   settings({weather = "clear", timeOfDay = "noon", sightMaxMeters = 400, dayLength = "off"})
   practice("cop", false)
   go()
-  run("record sight lines", captureSight)
-  ask("look back", "Keep the AI runner about 260 m behind on an open straight. Look ahead, then directly back: does sight acquire on the look back?")
-  ask("side street", "With the runner 200–400 m down an open side street, look toward them, then away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?")
+  run("record sight lines", "Starting the daylight sight recording.", captureSight)
+  ask("stop on straight", "Drive to an open road that runs straight for at least 260 m behind your car and stop facing along it. Press Pass when stopped.", "Stop on an open road with at least 260 m of straight road behind you, then press Pass within five minutes.")
+  poll("AI released", 15, "Waiting up to 15 seconds for release and the AI runner to be ready.", function(ctx)
+    if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
+    local found = false
+    for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+      if entry.role == "runner" then found = true end
+      if (entry.role == "runner" or entry.role == "cop") and not entry.reported then return end
+    end
+    return found
+  end)
+  run("freeze AI", "Placing the AI runner behind you and freezing all AI cars.", function(ctx)
+    local ai = require("copsAndRobbers/ai")
+    local entries = ai.objects()
+    local runner
+    for _, entry in ipairs(entries) do if entry.role == "runner" then runner = entry.obj break end end
+    assert(runner, "AI runner missing")
+    local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+    local facing = car:getDirectionVector()
+    local d = vec3(facing.x, facing.y, 0):normalized()
+    local p = car:getPosition() - d * 260
+    local origin = vec3(p.x, p.y, p.z + 200)
+    local distance = castRayStatic(origin, vec3(0, 0, -1), 400)
+    assert(type(distance) == "number" and distance >= 0 and distance < 400, "no ground below AI runner")
+    p.z = origin.z - distance + 0.5
+    local rotation = quatFromDir(d, vec3(0, 0, 1))
+    if spawn and spawn.safeTeleport then
+      spawn.safeTeleport(runner, p, rotation)
+    else
+      runner:setPositionRotation(p.x, p.y, p.z, rotation.x, rotation.y, rotation.z, rotation.w)
+    end
+    freezeAI(ctx, entries)
+  end)
+  ask("look back", "The AI runner now stands 260 m behind you. Look ahead, then directly back: does sight acquire on the look back?", "Look ahead and then back at the frozen runner, and answer within five minutes.")
+  ask("side street", "The AI runner is frozen. Drive to a spot where it stands 200–400 m down an open side street, then look toward it and away: is sight acquired, then lost after grace? Put the car behind a wall and orbit the camera over it: still no sight?", "Test sight along a side street and behind a wall while the runner is frozen, then answer within five minutes.")
+  run("unfreeze AI", "Returning the AI cars to normal control.", unfreezeAI)
   finishRound("stop")
 
   group = "#12 night sight"
   settings({weather = "clear", timeOfDay = "night", sightMaxMeters = 400, dayLength = "off"})
   practice("runner", false)
   go()
-  run("record night sight lines", captureSight)
-  ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.")
+  poll("AI released", 15, "Waiting up to 15 seconds for release and the AI cops to be ready.", function(ctx)
+    if not ctx.state.releaseSeen or ctx.state.panel.phase ~= "running" then return end
+    local found = false
+    for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+      if entry.role == "cop" then
+        found = true
+        if not entry.reported then return end
+      end
+    end
+    return found
+  end)
+  run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
+    local entries = require("copsAndRobbers/ai").objects()
+    local cops = {}
+    for _, entry in ipairs(entries) do if entry.role == "cop" then cops[#cops + 1] = entry end end
+    assert(#cops > 0, "AI cops missing")
+    freezeAI(ctx, cops)
+  end)
+  run("record night sight lines", "Starting the night sight recording while the AI cops are frozen.", captureSight)
+  ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
   local nightPrompt = helpers.ask(group .. " / night ranges",
     "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
-  run("show captured lines", function(ctx)
+  run("show captured lines", "Showing the recorded night sight lines.", function(ctx)
     local rows = ctx.state.sightRows
     local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
     ctx.note(text)
@@ -648,28 +976,32 @@ return function(helpers)
       nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
     end
   end)
+  nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
   add(nightPrompt, true)
+  run("unfreeze AI", "Returning the AI cops to normal control.", unfreezeAI)
   finishRound("stop")
 
   group = "restore"
-  run("restore local settings", function(ctx)
+  run("restore local settings", "Restoring local flash and spectator preferences.", function(ctx)
     sitOut(false)
     flashes(ctx.state.originalFlashes)
   end)
   settings(nil, true)
 
   group = "#73 map change"
+  run("enable flashes", "Enabling flashes for the map-change storm check.", function(ctx) ctx.state.prefChanged = true flashes(true) end)
   settings(function(s)
-    return {weather = "thunderstorm", timeOfDay = "night", carMode = s.saved.carMode == "evolving" and "random" or nil}
+    return {weather = "thunderstorm", timeOfDay = "night", lightningMinSeconds = 2, lightningMaxSeconds = 2, runnerCountdownSeconds = 0, headStartSeconds = 0, catchHoldSeconds = 3600, carMode = s.saved.carMode == "evolving" and "random" or nil}
   end)
   practice("cop", true)
   go()
-  wait(20)
-  run("leave server for Gridmap", function(ctx)
+  awaitStormRunning()
+  awaitStormEffects()
+  run("leave server for Gridmap", "Leaving the server and loading Gridmap; you will be disconnected.", function(ctx)
     requireStorm(ctx)
     local s = ctx.state
     local _, detail = originals(ctx)
-    ctx.note("The server stays on thunderstorm/night after leaving. Restore these original host settings: " .. detail)
+    ctx.note("After leaving, check catchHoldSeconds is " .. tostring(s.saved.catchHoldSeconds) .. " and restore these original host settings: " .. detail)
     sitOut(false)
     s.sittingOut = nil
     ctx.send("cnr_panel", {action = "close"})
@@ -678,7 +1010,7 @@ return function(helpers)
     s.leftServer = true
   end)
   local readySince
-  poll("Gridmap loaded", 180, function(ctx)
+  poll("Gridmap loaded", 180, "Loading Gridmap after leaving the server and waiting up to three minutes for the map to settle.", function(ctx)
     local mission = getMissionFilename()
     local path = mission and mission:lower():gsub("^/+", ""):gsub("^levels/", "")
     if not (path and path:match("^gridmap_v2/") and scenetree.MissionGroup and be:getPlayerVehicle(0)) then
@@ -699,6 +1031,6 @@ return function(helpers)
     cleanup(ctx, true)
     return true
   end)
-  ask("clean Gridmap", "Gridmap loaded cleanly: no rain, storm or errors?")
+  ask("clean Gridmap", "Gridmap loaded cleanly: no rain, storm or errors?", "Check Gridmap for weather effects and errors, then answer within five minutes.")
   return steps
 end
