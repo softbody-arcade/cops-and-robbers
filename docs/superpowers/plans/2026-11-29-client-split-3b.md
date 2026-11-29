@@ -21,7 +21,7 @@
 - **Last:**
   - the "no direct world changes" test;
   - the safety-net tests;
-  - the release suite `cnr_110`.
+  - the release checks, added to the `cnr_lib` playtest areas, with a two-client release phase in `cnr_110_gaps`.
 
 **Tech Stack:**
 - BeamNG GE Lua / LuaJIT, in `client/lua/ge/extensions/`;
@@ -69,7 +69,7 @@
       - `env.M.requestReset` and `env.M.vehicleModes` become `arcade.requestReset` and `arcade.vehicleModes`;
       - `env.M.<engine hook>` becomes `env.engineHook(<name>, ...)` (Task 5). That covers the vehicle callbacks, `onClientEndMission`, `onBeamMPServerLeave`, `onGameStateUpdate` and `onWorldReadyState`. `env.endMission()` deletes every `MissionGroup` object (`tests/env_stubs.lua:123-126`), which would hide a cleanup that deleted nothing, so it's used only where a test already uses it;
       - `conditions.setGameHooks` and `clearGameHooks` become `arcade.game.attach` and `detach`;
-    - the expected handler source of an event that moves, from `copsAndRobbers` to `arcade`, keeping the one-handler and source assertions. This applies in `tests/test_arcade_client.lua` and in `probes/playtest/suites/cnr_step3.lua`'s ownership table;
+    - the expected handler source of an event that moves, from `copsAndRobbers` to `arcade`, keeping the one-handler and source assertions. This applies in `tests/test_arcade_client.lua` and in the ownership table of `checkHandlers` in `probes/playtest/suites/cnr_lib.lua` (its `gameEvents` list);
     - fixture setup and call arguments, where the moved API changes them, as long as the observable assertions stay. This covers:
       - a dropped `clock` argument, which becomes a `clock.set(...)` before the call;
       - a manager-owned state argument, such as `prefs` in `set(prefs, key, value)`;
@@ -168,7 +168,7 @@ A `false` result is therefore distinct from an unavailable hook. Boolean consume
 - **Consumes:**
   - the runner helpers `action`, `wait` and `ask`;
   - step fields `enter`, `poll`, `onTimeout` and `timeout`;
-  - `ctx.check`, `ctx.pass`, `ctx.note`, `ctx.skip`, `ctx.fail`, `ctx.send` and `ctx.state`, as `cnr_step3.lua` uses them;
+  - `ctx.check`, `ctx.pass`, `ctx.note`, `ctx.skip`, `ctx.fail`, `ctx.send` and `ctx.state`, as `cnr_71.lua` uses them;
   - today's game: `copsAndRobbers.ui`, `require("copsAndRobbers/traffic")`, `copsAndRobbers/inputs` and `copsAndRobbers/spectator` (the suite runs on develop at 2.18.0).
 - **Produces:**
   - PASS, FAIL, SKIP and NOTE lines per check, each naming its precondition and its observation;
@@ -239,10 +239,13 @@ No repo commit. The controller runs this with the maintainer. Agents keep the CP
   - an **Event** comment on #110 giving each gap's verdict: confirmed, not confirmed, or inconclusive. Each verdict quotes the suite's precondition and observation lines;
   - **gap 4's verdict** sets `GAP4_CONFIRMED` for Tasks 3, 16 and 20.
 
-- [ ] **Step 1: Stage `develop`** on the local test server, as `AGENTS.md` says:
+- [ ] **Step 1: Stage `develop`** on the local test server, as `AGENTS.md` says ("`develop` itself": `make start-test` from the maintainer's checkout of `develop`):
   - `scripts/board new in-game-check High "cnr_110_gaps on develop" --body-file F`, listing the four checks;
   - `scripts/board move <n> playtest`;
-  - give the maintainer the install line from `probes/playtest/README.md` and the two console lines (first and second client).
+  - give the maintainer:
+    - the install line from `probes/playtest/README.md`;
+    - the two console lines (first and second client);
+    - this note: the second client must quit and restart the game before it rejoins, because the BeamMP launcher keeps its proxy port after leaving a server (arcade-base#43). The second client can be a second instance on the same machine if the arcade-base#43 probe showed that works.
 - [ ] **Step 2:** Read `settings/arcade-playtest/cnr_110_gaps.txt` from both clients' user folders.
 - [ ] **Step 3: Record the results.**
   - Post the verdicts on #110 with `gh issue comment 110 --body-file F`, headed `**Event (YYYY-MM-DD):** cnr_110_gaps results`.
@@ -601,7 +604,7 @@ Do only the subtasks for gaps Task 2 confirmed, each test-first. A subtask for a
 ### Task 11: The UI bridge `arcade.ui`
 
 **Files:**
-- Modify: `client/lua/ge/extensions/arcade.lua`, `copsAndRobbers.lua:1306-1337`, `client/ui/modules/copsAndRobbers/hud.js:13`, `client/ui/modules/apps/CopsAndRobbersPanel/app.vue:161`, `probes/playtest/suites/cnr_step3.lua:6,10`, `tests/playtest_suites_test.lua:67`
+- Modify: `client/lua/ge/extensions/arcade.lua`, `copsAndRobbers.lua:1306-1337`, `client/ui/modules/copsAndRobbers/hud.js:13`, `client/ui/modules/apps/CopsAndRobbersPanel/app.vue:161`, `probes/playtest/suites/cnr_lib.lua:6,10,83` (the `flashes`, `sitOut` and reload-route calls), and the fake `copsAndRobbers.ui` in `tests/playtest_suites_test.lua`
 - Test: `tests/test_client.lua` (the 59 `M.ui(` calls become `arcade.ui(`), `tests/test_client_traces.lua` (drivers), `tests/test_arcade_client.lua`
 
 **Interfaces:**
@@ -613,7 +616,7 @@ Do only the subtasks for gaps Task 2 confirmed, each test-first. A subtask for a
 - **The apps:**
   - `hud.js` sends `if arcade then arcade.ui(...) end`;
   - `app.vue:161` sends `if arcade then arcade.ui(...) end`;
-  - `cnr_step3.lua` calls `arcade.ui`;
+  - `cnr_lib.lua` calls `arcade.ui`;
   - the suite test's fake environment gets `arcade = { ui = ..., conditions = ... }`.
 
 - [ ] **Step 1: Write the tests.**
@@ -743,7 +746,7 @@ Then the trace gate after the change.
 - Test:
   - move the client cases of `tests/test_traffic.lua`;
   - migrate the `tests/test_client.lua` traffic cases and the event-ownership case at `tests/test_arcade_client.lua:185`, where `cnr_trafficStart` and `cnr_roundCars` move to source `arcade`;
-  - move `trafficStart` and `roundCars` to `arcade` in `probes/playtest/suites/cnr_step3.lua`'s ownership table (`:92`), with a case in `tests/playtest_suites_test.lua` that runs that check against the new owners;
+  - move `trafficStart` and `roundCars` to `arcade` in the `gameEvents` list of `checkHandlers` in `probes/playtest/suites/cnr_lib.lua` (`:162`), with a case in `tests/playtest_suites_test.lua` that runs that check against the new owners;
   - create `tests/test_two_sided_names.lua`.
 
 **Interfaces:**
@@ -871,7 +874,7 @@ Then the trace gate after the change.
 **Files:**
 - Move: `copsAndRobbers/spectator.lua` → `client/lua/ge/extensions/arcade/spectate.lua`
 - Modify: `arcade.lua`, `copsAndRobbers.lua:163-191,297,299,366-417,400-404,661,667-669,836,1049-1058,1063,1081-1084,1100,1105-1120`
-- Test: create `tests/test_spectate.lua`; migrate the `tests/test_client.lua` spectator, hitch, cycling and bystander cases, the event-ownership case for `cnr_parkBystanderCars`, and `parkBystanderCars` in `cnr_step3.lua`'s ownership table (with its suite-test case)
+- Test: create `tests/test_spectate.lua`; migrate the `tests/test_client.lua` spectator, hitch, cycling and bystander cases, the event-ownership case for `cnr_parkBystanderCars`, and `parkBystanderCars` in `cnr_lib.lua`'s `gameEvents` list (with its suite-test case)
 
 **Interfaces:**
 - **Produces:** `arcade.spectate`, with the functions in the interface summary.
@@ -932,6 +935,10 @@ Then the trace gate after the change.
 - Move: `copsAndRobbers/modes.lua` → `client/lua/ge/extensions/arcade/carModes.lua`
 - Modify: `arcade.lua` (`vehicleModes`, `onVehicleResetted`, the destroyed callback and the `cnr_roundCars` handler call `cars`), `copsAndRobbers.lua:98-107,118-155,662,700-704,816-845,853-872,1122-1127,1176-1177,1215,1273-1278`
 - Test: create `tests/test_cars.lua`; migrate the `tests/test_client.lua` placement, freeze, pose, reset and mode cases; add the `cars` case to `tests/test_two_sided_names.lua`
+- **Playtest dependency:**
+  - `probes/playtest/suites/cnr_lib.lua` places the player's car in its own round, straight after release, and relies on today's reset guard: the last pose, `POSE_JUMP` and the 2 s suppression after a teleport;
+  - `settle` fails a leg with "placement did not hold" when a car ends up more than 5 m from its spot;
+  - `cars.teleport`, `cars.nativeReset` and the pose tracking keep that guard and its timing exactly.
 
 **Interfaces:**
 - **Produces, on `arcade.cars`:**
@@ -1086,6 +1093,11 @@ Then the trace gate after the change.
 **Files:**
 - Move: `copsAndRobbers/playerSettings.lua` → `client/lua/ge/extensions/arcade/prefs.lua`
 - Modify: `arcade.lua` (the `ui` setting part and `lightningStep`), `copsAndRobbers.lua:81,1088,1178-1180,1315-1321`
+- Modify: `probes/playtest/suites/cnr_lib.lua`:
+  - the preflight reads `copsAndRobbers.prefs` (`:683`), which the game doesn't export, so it always falls back to the file. It switches to `arcade.prefs.values()`, keeping the file fallback;
+  - the reload area requires `copsAndRobbers/playerSettings` (`:909`). It switches to `arcade.prefs` for the file path and the read.
+
+  Their fakes in `tests/playtest_suites_test.lua` follow.
 - Test: move `tests/test_player_settings.lua` to `tests/test_prefs.lua`; migrate the `tests/test_client.lua` settings cases
   - the moved cases call `load(decoded)` and `set(prefs, key, value)` today (`tests/test_player_settings.lua:14` on);
   - each becomes a fresh `prefs` instance fed the same decoded table, with `declare` of the game's five keys, then `set(key, value)` and `values()`;
@@ -1295,30 +1307,55 @@ Then the trace gate after the change.
 - [ ] **Step 3:** Run `make test` and the trace gate. Expect PASS and no diff.
 - [ ] **Step 4: Commit** `Tests: the manager's safety net after a failed game cleanup`.
 
-### Task 26: The release suite `cnr_110`, docs and release notes
+### Task 26: The release checks in the playtest areas, docs and release notes
+
+**Where this differs from the spec:**
+- The spec names one release suite, `cnr_110`. After #135 split the playtests into `cnr_lib` areas, the maintainer's direction (2026-11-29) is that #110's release checks go into the matching areas, so `cnr_all` and the area suites run them.
+- A new area is added only for a topic no area covers.
+- Only checks that need a second client stay standalone. They go into a release phase of `cnr_110_gaps`, which stays out of `cnr_all`, like `cnr_71`.
 
 **Files:**
-- Create: `probes/playtest/suites/cnr_110.lua`
+- Modify: `probes/playtest/suites/cnr_lib.lua` (the areas below, the new areas `traffic`, `locks` and `cars`, and their `when(...)` conditions).
+- Create: `probes/playtest/suites/cnr_traffic.lua`, `cnr_locks.lua` and `cnr_cars.lua`, thin wrappers like `cnr_weather.lua`.
+- Modify: `probes/playtest/suites/cnr_all.lua`, adding the three new areas before `mapchange`.
+- Modify: `probes/playtest/suites/cnr_110_gaps.lua`:
+  - its observations read the manager services (`arcade.traffic`, `arcade.spectate`, `arcade.locks`, `arcade.cars`), not the moved `copsAndRobbers/*` modules;
+  - it gains a release phase for the two-client checks below.
 - Modify:
-  - `tests/playtest_suites_test.lua`;
-  - `probes/playtest/README.md`;
+  - `tests/playtest_suites_test.lua` (the new areas in `areaSuites`, the shape and regression cases below);
+  - `probes/playtest/README.md` (table rows for the new area suites, and the release phase of `cnr_110_gaps`);
   - `docs/DEPENDENCIES.md`, where the upstream APIs move to `arcade/` modules (the `isTraffic` note at line 234 points at `arcade/traffic.lua`);
-  - `docs/superpowers/specs/2026-11-28-client-split-3b-design.md` ("Behaviour change", with the final gap list from Task 2).
+  - `docs/superpowers/specs/2026-11-28-client-split-3b-design.md` ("Behaviour change", with the final gap list from Task 2, and a line under "Where this differs from the authority" for the area split).
 
 **Interfaces:**
-- **Produces:** the spec's twelve `cnr_110` checks. Each check:
+- **Consumes:** `cnr_lib`'s building blocks:
+  - `group` and `when`. A nested `when` keeps the outer condition;
+  - `run`, `wait`, `ask`, `poll`, `awaitIdle` and `settle`, with its "placement did not hold" check;
+  - `placeCars` and the fixed West Coast USA `SPOTS`, the one-round-per-placement flow, the sight recording, `freezeAI` and `cleanup`.
+- **Produces:** the spec's twelve release checks, placed like this:
+  - **existing areas:**
+    - check 1 → `weather` (its #73 extension-loading step, with the ownership list Tasks 14 and 17 updated);
+    - the parked-rig half of check 3 → `rig`;
+    - check 7 → `night`;
+    - check 8 → `helicopter`;
+    - check 9 → `howtoplay`;
+    - checks 10 and 11 → `reload`. A reload of `arcade` reads the settings file fresh, which stands in for a rejoin for check 10;
+  - **new areas:** check 2 → `traffic`, check 5 → `locks`, check 6 → `cars`;
+  - **the release phase of `cnr_110_gaps`:** the late-joiner half of check 3, check 4, and check 12's re-run of confirmed gaps 2 and 3b;
+  - **check 12's solo gaps,** in the area of their topic, only for gaps Task 2 confirmed: gap 1 → `locks`, gap 3a → `traffic`, gap 4 → `locks`.
+- **Every check:**
+  - follows the shape rules in `tests/playtest_suites_test.lua`: a description on every step, no fixed wait over 5 s, specific descriptions for long steps;
   - uses `ask` only for what needs a human: something to see or hear, or what the second client shows;
-  - reaches settings through `arcade.ui`, and uses `require` only for reads.
+  - reaches settings through `arcade.ui`, and uses `require` only for reads;
+  - is undone by the library's `cleanup`, which this task extends where a check changes something new (`arcade` unloaded, the help flag file, a setting).
 
-  `steps.cleanup` reloads `arcade` if it was unloaded, stops any round, restores changed settings and any wrapped function, and closes the panel if the suite opened it.
-
-The checks, each with setup and pass condition:
+The checks, each with setup and pass condition (unchanged from the spec; the area is given above):
 
 1. **The mod loads.**
    - **Setup:** join as host.
    - **Pass:**
      - `extensions.isExtensionLoaded("arcade")` and `"copsAndRobbers"` are both true;
-     - each `cnr_` event has exactly one handler. This is read through BeamMP's handler table, as `cnr_step3` does;
+     - each `cnr_` event has exactly one handler. This is read through BeamMP's handler table, as `cnr_lib`'s `checkHandlers` does;
      - asked: the panel and HUD show.
 2. **Traffic.**
    - **Setup:** a practice with traffic 3 at night.
@@ -1383,20 +1420,21 @@ The checks, each with setup and pass condition:
       - `extensions.load("arcade")` then loads a working game.
 12. **The confirmed gaps.** The matching `cnr_110_gaps` observations, re-run for each gap Task 2 confirmed. Each must now pass.
 
-- [ ] **Step 1: Write the suite test cases:**
-  - load, unique names, positive timeouts and `cleanup`;
-  - **`cnr_110: check 11 reloads arcade in cleanup when it was unloaded`;**
-  - **`cnr_110: settings and the help flag are restored in cleanup`;**
-  - **`cnr_110: check 12 lists only confirmed gaps`.**
+- [ ] **Step 1: Write the test cases** in `tests/playtest_suites_test.lua`:
+  - the new area suites pass the shape checks, and `cnr_all` contains every one of their steps;
+  - **`reload: check 11 reloads arcade in cleanup when it was unloaded`;**
+  - **`howtoplay: settings and the help flag are restored in cleanup`;**
+  - **`gaps release phase: check 12 lists only confirmed gaps`;**
+  - **`gaps: observations read the manager services`:** with fakes of `arcade.traffic` and `arcade.spectate` and no `copsAndRobbers/traffic` module, the 3b observation still records.
 - [ ] **Step 2:** Run `lua tests/playtest_suites_test.lua`. Expect FAIL.
-- [ ] **Step 3:** Write the suite, the README paragraph, the `DEPENDENCIES.md` moves and the final "Behaviour change" lines.
+- [ ] **Step 3:** Write the area checks, the three new areas and their suites, the `cnr_110_gaps` release phase, the README rows, the `DEPENDENCIES.md` moves and the final "Behaviour change" lines.
 - [ ] **Step 4:** Run `make test`, `make vuecheck` and `make package`. Expect PASS.
-- [ ] **Step 5: Commit** `Playtest: cnr_110 release suite; docs for the step 3b move`.
+- [ ] **Step 5: Commit** `Playtest: step 3b release checks in the playtest areas; docs for the step 3b move`.
 
 After Task 26, the controller follows the repo's flow:
 1. the whole-branch review: Codex and Claude in parallel, per the maintainer's standing rule for split steps;
 2. `needs-playtest` on PR #121;
-3. staging the reviewed head, and the maintainer's `cnr_110` run;
+3. staging the reviewed head, and the maintainer's run of `cnr_all` plus the release phase of `cnr_110_gaps` on two clients;
 4. `board result`;
 5. merge on the maintainer's go.
 
@@ -1431,4 +1469,4 @@ The controller copies this list into a `## Progress` section on #110 when the bu
 - [ ] Task 23: `apps`
 - [ ] Task 24: no direct world changes
 - [ ] Task 25: safety net
-- [ ] Task 26: `cnr_110`, docs
+- [ ] Task 26: release checks in the playtest areas, docs
