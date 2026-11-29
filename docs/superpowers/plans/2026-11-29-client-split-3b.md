@@ -96,7 +96,7 @@ Task interfaces repeat what they consume. This table is the single list of names
 | `traffic` | `release()`, `removeOwn()`, `stop()`, `setWeather(key)`, `weather()`, `objects()`, `step()`, `roundCar(pid)`, `roundCarOwners()`, `isTraffic(key)` | Task 14 |
 | `tags` | `set(target)`, `tick()`, `unload()` | Task 15 |
 | `locks` | `lock(on, freeCam, spectator, aiCars)`, `setResetKey()`, `setPartsMenu(allowed)`, `setLightbarKeys(locked)`, `lockEditing(mode)`, `lockSpawns(on)`, `enforceEditLock()`, `unlockAll()`, `resetIsBound()`, `patchStep() -> due` | Task 16 |
-| `spectate` | `park(exclude)`, `restore() -> allBack`, `drop()`, `parked()`, `spot()`, `personalCar()`, `removeExtras(roundId, exclude)`, `carIds(owners, vehicles, exists)`, `leaveWatched(isGameCar)`, `hitchStep(dt)`, `watchStep()`, `watched()`, `watchedName()`, `bystanderParking()`, `stopBystander()`. `exclude` is dropped in Task 19. | Task 17 |
+| `spectate` | `park(exclude)`, `restore() -> allBack`, `drop()`, `parked()`, `spot()`, `personalCar()`, `removeExtras(roundId, exclude)`, `carIds(owners, vehicles, exists)`, `leaveWatched(isGameCar)`, `seatAfterRound(wasSpectating)` (only if gap 2 was fixed), `hitchStep(dt)`, `watchStep()`, `watched()`, `watchedName()`, `bystanderParking()`, `stopBystander()`. `exclude` is dropped in Task 19. | Task 17 |
 | `cars` | `placeRound(model, opt, pos, rot, initialGrid, current, opts) -> id`, `placementStep() -> events`, `pending()`, `placing()`, `roundCar()`, `cancelPlacement()`, `adoptReplacement() -> id`, `retire(id, practice)`, `endRound()`, `freeze(on)`, `frozen()`, `teleport(veh, pos, rot)`, `ownCarStep()`, `modesStep()`, `spawn(model, opt, lifetime) -> veh`, `delete(id)`, `queue(car, cmd)`, `enter(veh)`, `scheduleCleanup()`, `cancelCleanup()`, `cleanupPending()`, `cleanupStep(practice)` | Tasks 18 and 19 |
 | `prefs` | `declare(keys)`, `values()` | Task 21 |
 | `lights` | `startRound()`, `stop()`, `headlightStep()`, `syncStep(cars)` | Task 22 |
@@ -113,7 +113,7 @@ Task interfaces repeat what they consume. This table is the single list of names
 
 **`call(name, ...) -> ok, result, reason`** (in `arcade/game.lua`, not published to the game):
 - `reason` is `"detached"` when no game is attached, `"missing"` when the hook isn't in the table, and `"error"` when it throws. In those cases `ok` is false;
-- a throw is logged by `call`, as `log("E", "arcade", name .. " hook failed: " .. err)`. Detached and missing aren't logged by `call`, because `active()` and `spectating()` are asked every frame;
+- a throw is logged by `call`, as `log("E", "arcade", name .. " hook failed: " .. tostring(err))`. `tostring` matters: `error(nil)` or `error({})` would make a plain concatenation throw inside the handler, and skip the resets after it. Detached and missing aren't logged by `call`, because `active()` and `spectating()` are asked every frame;
 - otherwise `ok` is true, `result` is the hook's first return value, and `reason` is nil.
 
 A `false` result is therefore distinct from an unavailable hook. Boolean consumers accept only `result == true`, as `cnr_sky`'s gate does today (`arcade.lua:79`). Where the spec's table says a fallback is logged, the consumer logs it. Every manager notice goes through one helper, `game.notify(text, tone)`: it calls the `notify` hook, and when that's unavailable it logs `notice dropped: <text>` with the `arcade` tag.
@@ -202,7 +202,12 @@ The suite runs on both clients:
      - **Observation:** the signal on the same car id at round end and 2 s later.
      - **Unmet precondition:** NOTE "inconclusive: light-bar keys locked for the runner (main:325) and forced off (main:879-880)".
   2. **Seat (second client).**
-     - **Precondition:** `MPVehicleGE.getOwnMap()` is empty, so the late joiner has no own car to park.
+     - **Precondition:**
+       - `MPVehicleGE.getOwnMap()` is empty at spectator entry, so the late joiner has no own car to park;
+       - right before round end, `require("copsAndRobbers/spectator").spot() == nil`, because a parked car would re-seat the player on restore;
+       - right before round end, the seated car is the runner's current round car, after check 3b's re-pick.
+
+       If any of these fails, NOTE "inconclusive".
      - **Setup:** ask the human to cycle to the runner's car.
      - **Observation:** at the round's end, the seated id, whether it's own, and `commands.isFreeCamera()`.
   3. **`isTraffic`:**
@@ -424,8 +429,7 @@ Do only the subtasks for gaps Task 2 confirmed, each test-first. A subtask for a
 - Modify: `client/lua/ge/extensions/arcade.lua`, `client/lua/ge/extensions/copsAndRobbers.lua:1062-1064,1173-1187,1273-1278,1358-1371`
 - Test:
   - `tests/test_arcade_client.lua`: migrate the `setGameHooks` and `clearGameHooks` cases at lines 36-60 and their neighbours. The module-searcher assertion at line 23 identifies the game by `onUpdate` instead of `requestReset`;
-  - `tests/test_client.lua`: the ten `env.M.requestReset` calls (`:173-248`, `:1170`) and three `env.M.vehicleModes` calls (`:1478`, `:1493`, `:1507`) become `arcade.requestReset` and `arcade.vehicleModes`;
-  - `tests/test_reload.lua`.
+  - `tests/test_client.lua`: the ten `env.M.requestReset` calls (`:173-248`, `:1170`) and three `env.M.vehicleModes` calls (`:1478`, `:1493`, `:1507`) become `arcade.requestReset` and `arcade.vehicleModes`.
 
 **Interfaces:**
 - **Produces, in `arcade/clock.lua`:** `set(now)`, `now() -> number` (0 before any set) and `reset()`.
@@ -464,8 +468,8 @@ Do only the subtasks for gaps Task 2 confirmed, each test-first. A subtask for a
   - **`attach resets the clock`:** `setClock(500)`, attach, then `clock.now() == 0`.
   - **`the game's own unload calls unloaded`:** `extensions.unload("copsAndRobbers")` from outside leaves `arcade.game` detached and the conditions reset.
   - **`forwarders do nothing for a detached but loaded game`:** `arcade.game.detach()` while the game stays loaded. `arcade.requestReset("place")` then changes nothing.
-  - **`a stale game is unloaded before a fresh load` (PR #111 deferred, `tests/test_reload.lua`):** make the fake engine keep `copsAndRobbers` registered after `arcade` unloads, then load `arcade` again. The game's unload hook ran once, the loaded instance is a new table, and each event has exactly one handler.
-- [ ] **Step 2:** Run `lua tests/run.lua tests/test_arcade_client.lua tests/test_reload.lua`. Expect FAIL.
+  - **`a stale game is unloaded before a fresh load` (PR #111 deferred, in `tests/test_arcade_client.lua` beside the client reload cases at `:290-312`, using the fixture at `:480`):** make the fake engine keep `copsAndRobbers` registered after `arcade` unloads, then load `arcade` again. The game's unload hook ran once, the loaded instance is a new table, and each event has exactly one handler.
+- [ ] **Step 2:** Run `lua tests/run.lua tests/test_arcade_client.lua`. Expect FAIL.
 - [ ] **Step 3:** Implement `arcade/clock.lua`, `arcade/game.lua`, the `arcade.lua` changes and the game's attach, clock and unload calls.
 - [ ] **Step 4:** Run `make test` and the trace gate. Expect PASS and no diff.
 - [ ] **Step 5: Commit** `Client: lifecycle service arcade.game with protected hooks and the game's clock`.
@@ -509,8 +513,7 @@ Do only the subtasks for gaps Task 2 confirmed, each test-first. A subtask for a
 - Modify: `client/lua/ge/extensions/arcade.lua`, `arcade/game.lua`, `client/lua/ge/extensions/copsAndRobbers.lua:660-706,1153-1163,1372-1376`, `copsAndRobbers/ai.lua`
 - Test:
   - `tests/test_arcade_client.lua` (migrate the cleanup-logging case at lines 344-352, and the two-extension mission-end and leave cases at 445-456 and 515-545, to the manager-owned sequence);
-  - `tests/test_client.lua` (the `env.M.onClientEndMission` and `env.M.onBeamMPServerLeave` calls become `env.endMission()` and `env.serverLeave()`);
-  - `tests/test_reload.lua`.
+  - `tests/test_client.lua`: the `env.M.onClientEndMission` and `env.M.onBeamMPServerLeave` calls become `env.engineHook("onClientEndMission")` and `env.engineHook("onBeamMPServerLeave")`, never `env.endMission()`, which would delete the objects the tests check for (`tests/test_client.lua:3284`).
 
 **Interfaces:**
 - **Produces, in `arcade/resets.lua`:**
@@ -652,7 +655,7 @@ Then the trace gate after the change.
 **Interfaces:**
 - **Produces:**
   - **`createObject(class, name, setup, opts) -> obj | nil, err`**, one fixed sequence:
-    1. `local obj = createObject(class)`. A nil object returns `nil, "no " .. class`;
+    1. `local obj = createObject(class)`, under its own `pcall`. A throw or a nil object returns `nil, err` or `nil, "no " .. class`;
     2. with `opts.upcast` and `Sim.upcast` present, `obj = Sim.upcast(obj)`;
     3. `setup(obj)`, which sets fields only;
     4. `obj.canSave = false`;
@@ -668,7 +671,7 @@ Then the trace gate after the change.
     - `nil, err` is returned;
     - the handle is kept as a pending entry while the delete throws, or while `findObject(name)` still finds it afterwards. A lookup that throws counts as still found.
   - **`warmObject(class, name, setup)`:**
-    - create, then under one `pcall` the setup, `canSave = false` and `registerObject(name)`, then `pcall(delete)`. No add, no check;
+    - create under its own `pcall` (a throw or nil returns), then under one `pcall` the setup, `canSave = false` and `registerObject(name)`, then `pcall(delete)`. No add, no check;
     - afterwards `findObject(name)` must find nothing. A delete that throws, or one that returns while the object is still found, leaves a pending entry.
   - **`removeObject(handleOrName) -> gone`:** deletes the recorded object, or an unlisted object found by that name. It drops the entry only once the object is gone, and it's safe when the object is already gone.
   - **Vehicle entries:** `setVehicle(car, key, command, undo)`, `clearVehicle(car, key, final)`, `undoVehicles(key)` and `forgetVehicles(key)`, as the spec says. Entries are keyed by car id and key.
@@ -681,7 +684,7 @@ Then the trace gate after the change.
 
 - [ ] **Step 1: Write the tests in `tests/test_world.lua`.**
   - **`create records and returns the object`.**
-  - **`a create that fails leaves no object`,** one case per step: `createObject` returning nil, upcast throwing, setup throwing, `registerObject` throwing, `findObject` throwing, the check failing, `addObject` throwing, and `getID()` throwing.
+  - **`a create that fails leaves no object`,** one case per step: `createObject` throwing, `createObject` returning nil, upcast throwing, setup throwing, `registerObject` throwing, `findObject` throwing, the check failing, `addObject` throwing, and `getID()` throwing. The same for `warmObject`: a throwing allocator and a nil one.
   - **`a warm-up whose delete silently fails stays pending`.**
   - **`a failed create before registration is deleted by its handle`.**
   - **`an object that survives its delete stays pending and is retried at reset`.**
@@ -874,6 +877,7 @@ Then the trace gate after the change.
 - **Produces:** `arcade.spectate`, with the functions in the interface summary.
   - **`park(exclude)` and `removeExtras(roundId, exclude)`** keep today's `aiCars` argument as `exclude`, until Task 19.
   - **`carIds(owners, vehicles, exists)`** is today's.
+  - **`seatAfterRound(wasSpectating)`**, only if Task 3.2 landed: the gap-2 line moves here. `restore()` records whether a parked car existed. When `wasSpectating` is true, none existed, and the seated car isn't own, this calls `commands.setFreeCamera()`. The game calls it at Task 3.2's point, right after `spectate.restore()`.
   - **`leaveWatched(isGameCar)`:** today's `leaveWatchedAI` (`main:187-191`). When `isGameCar(seatedId)` is true, it calls `commands.setFreeCamera()`.
   - **`restore()`:** calls `game.notify("Your car could not be put back", "warn")` itself when a car fails. The game's `restoreParkedCars` becomes a plain `spectate.restore()` call at its two sites.
   - **`restore()` and `drop()`** also clear the watched id, as `endRound` does today (`main:662`).
@@ -1131,7 +1135,7 @@ Then the trace gate after the change.
   - **`stop()`:** `state = nil`;
   - **`headlightStep()`:** today's `updateOwnLights`, gated by `active()` and `not cars.pending()`;
   - **`syncStep(extraCars)`:** today's `updateLightSync`, gated by `active()` or `spectating()`. It sends to the seated own car only while `active()`, then to each `extraCars[i].obj` (the game passes `ai.objects()`), then to traffic.
-- **Manager-only:** `placed()`. `cars` calls it at first placement, in place of the game's `lightsPlaced = true`. The `placed` event leaves `placementStep()`'s list, and the game's `lightsPlaced` goes away.
+- **Manager-only:** `placed()`. `cars` calls it at first placement, in place of the game's `lightsPlaced = true`. The `placed` event stays in `placementStep()`'s list, so Task 18's test keeps its assertion. The game ignores it from now on, and its `lightsPlaced` goes away.
 - **Resets:**
   - `leave()` forgets the state;
   - `reset()` adds `lastLightsCheck = 0`, `lastLightSync = 0` and `lightSyncCount = 0`.
@@ -1220,7 +1224,7 @@ Then the trace gate after the change.
     - `queueLuaCommand` and `queueAllObjectLua`;
     - the spawn, replace, clone and remove functions of `core_vehicles`, `spawn.safeTeleport`, `setClusterPosRelRot` and `be:enterVehicle`;
     - `setFreeCamera` and `setGameCamera`;
-    - `core_input_actionFilter`, and assignments to `resetGameplay`, `teleportToLastRoad` and `teleportToPoi`;
+    - `core_input_actionFilter`, and writes to `resetGameplay`, `teleportToLastRoad` and `teleportToPoi`. That includes `rawset(_G, "resetGameplay", ...)` and bracket assignments with a literal key, which the checker reads before masking strings. Today's `rawset` form (`inputs.lua:170`) is a rejected self-case;
     - `hideNametag`, `drawOtherVehicles` and `activeVehiclesIterator`;
     - `gameplay_traffic` and `setDynDataFieldbyName`;
     - `ui_appLayouts`, `saveLayout`, `setCurrentLayout`, `resetLayout` and `core_groundMarkers`;
@@ -1278,9 +1282,12 @@ Then the trace gate after the change.
   - **`server leave with a throwing serverLeave runs leave and the condition reset`.**
   - **`a game that unloads itself with a throwing cleanup runs the reset level`.**
   - **`re-attach after a long session runs every timer at its first eligible time`:**
-    - with `arcade` loaded, run 10 000 s of `env.tick`;
+    - with `arcade` loaded, run 10 000 s of `env.tick`, ending in an active runner round with a hidden cop. Observe a tags tick and a light sync near the end, so both timestamps are advanced on the old clock;
     - unload and load only `copsAndRobbers`, which detaches and re-attaches it while the manager's modules stay loaded;
-    - start a round, then expect each first effect at its own eligible time: the app placement check at 3 s (`PLACEMENT_DELAY`), the tags tick within the first frame of a hidden target, and the light sync at 5 s (`SYNC_INTERVAL`).
+    - start the same round on the new clock, then expect each first effect at its own eligible time:
+      - the app placement check at 3 s (`PLACEMENT_DELAY`);
+      - the tags tick within its first second. It's observed by the minimap wrap, a tick-only effect, because setting a target hides a tag on its own;
+      - the light sync at 5 s (`SYNC_INTERVAL`).
 - [ ] **Step 2: Show that the checks fail on today's code.**
   - Make a throwaway checkout of the commit before Task 7 with `git worktree add` in the scratchpad, copy the test file in, and run it there.
   - The observable assertions run unchanged, because they read only fakes. Record which fail there in the task report, then remove the worktree.
