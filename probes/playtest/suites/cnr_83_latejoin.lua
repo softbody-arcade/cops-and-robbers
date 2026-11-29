@@ -1,6 +1,8 @@
 local CHECK = "spectates the running round"
 local ROUND_CHECK = "round goes on undisturbed"
+local JOIN_WINDOW = 240
 local SPECTATE_WINDOW = 60
+local CARS_WINDOW = 15
 
 local function command(ctx, text)
   ctx.send("cnr_panel", {action = "command", text = text})
@@ -10,15 +12,32 @@ local function phase(ctx)
   return ctx.state.panel and ctx.state.panel.phase
 end
 
-local function ownsRoundCar()
+local function ownId()
   local pid = MPConfig and MPConfig.getPlayerServerID and MPConfig.getPlayerServerID()
-  return require("copsAndRobbers/traffic").roundCar(pid) ~= nil
+  if pid == nil or tostring(pid) == "" or tonumber(pid) == nil or tonumber(pid) < 0 then return nil end
+  return tostring(pid)
+end
+
+local function ownsIn(keys, pid)
+  for _, key in pairs(keys) do
+    if type(key) == "string" and key:match("^(%d+)%-") == pid then return true end
+  end
+  return false
 end
 
 local function originals(s)
   local values = {}
   for key in pairs(s.changed or {}) do values[key] = s.saved[key] end
   return values
+end
+
+local function rolesIn(ctx)
+  local runner, cops = nil, 0
+  for _, row in ipairs(ctx.state.panel and ctx.state.panel.players or {}) do
+    if row.role == "runner" and row.state ~= "missing" then runner = row.name end
+    if row.role == "cop" and row.state ~= "missing" then cops = cops + 1 end
+  end
+  return runner, cops
 end
 
 local function cleanup(ctx)
@@ -50,62 +69,82 @@ return function(helpers)
   local function action(role, name, description, fn)
     add(helpers.on(role, helpers.action(role .. " / " .. name, fn)), description)
   end
+  local function setupFail(ctx, name, reason)
+    local s = ctx.state
+    ctx.fail(name, reason)
+    if not s.setupFailed then
+      s.setupFailed = name .. ": " .. reason
+      ctx.signal("setup-failed")
+    end
+    return true
+  end
+  local function setup(role, name, timeout, description, fn, enter, onTimeout)
+    poll(role, name, timeout, description, function(ctx)
+      if ctx.state.setupFailed then return true end
+      return fn(ctx)
+    end, function(ctx)
+      if not ctx.state.setupFailed and enter then enter(ctx) end
+    end, function(ctx)
+      if not ctx.state.setupFailed then onTimeout(ctx) end
+    end)
+  end
 
   action("you", "watch for spectating",
-    "Records the first spectate message from the server as soon as Cops and Robbers loads during your join.",
+    "Records your join, the first spectate message and the round cars from the server, as soon as Cops and Robbers loads during your join.",
     function(ctx)
       local s = ctx.state
-      s.joinedAt = ctx.t
+      s.loadedAt = ctx.t
+      ctx.listen("cnr_mode", function()
+        s.joinedAt = s.joinedAt or ctx.t
+      end)
       ctx.listen("cnr_spectate", function(data)
         if s.spectate then return end
-        local ok, owns = pcall(ownsRoundCar)
-        s.spectate = {at = ctx.t, phase = type(data) == "table" and data.phase or nil, owns = ok and owns or nil,
-          ownsError = not ok and tostring(owns) or nil}
+        s.spectate = {at = ctx.t, phase = type(data) == "table" and data.phase or nil}
+      end)
+      ctx.listen("cnr_roundCars", function(data)
+        local keys = type(data) == "table" and data.keys
+        if type(keys) ~= "table" then return end
+        s.cars = {at = ctx.t, keys = keys}
       end)
     end)
 
-  poll("runner", "open the panel", 15, "Opening the host panel and checking that the server is idle, within 15 seconds.",
+  setup("runner", "open the panel", 15, "Opening the host panel and checking that the server is idle, within 15 seconds.",
     function(ctx)
       local s = ctx.state
       if not s.panel then return end
-      if phase(ctx) ~= "idle" then
-        ctx.fail("preflight", "stop the round first (phase " .. tostring(phase(ctx)) .. ")")
-        return "abort"
-      end
-      if type(s.panel.settings) ~= "table" then
-        ctx.fail("preflight", "the panel sent no settings")
-        return "abort"
-      end
+      if phase(ctx) ~= "idle" then return setupFail(ctx, "preflight", "stop the round first (phase " .. tostring(phase(ctx)) .. ")") end
+      if type(s.panel.settings) ~= "table" then return setupFail(ctx, "preflight", "the panel sent no settings") end
       s.saved, s.changed = s.panel.settings, {}
       ctx.pass("preflight", "idle")
       return true
     end,
     function(ctx)
       local s = ctx.state
-      s.replies, s.roundEnds = {}, {}
-      ctx.listen("cnr_panelState", function(data) s.panel = data end)
+      s.replies, s.roundEnds, s.panelSerial = {}, {}, 0
+      ctx.listen("cnr_panelState", function(data)
+        s.panel = data
+        s.panelSerial = s.panelSerial + 1
+      end)
       ctx.listen("cnr_panelReply", function(data) if type(data) == "table" and data.id then s.replies[data.id] = data end end)
       ctx.listen("cnr_roundEnd", function(data)
         if s.round and not s.endRequested then s.roundEnds[#s.roundEnds + 1] = tostring(type(data) == "table" and data.reason) end
       end)
       s.panelOpen = true
       ctx.send("cnr_panel", {action = "open"})
-    end)
+    end,
+    function(ctx) setupFail(ctx, "preflight", "the host panel did not answer") end)
 
   local settingsSent = false
-  poll("runner", "round settings", 30,
-    "Setting a one-hour catch hold and no countdown or head start, so the round keeps running until you have joined. Waits up to 30 seconds for confirmation.",
+  setup("runner", "round settings", 30,
+    "Setting a one-hour catch hold, no time limit and no countdown or head start, so the round keeps running until you have joined. Waits up to 30 seconds for confirmation.",
     function(ctx)
       local s = ctx.state
       if not settingsSent then
         if phase(ctx) ~= "idle" then return end
-        local values = {catchHoldSeconds = 3600, runnerCountdownSeconds = 0, headStartSeconds = 0}
+        local values = {catchHoldSeconds = 3600, roundTimeLimitSeconds = 0, runnerCountdownSeconds = 0, headStartSeconds = 0}
         if s.saved.carMode == "evolving" then values.carMode = "random" end
         for key in pairs(values) do
-          if s.saved[key] == nil then
-            ctx.fail("round settings", "missing original " .. key)
-            return "abort"
-          end
+          if s.saved[key] == nil then return setupFail(ctx, "round settings", "missing original " .. key) end
           s.changed[key] = true
         end
         ctx.send("cnr_panel", {action = "settings", id = "latejoin-settings", values = values})
@@ -113,17 +152,15 @@ return function(helpers)
       end
       local reply = s.replies["latejoin-settings"]
       if not reply then return end
-      if reply.ok ~= true then
-        ctx.fail("round settings", tostring(reply.text))
-        return "abort"
-      end
+      if reply.ok ~= true then return setupFail(ctx, "round settings", tostring(reply.text)) end
       ctx.pass("round settings", tostring(reply.text or "accepted"))
       return true
     end,
-    function() settingsSent = false end)
+    function() settingsSent = false end,
+    function(ctx) setupFail(ctx, "round settings", "no confirmation within 30 s") end)
 
   local startSent = false
-  poll("runner", "start the round", 120,
+  setup("runner", "start the round", 120,
     "Starting a normal round with the runner client as runner; the cop client joins it as a participant. Waits up to two minutes for preparation.",
     function(ctx)
       local s = ctx.state
@@ -141,28 +178,30 @@ return function(helpers)
       end
     end,
     function() startSent = false end,
-    function(ctx)
-      ctx.fail("normal round start", "the round did not reach preparation; it needs the cop client as a participant")
-    end)
+    function(ctx) setupFail(ctx, "normal round start", "the round did not reach preparation; it needs the cop client as a participant") end)
 
-  poll("runner", "go", 60, "The suite presses GO as soon as the round allows it.",
+  setup("runner", "go", 60, "The suite presses GO as soon as the round allows it.",
     function(ctx)
       local p, panel = phase(ctx), ctx.state.panel
       if (p == "prep" or p == "ready") and panel.can and panel.can.go and not panel.goBlocked then
         command(ctx, "go")
         return true
       end
-    end)
-
-  poll("runner", "round running", 60, "Waiting up to a minute for the chase to run.",
-    function(ctx)
-      if phase(ctx) == "running" then
-        ctx.state.runningSince = ctx.t
-        ctx.pass("round running", "phase running")
-        return true
-      end
     end, nil,
-    function(ctx) ctx.fail("round running", "the chase did not start (phase " .. tostring(phase(ctx)) .. ")") end)
+    function(ctx) setupFail(ctx, "go", "GO was not allowed within 60 s (phase " .. tostring(phase(ctx)) .. ")") end)
+
+  setup("runner", "round running", 60, "Waiting up to a minute for the chase to run with this client as runner and a cop.",
+    function(ctx)
+      if phase(ctx) ~= "running" then return end
+      local runner, cops = rolesIn(ctx)
+      if runner ~= MPConfig.getNickname() or cops < 1 then return end
+      ctx.pass("round running", "runner " .. runner .. ", " .. cops .. " cop(s)")
+      return true
+    end, nil,
+    function(ctx)
+      local runner, cops = rolesIn(ctx)
+      setupFail(ctx, "round running", "phase " .. tostring(phase(ctx)) .. ", runner " .. tostring(runner) .. ", " .. cops .. " cop(s)")
+    end)
 
   local join = helpers.request("runner / join you", "join", "you", nil, 360)
   add(helpers.on("runner", join),
@@ -170,33 +209,52 @@ return function(helpers)
 
   local function judge(ctx)
     local s = ctx.state
-    local event = s.spectate
-    if event.ownsError then return "fail", "could not read the round cars: " .. event.ownsError end
-    if event.at - s.joinedAt > SPECTATE_WINDOW then
-      return "fail", string.format("the spectate message came %.0f s after the join", event.at - s.joinedAt)
+    local pid = ownId()
+    if not pid then return "fail", "your server player ID is not available" end
+    if s.spectate.at - s.joinedAt > SPECTATE_WINDOW then
+      return "fail", string.format("the spectate message came %.0f s after the join", s.spectate.at - s.joinedAt)
     end
-    if event.phase ~= "running" then return "fail", "the spectate message was for phase " .. tostring(event.phase) end
-    if event.owns then return "fail", "you owned a round car when the spectate message arrived" end
-    local ok, owns = pcall(ownsRoundCar)
-    if not ok then return "fail", "could not read the round cars: " .. tostring(owns) end
-    if owns then return "fail", "you own a round car while spectating" end
-    return "pass", string.format("spectate in phase running %.1f s after the join, no round car", event.at - s.joinedAt)
+    if s.spectate.phase ~= "running" then return "fail", "the spectate message was for phase " .. tostring(s.spectate.phase) end
+    if ownsIn(s.cars.keys, pid) then return "fail", "the round cars include a car of yours" end
+    local ok, owned = pcall(function() return require("copsAndRobbers/traffic").roundCar(pid) end)
+    if not ok then return "fail", "could not read the round cars: " .. tostring(owned) end
+    if owned ~= nil then return "fail", "you own a round car while spectating" end
+    return "pass", string.format("spectate in phase running %.1f s after the join, no round car", s.spectate.at - s.joinedAt)
   end
-  poll("you", "check spectating", SPECTATE_WINDOW + 15,
-    "Checking that the server sent you a spectate message for the running round within a minute of your join, and that you own no round car.",
+  poll("you", "check spectating", JOIN_WINDOW + SPECTATE_WINDOW + CARS_WINDOW,
+    "Checking that the server sent you a spectate message for the running round within a minute of your join, and that the round cars it sent include none of yours.",
     function(ctx)
       local s = ctx.state
-      if s.spectate then
-        local kind, detail = judge(ctx)
-        ctx[kind](CHECK, detail)
+      if ctx.signaled("runner", "setup-failed") then
+        ctx.fail(CHECK, "the runner client could not set up the round")
         return true
       end
-      if ctx.t - s.joinedAt > SPECTATE_WINDOW then
-        ctx.fail(CHECK, "no spectate message within " .. SPECTATE_WINDOW .. " s of the join")
-        return true
+      if not s.joinedAt then
+        if ctx.t - s.loadedAt > JOIN_WINDOW then
+          ctx.fail(CHECK, "the server did not confirm your join within " .. JOIN_WINDOW .. " s")
+          return true
+        end
+        return
       end
+      if not s.spectate then
+        if ctx.t - s.joinedAt > SPECTATE_WINDOW then
+          ctx.fail(CHECK, "no spectate message within " .. SPECTATE_WINDOW .. " s of the join")
+          return true
+        end
+        return
+      end
+      if not s.cars then
+        if ctx.t - s.spectate.at > CARS_WINDOW then
+          ctx.fail(CHECK, "no round car list within " .. CARS_WINDOW .. " s of the spectate message")
+          return true
+        end
+        return
+      end
+      local kind, detail = judge(ctx)
+      ctx[kind](CHECK, detail)
+      return true
     end, nil,
-    function(ctx) ctx.fail(CHECK, "no spectate message within " .. SPECTATE_WINDOW .. " s of the join") end)
+    function(ctx) ctx.fail(CHECK, "the join, spectate message or round car list did not arrive in time") end)
 
   local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
   add(helpers.on("you", look), "Takes a screenshot of the spectator view for the agent to judge after the run.")
@@ -206,29 +264,46 @@ return function(helpers)
 
   add(helpers.on("runner", helpers.waitFor("runner / wait until you observed", "you", "observed", 600)),
     "Keeps the round running until your game has joined and observed it, up to ten minutes.")
-  add(helpers.on("cop", helpers.waitFor("cop / wait until you observed", "you", "observed", 600)),
-    "Keeps the cop in the round until your game has joined and observed it, up to ten minutes.")
+  poll("cop", "wait until you observed", 900,
+    "Keeps the cop in the round until your game has joined and observed it, or the runner reports that setup failed.",
+    function(ctx)
+      if ctx.signaled("you", "observed") or ctx.signaled("runner", "setup-failed") then return true end
+    end)
 
-  action("runner", "round goes on", "Checking that the round is still running after you joined.",
+  local refreshFrom
+  setup("runner", "round goes on", 15, "Asking the panel for the current roster and checking that the round still runs with this runner and a cop.",
     function(ctx)
       local s = ctx.state
-      if phase(ctx) == "running" and #s.roundEnds == 0 then
-        ctx.pass(ROUND_CHECK, "phase running")
+      if s.panelSerial <= refreshFrom then return end
+      local runner, cops = rolesIn(ctx)
+      if phase(ctx) == "running" and #s.roundEnds == 0 and runner == MPConfig.getNickname() and cops >= 1 then
+        ctx.pass(ROUND_CHECK, "phase running, runner " .. runner .. ", " .. cops .. " cop(s)")
       else
-        ctx.fail(ROUND_CHECK, "phase " .. tostring(phase(ctx))
+        ctx.fail(ROUND_CHECK, "phase " .. tostring(phase(ctx)) .. ", runner " .. tostring(runner) .. ", " .. cops .. " cop(s)"
           .. (#s.roundEnds > 0 and ", round ended: " .. table.concat(s.roundEnds, ", ") or ""))
       end
+      return true
+    end,
+    function(ctx)
+      refreshFrom = ctx.state.panelSerial
+      ctx.send("cnr_panel", {action = "open"})
+    end,
+    function(ctx) ctx.fail(ROUND_CHECK, "the panel sent no fresh state within 15 s") end)
+  action("runner", "report setup failure", "Reporting the round check as failed when setup failed.",
+    function(ctx)
+      if ctx.state.setupFailed then ctx.fail(ROUND_CHECK, "setup failed: " .. ctx.state.setupFailed) end
     end)
 
   action("runner", "end the round", "Ending the round with stop.",
     function(ctx)
+      if not ctx.state.round then return end
       ctx.state.endRequested = true
       command(ctx, "stop")
     end)
 
   poll("runner", "back to idle", 20, "Waiting up to 20 seconds for the round to end and the server to return to idle.",
     function(ctx)
-      if phase(ctx) == "idle" then
+      if not ctx.state.round or phase(ctx) == "idle" then
         ctx.state.round = nil
         return true
       end
@@ -257,6 +332,7 @@ return function(helpers)
 
   action("runner", "close the panel", "Closing the host panel.",
     function(ctx)
+      if not ctx.state.panelOpen then return end
       ctx.state.panelOpen = nil
       ctx.send("cnr_panel", {action = "close"})
     end)

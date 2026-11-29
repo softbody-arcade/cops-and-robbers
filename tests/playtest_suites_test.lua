@@ -1312,9 +1312,9 @@ start.enter(ctx)
 emit("cnr_notice", {msg = "first notice", tone = "warn"})
 emit("cnr_panelReply", {text = "later reply", tone = "info"})
 assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
-local roundCar
-local trafficStub = {roundCar = function(pid) assert(pid == 7, "own server id") return roundCar end}
-local ljEnv = setmetatable({MPConfig = {getNickname = function() return "Runner" end, getPlayerServerID = function() return 7 end},
+local roundCar, playerId = nil, 7
+local trafficStub = {roundCar = function(pid) assert(pid == tostring(playerId), "own server id") return roundCar end}
+local ljEnv = setmetatable({MPConfig = {getNickname = function() return "Runner" end, getPlayerServerID = function() return playerId end},
   require = function(name) if name == "copsAndRobbers/traffic" then return trafficStub end return require(name) end},
   {__index = _G})
 local lj = loadSuite("cnr_83_latejoin", ljEnv)
@@ -1324,29 +1324,32 @@ local function ljIndex(name)
   for i, step in ipairs(lj) do if step.name == name then return i end end
   error("missing step " .. name)
 end
-assert(lj[1].role == "you" and lj[1].enter, "the late joiner's first step installs its listener in one action")
+assert(lj[1].role == "you" and lj[1].enter, "the late joiner's first step installs its listeners in one action")
 
 local function runPart(role, opts)
-  local results, listeners, signals = {}, {}, {}
+  local results, listeners, signals, sends = {}, {}, {}, {}
   local c = {role = role, state = {}, t = 100}
   c.listen = function(event, fn) listeners[event] = fn end
   c.pass = function(name, detail) results[#results + 1] = {kind = "pass", name = name, detail = detail} end
   c.fail = function(name, detail) results[#results + 1] = {kind = "fail", name = name, detail = detail} end
   c.note = function() end
-  c.send = function() end
-  c.signal = function(name) signals[name] = true end
-  c.signaled = function(who, name) return opts.signaled and opts.signaled(who, name) end
-  local stopAt = opts.stopAt
-  for index, step in ipairs(lj) do
-    if stopAt and step.name == stopAt then break end
+  c.send = function(event, data)
+    sends[#sends + 1] = {event = event, data = data, t = c.t}
+    if opts.onSend then opts.onSend(listeners, c, event, data) end
+  end
+  c.signal = function(name) signals[name] = c.t end
+  c.signaled = function(who, name) return opts.signaled and opts.signaled(who, name, c) end
+  for _, step in ipairs(lj) do
     local started = c.t
     c.elapsed = function() return c.t - started end
+    c.step = step.name
     if step.enter then step.enter(c) end
-    if index == 1 and opts.afterListen then opts.afterListen(listeners, c) end
+    if opts.entered then opts.entered(listeners, c, step.name) end
     local done, limit = false, step.timeout or 120
     while not done do
-      done = step.poll and step.poll(c) or not step.poll
-      if done == "abort" then return results, signals, c end
+      if opts.tick then opts.tick(listeners, c, step.name) end
+      done = not step.poll or step.poll(c)
+      if done == "abort" then return results, signals, c, sends end
       if not done then
         c.t = c.t + 0.5
         if c.t - started > limit then
@@ -1356,44 +1359,142 @@ local function runPart(role, opts)
       end
     end
   end
-  return results, signals, c
+  return results, signals, c, sends
 end
 local function verdict(results, name)
   for _, row in ipairs(results) do if row.name == name then return row.kind, row.detail end end
 end
+local function joiner(script)
+  local fired = {}
+  return {tick = function(listeners, c)
+    for _, item in ipairs(script) do
+      if not fired[item] and c.t >= 100 + item.at then
+        fired[item] = true
+        listeners[item.event](item.data)
+      end
+    end
+  end}
+end
+local MODE = {event = "cnr_mode", data = {startGrid = true}}
+local function at(seconds, item) return {at = seconds, event = item.event, data = item.data} end
+local function spectate(phase) return {event = "cnr_spectate", data = {phase = phase}} end
+local function cars(keys) return {event = "cnr_roundCars", data = {keys = keys}} end
 
-roundCar = nil
-local results, signals = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "running", runnerId = 3}) end})
-assert(verdict(results, "spectates the running round") == "pass", "a spectate in the running phase on the first frame passes")
+roundCar, playerId = nil, 7
+local results, signals = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({"1-12", "2-13"}))}))
+assert(verdict(results, "spectates the running round") == "pass", "a spectate in the running phase without a round car of yours passes")
 assert(signals.observed, "the late joiner signals observed after its check")
 
-roundCar = "7-1"
-results = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "running"}) end})
-assert(verdict(results, "spectates the running round") == "fail", "owning a round car fails the check")
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(4, cars({"1-12", "7-14"}))}))
+assert(verdict(results, "spectates the running round") == "fail", "a delayed round car list that includes your car fails")
 
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running"))}))
+assert(verdict(results, "spectates the running round") == "fail", "no round car list fails")
+
+roundCar = "7-1"
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({}))}))
+assert(verdict(results, "spectates the running round") == "fail", "owning a round car fails the check")
 roundCar = nil
-results = runPart("you", {afterListen = function(listeners) listeners.cnr_spectate({phase = "prep"}) end})
+
+playerId = nil
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({}))}))
+assert(verdict(results, "spectates the running round") == "fail", "an unknown own player ID fails")
+playerId = 7
+
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("prep")), at(1, cars({}))}))
 assert(verdict(results, "spectates the running round") == "fail", "a spectate outside the running phase fails the check")
 
-results = runPart("you", {})
+results = runPart("you", joiner({at(65, MODE), at(65, spectate("running")), at(65, cars({}))}))
+assert(verdict(results, "spectates the running round") == "pass", "a slow level load does not use up the spectate window")
+
+results = runPart("you", joiner({at(2, MODE), at(63.5, spectate("running")), at(63.5, cars({}))}))
+assert(verdict(results, "spectates the running round") == "fail", "a spectate more than 60 s after the join fails")
+
+results = runPart("you", joiner({at(1, MODE)}))
 assert(verdict(results, "spectates the running round") == "fail", "no spectate event fails the check")
 
-local late
-results = runPart("you", {afterListen = function(listeners, c) late = listeners.cnr_spectate end})
-assert(verdict(results, "spectates the running round") == "fail", "a spectate that never arrives within 60 s fails")
+results = runPart("you", joiner({}))
+assert(verdict(results, "spectates the running round") == "fail", "no join confirmation fails the check")
 
-local waitIndex = ljIndex("runner / wait until you observed")
-local endIndex = ljIndex("runner / end the round")
-assert(waitIndex < endIndex, "the runner waits for the late joiner before ending the round")
-local waitStep = lj[waitIndex]
-local seen = false
-local waitCtx = {role = "runner", state = {}, signaled = function(who, name) return seen and who == "you" and name == "observed" end}
-assert(not waitStep.poll(waitCtx), "the runner keeps the round going until the late joiner observed it")
-seen = true
-assert(waitStep.poll(waitCtx), "the runner continues once the late joiner observed")
-local copWait = lj[ljIndex("cop / wait until you observed")]
-assert(copWait.role == "cop" and copWait.timeout >= 600, "the cop stays in the round until the late joiner observed it")
-local joinStep = lj[ljIndex("runner / join you")]
-assert(joinStep.role == "runner" and joinStep.kind == "join" and joinStep.target == "you" and joinStep.timeout >= 330,
-  "the runner asks the conductor to join the late joiner, allowing for a restart through Steam")
+local early = runPart("you", {signaled = function(who, name) return who == "runner" and name == "setup-failed" end})
+local kind, detail = verdict(early, "spectates the running round")
+assert(kind == "fail" and detail:find("set up", 1, true), "a failed setup ends the late joiner's check")
+
+local SAVED = {catchHoldSeconds = 7, roundTimeLimitSeconds = 1800, runnerCountdownSeconds = 3, headStartSeconds = 7, carMode = "random"}
+local function panel(opts)
+  opts = opts or {}
+  local state = {phase = "idle", settings = SAVED, players = {{name = "Runner"}, {name = "Cop"}}, can = {go = false}}
+  local observedAt
+  local copLeaves = opts.copLeaves
+  local function push(listeners) listeners.cnr_panelState(state) end
+  return {
+    onSend = function(listeners, c, event, data)
+      assert(event == "cnr_panel", "panel events only")
+      if data.action == "open" then
+        if copLeaves and observedAt then state.players = {{name = "Runner", role = "runner", state = "ready"}} end
+        push(listeners)
+      elseif data.action == "settings" then
+        listeners.cnr_panelReply({id = data.id, ok = not (opts.refuse and data.id == "latejoin-settings"), text = "ok"})
+      elseif data.action == "command" and data.text == "start Runner" then
+        state.phase = "prep"
+        state.can = {go = true}
+        state.players = {{name = "Runner", role = "runner", state = "ready"}, {name = "Cop", role = "cop", state = "ready"}}
+        push(listeners)
+      elseif data.action == "command" and data.text == "go" then
+        state.phase = "running"
+        push(listeners)
+      elseif data.action == "command" and data.text == "stop" then
+        state.phase = "idle"
+        push(listeners)
+      end
+    end,
+    signaled = function(who, name, c)
+      if who == "you" and name == "observed" and c.step == "runner / wait until you observed" then
+        observedAt = observedAt or c.t
+        return true
+      end
+    end,
+  }
+end
+local function commands(sends)
+  local list = {}
+  for _, row in ipairs(sends) do
+    if row.data.action == "command" then list[#list + 1] = row.data.text end
+    if row.data.action == "settings" then list[#list + 1] = "settings " .. row.data.id end
+    if row.data.action == "close" then list[#list + 1] = "close" end
+  end
+  return table.concat(list, ",")
+end
+local runnerResults, runnerSignals, runnerCtx, runnerSends = runPart("runner", panel())
+assert(verdict(runnerResults, "round goes on undisturbed") == "pass", "the runner passes the round check with itself and a cop in a running round")
+assert(commands(runnerSends) == "settings latejoin-settings,start Runner,go,stop,settings latejoin-restore,close",
+  "the runner sets up, starts, ends the round after the late joiner observed it, restores and closes: " .. commands(runnerSends))
+local restore
+for _, row in ipairs(runnerSends) do if row.data.id == "latejoin-restore" then restore = row.data.values end end
+assert(restore.catchHoldSeconds == 7 and restore.roundTimeLimitSeconds == 1800 and restore.runnerCountdownSeconds == 3
+  and restore.headStartSeconds == 7, "the runner restores the original settings")
+assert(not runnerSignals["setup-failed"], "a good setup does not signal failure")
+
+runnerResults = runPart("runner", panel({copLeaves = true}))
+assert(verdict(runnerResults, "round goes on undisturbed") == "fail", "a round that lost its cop fails the round check")
+
+runnerResults, runnerSignals, runnerCtx, runnerSends = runPart("runner", panel({refuse = true}))
+assert(runnerSignals["setup-failed"], "a refused setting signals the failed setup to the other clients")
+kind, detail = verdict(runnerResults, "round goes on undisturbed")
+assert(kind == "fail" and detail:find("setup failed", 1, true), "a failed setup fails the round check")
+assert(not commands(runnerSends):find("start Runner", 1, true), "a failed setup starts no round")
+
+local copResults = runPart("cop", {signaled = function(who, name) return who == "runner" and name == "setup-failed" end})
+assert(#copResults == 0, "the cop part ends quietly once the runner reports a failed setup")
+
+for _, role in ipairs({"you", "cop"}) do
+  local sent = 0
+  lj.cleanup({role = role, state = {round = true, panelOpen = true, changed = {catchHoldSeconds = true}, saved = SAVED},
+    send = function() sent = sent + 1 end, fail = function(_, why) error(why) end})
+  assert(sent == 0, "cleanup in the " .. role .. " part sends nothing")
+end
+local cleanupSends = {}
+lj.cleanup({role = "runner", state = {round = true, panelOpen = true, changed = {catchHoldSeconds = true}, saved = SAVED},
+  send = function(_, data) cleanupSends[#cleanupSends + 1] = {data = data} end, fail = function(_, why) error(why) end})
+assert(commands(cleanupSends) == "stop,settings latejoin-cleanup,close", "an interrupted runner stops the round, restores and closes the panel")
 print("playtest suite shapes and regressions passed")
