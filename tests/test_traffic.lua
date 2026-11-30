@@ -25,6 +25,48 @@ end)
 
 dofile("tests/client_stubs.lua")
 
+local function recordCleanup(veh)
+  local removed, writes = {}, {}
+  local remove = gameplay_traffic.removeTraffic
+  gameplay_traffic.removeTraffic = function(id)
+    removed[#removed + 1] = id
+    remove(id)
+  end
+  function veh:setDynDataFieldbyName(name, index, value)
+    writes[#writes + 1] = { name = name, index = index, value = value }
+  end
+  return removed, writes
+end
+
+test("traffic cleanup never writes isTraffic on another player's car", function()
+  local env = bootClient()
+  local other = env.addObject(201, vec3(0, 0, 0))
+  be:enterVehicle(0, other)
+  assertEq(MPVehicleGE.isOwn(other:getID()), false)
+  local removed, writes = recordCleanup(other)
+  require("copsAndRobbers/traffic").removeOwn()
+  assertEq(#removed, 0, "removeTraffic calls")
+  assertEq(#writes, 0, "dynamic field writes")
+  assertEq(env.trafficDeletes, 1)
+end)
+
+test("traffic cleanup still protects the own car", function()
+  local env = bootClient()
+  local id = env.veh:getID()
+  env.gameTraffic[id] = { isAi = true }
+  assertEq(MPVehicleGE.isOwn(id), true)
+  local removed, writes = recordCleanup(env.veh)
+  require("copsAndRobbers/traffic").removeOwn()
+  assertEq(#removed, 1)
+  assertEq(removed[1], id)
+  assertEq(#writes, 1)
+  assertEq(writes[1].name, "isTraffic")
+  assertEq(writes[1].index, 0)
+  assertEq(writes[1].value, "")
+  assertEq(env.trafficDeletes, 1)
+  assertEq(env.objects[id], env.veh)
+end)
+
 local function clearingRound(time)
   local env = bootClient()
   env.fire("cnr_roundSetup", {

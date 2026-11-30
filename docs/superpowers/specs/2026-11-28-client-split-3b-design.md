@@ -546,7 +546,8 @@ No new engine path is needed. The in-game checks confirm the assumptions this st
 
 ## Behaviour change
 
-- **The confirmed cleanup gaps,** fixed as described above. Which ones depends on the in-game results.
+- **Gap 2.** At round end, a spectator with no parked car who is seated in another player's car switches to the free camera.
+- **Gap 3b.** Traffic cleanup calls `removeTraffic` and clears `isTraffic` on the seated car only when the local player owns it.
 - **The manager's safety net now also covers** traffic, parked cars, locks, tags, apps and the route, round cars, AI cars, headlights and the registry. Players see nothing unless the game's own cleanup fails.
 - **The manager ignores traffic, round-car and parking messages while no game is attached.** Today they reach no handler then either, since the game handles them.
 - **A cop's patched car that survives a seat change** gets its recovery patch removed and its light bar switched off at round end, but only if gap 4 is confirmed in game. Otherwise a normal round keeps today's behaviour, and only the manager's failure path undoes those cars.

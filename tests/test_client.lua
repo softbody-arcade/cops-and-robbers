@@ -4230,10 +4230,10 @@ end
 
 local function withCamera(fn)
   local saved = _G.commands
-  local cam = { free = false, games = 0 }
+  local cam = { free = false, games = 0, freeCalls = 0 }
   _G.commands = {
     isFreeCamera = function() return cam.free end,
-    setFreeCamera = function() cam.free = true end,
+    setFreeCamera = function() cam.free = true; cam.freeCalls = cam.freeCalls + 1 end,
     setGameCamera = function() cam.free = false; cam.games = cam.games + 1 end,
   }
   local ok, err = pcall(fn, cam)
@@ -4256,6 +4256,49 @@ local function roundCars(env)
   end
   env.fire("cnr_roundCars", { keys = { "2-0", "3-0" } })
 end
+
+test("round end leaves a watched car for the free camera", function()
+  withCamera(function(cam)
+    local env = bootClient()
+    env.veh:delete()
+    assertEq(next(MPVehicleGE.getOwnMap()), nil)
+    roundCars(env)
+    spectate(env)
+    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    assertEq(getPlayerVehicle(0), env.objects[201])
+    assertEq(MPVehicleGE.isOwn(201), false)
+    assertEq(cam.free, false)
+    assertEq(cam.freeCalls, 0)
+    env.fire("cnr_roundEnd", { reason = "called", runnerId = 2 })
+    assertEq(cam.freeCalls, 1)
+    assertEq(cam.free, true)
+  end)
+end)
+
+test("round end with a parked car re-seats the player and keeps the game camera", function()
+  withCamera(function(cam)
+    local env = bootClient()
+    local spawn = core_vehicles.spawnNewVehicle
+    core_vehicles.spawnNewVehicle = function(model, opt)
+      local veh = spawn(model, opt)
+      if opt.autoEnterVehicle then be:enterVehicle(0, veh) end
+      return veh
+    end
+    roundCars(env)
+    spectate(env)
+    assertEq(env.objects[100], nil)
+    assertEq(cam.free, true)
+    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    assertEq(getPlayerVehicle(0), env.objects[201])
+    assertEq(cam.free, false)
+    local freeCalls = cam.freeCalls
+    env.fire("cnr_roundEnd", { reason = "called", runnerId = 2 })
+    assertEq(#env.spawned, 1)
+    assertEq(getPlayerVehicle(0), env.spawned[1].veh)
+    assertEq(cam.freeCalls, freeCalls)
+    assertEq(cam.free, false)
+  end)
+end)
 
 test("a sitting-out player's car is parked on spectate and comes back where it stood at the round end", function()
   withCamera(function(cam)

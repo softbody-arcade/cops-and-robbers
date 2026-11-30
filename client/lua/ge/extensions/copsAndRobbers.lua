@@ -658,6 +658,7 @@ local function onState(data)
 end
 
 local function endRound(leaving)
+  local wasSpectating = spectating
   spectating, parkingBystander, nextCarCleanup, pendingAISetup = false, false, nil, nil
   watchedId, sightMax, retiredCar = nil, 0, nil
   groundSight.configure(0)
@@ -666,7 +667,15 @@ local function endRound(leaving)
   if leaving then
     spectator.drop()
   else
+    local hadParked = spectator.spot() ~= nil
     restoreParkedCars()
+    if wasSpectating and not hadParked then
+      local seated = getPlayerVehicle(0)
+      local cmds = rawget(_G, "commands")
+      if seated and MPVehicleGE and not MPVehicleGE.isOwn(seated:getID()) and cmds and cmds.setFreeCamera then
+        cmds.setFreeCamera()
+      end
+    end
   end
   hudfeed.clearRound()
   heli.clear(heliState)
