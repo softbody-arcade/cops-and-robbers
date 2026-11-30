@@ -180,6 +180,11 @@ function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
   game.call("vehicleCycled", dir, player, vehId)
 end
 
+function M.ui(msg)
+  if not game.attached() or type(msg) ~= "table" then return end
+  game.call("ui", msg, false)
+end
+
 function M.requestReset(kind)
   game.call("requestReset", kind)
 end

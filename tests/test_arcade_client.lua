@@ -34,6 +34,64 @@ local function recordErrors(tag)
   return errors
 end
 
+test("arcade.ui with no game attached does nothing", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts })
+  arcade.game.detach()
+  local layoutCalls = 0
+  for name in pairs(layouts.api) do
+    layouts.api[name] = function() layoutCalls = layoutCalls + 1 end
+  end
+  env.written, env.triggers, env.sent = {}, {}, {}
+  assertEq(type(arcade.ui), "function")
+  arcade.ui({ action = "help", open = false })
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  arcade.ui({ action = "apply" })
+  assertEq(next(env.written), nil)
+  assertEq(layoutCalls, 0)
+  assertEq(#env.triggers, 0)
+  assertEq(#env.sent, 0)
+end)
+
+test("a throwing ui hook is logged and nothing else runs", function()
+  local env = bootClient()
+  local errors = recordErrors()
+  local msg = { action = "apply" }
+  local calls = 0
+  arcade.game.attach({
+    ui = function(received, changed)
+      calls = calls + 1
+      assertEq(received, msg)
+      assertEq(changed, false)
+      error("injected ui failure", 0)
+    end,
+  })
+  env.written, env.triggers, env.sent = {}, {}, {}
+  assertEq(type(arcade.ui), "function")
+  arcade.ui("apply")
+  assertEq(calls, 0)
+  arcade.ui(msg)
+  assertEq(calls, 1)
+  assertEq(#errors, 1)
+  assertEq(errors[1], "ui hook failed: injected ui failure")
+  assertEq(next(env.written), nil)
+  assertEq(#env.triggers, 0)
+  assertEq(#env.sent, 0)
+end)
+
+test("the apps call arcade.ui", function()
+  local files = assert(io.popen("find client/ui -type f"))
+  local legacy
+  for path in files:lines() do
+    local file = assert(io.open(path, "r"))
+    local source = file:read("*a")
+    file:close()
+    if source:find("copsAndRobbers.ui", 1, true) then legacy = legacy or path end
+  end
+  assert(files:close())
+  assertEq(legacy, nil, "legacy UI bridge")
+end)
+
 test("call reports detached, missing and error reasons", function()
   local env = bootClient()
   local game = require("arcade/game")
@@ -621,11 +679,20 @@ test("a game whose manager was missing during load can toggle the model setting"
   assertEq(ok, false)
   assert(tostring(err):find("arcade", 1, true), err)
   local game = _G.copsAndRobbers
-  game.ui({ action = "setting", key = "model", value = false })
+  assertEq(game.ui, nil)
+  local function upvalue(fn, name)
+    for i = 1, debug.getinfo(fn, "u").nups do
+      local key, value = debug.getupvalue(fn, i)
+      if key == name then return value end
+    end
+    error("missing upvalue: " .. name)
+  end
+  local ui = upvalue(upvalue(game.onExtensionLoaded, "attachGame"), "ui")
+  ui({ action = "setting", key = "model", value = false }, false)
   assertEq(env.written["settings/cnr_settings.json"].model, false)
-  game.ui({ action = "setting", key = "model", value = true })
+  ui({ action = "setting", key = "model", value = true }, false)
   assertEq(env.written["settings/cnr_settings.json"].model, true)
-  game.ui({ action = "setting", key = "lightning", value = false })
+  ui({ action = "setting", key = "lightning", value = false }, false)
   assertEq(env.written["settings/cnr_settings.json"].lightning, false)
   env.tick(0.1)
 end)
@@ -904,7 +971,7 @@ end
 
 test("switching lightning off after mission teardown skips dead handles", function()
   local env, state = interruptedStorm()
-  env.M.ui({ action = "setting", key = "lightning", value = false })
+  arcade.ui({ action = "setting", key = "lightning", value = false })
   assertEq(env.sky.deadTouches, 0)
   assertEq(#state.visuals, 0)
 end)

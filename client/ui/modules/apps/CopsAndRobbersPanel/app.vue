@@ -158,7 +158,7 @@ function unfold() {
 }
 
 function close() {
-  api.engineLua(`if copsAndRobbers then copsAndRobbers.ui(${api.serializeToLua({ action: "toggleApp", name: "panel" })}) end`)
+  api.engineLua(`if arcade then arcade.ui(${api.serializeToLua({ action: "toggleApp", name: "panel" })}) end`)
 }
 
 watch(

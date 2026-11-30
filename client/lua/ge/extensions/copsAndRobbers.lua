@@ -1228,12 +1228,48 @@ local function vehicleDestroyed(id)
   if id == personalCarId then retireRoundCar(id) end
 end
 
+local function ui(msg, changed)
+  local action = msg.action
+  if action == "apply" then return M.applyChange() end
+  if action == "color" then return sendServer("cnr_color", { hex = type(msg.hex) == "string" and msg.hex or nil }) end
+  if action == "sitOut" then
+    if type(msg.on) == "boolean" then sendServer("cnr_sitOut", { on = msg.on }) end
+    return
+  end
+  if action == "setting" then
+    if playerSettings.set(prefs, msg.key, msg.value) then
+      pcall(jsonWriteFile, playerSettings.FILE, prefs, true)
+      hudfeed.settings(prefs)
+      if msg.key == "lightning" and not prefs.lightning then
+        local m = manager()
+        if m and m.conditions then m.conditions.hideLightning() end
+      end
+      if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
+    end
+  elseif action == "toggleApp" then
+    apps.toggle(msg.name)
+  elseif action == "help" then
+    hudfeed.help(msg.open == true)
+    if msg.open == true then
+      apps.open("howto")
+    else
+      apps.close("howto")
+      helpSeen = true
+      pcall(jsonWriteFile, HELP_FILE, { seen = true }, true)
+    end
+  elseif action ~= "hello" then
+    return
+  end
+  hudfeed.pushNow()
+end
+
 local function attachGame(arcade)
   arcade.game.attach({
     active = function() return active end,
     spectating = function() return spectating end,
     onSky = onSky,
     requestReset = requestReset,
+    ui = ui,
     vehicleModes = vehicleModes,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
@@ -1371,42 +1407,6 @@ function M.newBuild(choice)
   end
   if not b then return guihooks.trigger("CnRPanelReply", { text = "That car can't start a build", tone = "warn" }) end
   M.panel({ action = "build", op = "new", model = b.model, name = b.name, parts = b.parts, vars = b.vars, from = choice.random and "random" or path })
-end
-
-function M.ui(msg)
-  if type(msg) ~= "table" then return end
-  local action = msg.action
-  if action == "apply" then return M.applyChange() end
-  if action == "color" then return sendServer("cnr_color", { hex = type(msg.hex) == "string" and msg.hex or nil }) end
-  if action == "sitOut" then
-    if type(msg.on) == "boolean" then sendServer("cnr_sitOut", { on = msg.on }) end
-    return
-  end
-  if action == "setting" then
-    if playerSettings.set(prefs, msg.key, msg.value) then
-      pcall(jsonWriteFile, playerSettings.FILE, prefs, true)
-      hudfeed.settings(prefs)
-      if msg.key == "lightning" and not prefs.lightning then
-        local m = manager()
-        if m and m.conditions then m.conditions.hideLightning() end
-      end
-      if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
-    end
-  elseif action == "toggleApp" then
-    apps.toggle(msg.name)
-  elseif action == "help" then
-    hudfeed.help(msg.open == true)
-    if msg.open == true then
-      apps.open("howto")
-    else
-      apps.close("howto")
-      helpSeen = true
-      pcall(jsonWriteFile, HELP_FILE, { seen = true }, true)
-    end
-  elseif action ~= "hello" then
-    return
-  end
-  hudfeed.pushNow()
 end
 
 function M.board(msg)

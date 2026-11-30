@@ -3,11 +3,11 @@ local function command(ctx, text)
 end
 
 local function flashes(on)
-  copsAndRobbers.ui({action = "setting", key = "lightning", value = on})
+  arcade.ui({action = "setting", key = "lightning", value = on})
 end
 
 local function sitOut(on)
-  copsAndRobbers.ui({action = "sitOut", on = on})
+  arcade.ui({action = "sitOut", on = on})
 end
 
 local function originals(ctx)
@@ -80,7 +80,7 @@ local function cleanup(ctx, continuing)
     require("copsAndRobbers/hudfeed").connect(true)
     ctx.note("Reconnected HUD after reload (workaround for #117)")
   end)
-  undo("reloadRoute", function(value) copsAndRobbers.ui({action = "setting", key = "route", value = value}) end)
+  undo("reloadRoute", function(value) arcade.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
@@ -911,7 +911,7 @@ return function(helpers, areas)
       local current = playerSettings.load(ok and saved or nil)
       ctx.state.reloadRoute = current.route
       local changed = current.route == "never" and "always" or "never"
-      copsAndRobbers.ui({action = "setting", key = "route", value = changed})
+      arcade.ui({action = "setting", key = "route", value = changed})
       local readOk, written = pcall(jsonReadFile, playerSettings.FILE)
       assert(readOk and type(written) == "table" and written.route == changed, "could not save test route preference")
       ctx.state.reloadPreferences = playerSettings.load(written)
@@ -959,7 +959,7 @@ return function(helpers, areas)
         "source: reloaded onUpdate preferences; " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
     end)
     run("restore route preference", "Restoring the original route preference.", function(ctx)
-      copsAndRobbers.ui({action = "setting", key = "route", value = ctx.state.reloadRoute})
+      arcade.ui({action = "setting", key = "route", value = ctx.state.reloadRoute})
       ctx.state.reloadRoute = nil
     end)
     finishRound("stop")
