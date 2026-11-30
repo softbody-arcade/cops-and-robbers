@@ -1234,6 +1234,76 @@ test("leaderboard startup restores an interrupted save and appends future runs",
   assertEq(runs[2].player, "Reinder")
 end)
 
+test("leaderboard startup loads a primary restored just before backup inspection", function()
+  local env = bootWithSavingBackup()
+  local path = env.dir .. "data/leaderboard.json"
+  local backup = path .. ".saving-backup"
+  local exists = FS.Exists
+  FS.Exists = function(name)
+    if name == backup then assert(os.rename(backup, path)) end
+    return exists(name)
+  end
+  local ok, err = pcall(env.reload)
+  FS.Exists = exists
+  assert(ok, err)
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local before = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  runningRound(env)
+  env.panel(1, "end")
+  env.reload()
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local after = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  local saved = decodeJson(readFileAt(path)).runs
+  env.cleanup()
+  assertEq(#before, 1)
+  assertEq(before[1].player, "Recovered")
+  assertEq(#after, 2)
+  assertEq(#saved, 2)
+  assertEq(saved[1].player, "Recovered")
+  assertEq(saved[2].player, "Reinder")
+end)
+
+for _, failure in ipairs({
+  { label = "checking the restore destination", operation = "Exists" },
+  { label = "copying the recovery file", operation = "Copy" },
+  { label = "checking the quarantine destination", operation = "Exists", corrupt = true },
+  { label = "moving the malformed primary", operation = "Rename", corrupt = true },
+}) do
+  test("leaderboard startup locks writes when " .. failure.label .. " throws", function()
+    local malformed = failure.corrupt and "{broken" or nil
+    local env = failure.operation == "Rename" and boot() or bootWithSavingBackup(malformed)
+    local path = env.dir .. "data/leaderboard.json"
+    local backup = path .. ".saving-backup"
+    if failure.operation == "Rename" then
+      FS.CreateDirectory(env.dir .. "data")
+      assert(require("arcade.store").write(path, malformed))
+    end
+    local operation = FS[failure.operation]
+    FS[failure.operation] = function(from, to)
+      local candidate = failure.operation == "Copy" and to or from
+      if (failure.operation == "Exists" and failure.corrupt and candidate:find(path .. ".corrupt-", 1, true) == 1)
+        or (candidate == path and (not failure.corrupt or failure.operation == "Rename")) then
+        error("filesystem denied " .. failure.label, 0)
+      end
+      return operation(from, to)
+    end
+    local ok, err = pcall(env.reload)
+    FS[failure.operation] = operation
+    if ok then
+      runningRound(env)
+      env.panel(1, "end")
+    end
+    local primary, kept = readFileAt(path), readFileAt(backup)
+    env.cleanup()
+    assert(ok, err)
+    assertEq(primary, malformed)
+    assertEq(kept, failure.operation ~= "Rename" and savedBoardBytes or nil)
+    assertEq(env.logHas("filesystem denied " .. failure.label), true)
+    assertEq(env.logHas("runs are not saved until the server restarts"), true)
+    assertEq(env.logHas("leaderboard not saved:"), true)
+  end)
+end
+
 test("leaderboard startup keeps backup bytes and reports a failed restore", function()
   local env = bootWithSavingBackup()
   local path = env.dir .. "data/leaderboard.json"

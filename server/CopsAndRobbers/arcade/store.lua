@@ -115,9 +115,12 @@ local function readBackup(path)
 end
 
 local function copyBackup(backup, dest, bytes)
-  if FS.Exists(dest) then return nil, "destination exists" end
-  local copied, err = FS.Copy(backup, dest)
-  if not copied then return nil, err end
+  local inspected, exists = pcall(FS.Exists, dest)
+  if not inspected then return nil, tostring(exists) end
+  if exists then return nil, "destination exists" end
+  local ok, copied, err = pcall(FS.Copy, backup, dest)
+  if not ok then return nil, tostring(copied) end
+  if not copied then return nil, err or "copy failed" end
   if store.read(dest) ~= bytes then return nil, "destination does not contain the backup bytes" end
   return true
 end
@@ -156,21 +159,21 @@ local function restoreMissing(path, log)
         log("restored " .. path .. " from " .. backup)
         local removed, removeErr = os.remove(backup)
         if not removed then log("could not remove " .. backup .. ": " .. tostring(removeErr)) end
-        return true
+        return
       end
       local primary = store.read(path)
-      if primary and decodeBytes(primary) then return true end
+      if primary and decodeBytes(primary) then return end
     end
   end
-  return nil, "could not restore from " .. backup .. ": " .. tostring(err)
+  return "could not restore from " .. backup .. ": " .. tostring(err)
 end
 
 function store.decode(path, recoveryLog)
   local s, err, code = store.read(path)
   if recoveryLog and code == 2 then
-    local restored, restoreErr = restoreMissing(path, recoveryLog)
+    local restoreErr = restoreMissing(path, recoveryLog)
     if restoreErr then return nil, false, nil, restoreErr end
-    if restored then s, err, code = store.read(path) end
+    s, err, code = store.read(path)
   end
   if not s or s == "" then return nil, false, s, err, code end
   local value = decodeBytes(s)
