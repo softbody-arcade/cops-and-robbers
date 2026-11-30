@@ -84,13 +84,14 @@ veh:delete "car#1"
 be:enterVehicle 0.0000 "car#2"
 commands.setGameCamera
 core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=true,["config"]={["parts"]={["pickup_engine"]="v8",["pickup_paint_design"]="stripes"},["vars"]={["gear1"]=3.1000}},["pos"]={["x"]=0.0000,["y"]=122.2222,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}}
+be:enterVehicle 0.0000 "car#3"
 core_groundMarkers.setPath nil
 core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
 core_input_actionFilter.addAction 0.0000 "cnr_locked" false
 restore "freeroam_bigMapMode.teleportToPoi"
 restore "resetGameplay"
 restore "spawn.teleportToLastRoad"
-veh:queueLuaCommand "car#2" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
+veh:queueLuaCommand "car#3" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
 core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
 core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
 core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}

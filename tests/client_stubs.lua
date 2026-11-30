@@ -268,6 +268,7 @@ function bootClient(opts)
       env.nextId = env.nextId + 1
       local veh = fakeVehicle(env, env.nextId, opt and opt.pos)
       env.spawned[#env.spawned + 1] = { model = model, opt = opt, veh = veh }
+      if opt and opt.autoEnterVehicle == true then be:enterVehicle(0, veh) end
       return veh
     end,
     getConfigList = function() return { configs = opts.configs or {

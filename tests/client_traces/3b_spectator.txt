@@ -68,6 +68,7 @@ restore "core_vehicles.cloneCurrent"
 restore "core_vehicles.spawnDefault"
 restore "core_vehicles.removeCurrent"
 core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=true,["config"]={["parts"]={["pickup_engine"]="v8",["pickup_paint_design"]="stripes"},["vars"]={["gear1"]=3.1000}},["pos"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["safeSpawn"]=false}
+be:enterVehicle 0.0000 "car#5"
 core_vehicles.spawnNewVehicle "cargotrailer" {["autoEnterVehicle"]=false,["pos"]={["x"]=0.0000,["y"]=-5.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["safeSpawn"]=false}
 core_groundMarkers.setPath nil
 core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
@@ -75,7 +76,7 @@ core_input_actionFilter.addAction 0.0000 "cnr_locked" false
 restore "freeroam_bigMapMode.teleportToPoi"
 restore "resetGameplay"
 restore "spawn.teleportToLastRoad"
-veh:queueLuaCommand "car#4" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
+veh:queueLuaCommand "car#5" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
 core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
 core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
 core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
@@ -94,11 +95,11 @@ restore "core_vehicle_partmgmt.setConfigVars"
 restore "core_vehicle_partmgmt.setConfigPaints"
 restore "core_vehicle_colors.setVehicleColor"
 restore "core_vehicle_colors.setVehiclePaint"
-veh:setClusterPosRelRot "car#5" -1.0000 0.0000 -5.0000 0.0000 0.0000 0.0000 0.0000 1.0000
+veh:setClusterPosRelRot "car#6" -1.0000 0.0000 -5.0000 0.0000 0.0000 0.0000 0.0000 1.0000
 guihooks.trigger "CnRHud" {["catch"]={["percent"]=0.0000,["visible"]=false},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="result",["notices"]={},["result"]={["rows"]={},["runner"]="Bob",["time"]="0:30",["title"]="ROUND ENDED"},["visible"]=true}
 ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
 ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
 ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}},[2.0000]={["appName"]="copsAndRobbersAnnouncements",["placement"]={["bottom"]="",["height"]="12em",["left"]="50%",["right"]="",["top"]="10em",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
 ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
-veh:queueLuaCommand "car#6" "local c = beamstate.couplerCache[22]\nif c and c.couplerTag == \"tow_hitch\" and obj:getNodeLatch(c.cid) <= 0 and obj:getNodeCoupler(c.cid) <= 0 then\n  obj:attachExternalCoupler(c.cid, 205, 11, c.couplerStrength or 1000000, c.couplerRadius or 0.2,\n    c.couplerLockRadius or 0.025, c.couplerLatchSpeed or 0.3, c.couplerTargets or 0)\nend\n"
+veh:queueLuaCommand "car#5" "local c = beamstate.couplerCache[22]\nif c and c.couplerTag == \"tow_hitch\" and obj:getNodeLatch(c.cid) <= 0 and obj:getNodeCoupler(c.cid) <= 0 then\n  obj:attachExternalCoupler(c.cid, 205, 11, c.couplerStrength or 1000000, c.couplerRadius or 0.2,\n    c.couplerLockRadius or 0.025, c.couplerLatchSpeed or 0.3, c.couplerTargets or 0)\nend\n"
 guihooks.trigger "CnRHud" {["catch"]={["percent"]=0.0000,["visible"]=false},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="result",["notices"]={},["result"]={["rows"]={},["runner"]="Bob",["time"]="0:30",["title"]="ROUND ENDED"},["visible"]=true}

@@ -2,4 +2,5 @@ extensions.hook "onFilesChanged" {[1.0000]={["filename"]="/ui/modules/apps/CopsA
 commands.setFreeCamera
 veh:delete "car#1"
 core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=true,["config"]={["parts"]={["pickup_engine"]="v8",["pickup_paint_design"]="stripes"},["vars"]={["gear1"]=3.1000}},["pos"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}}
+be:enterVehicle 0.0000 "car#2"
 commands.setGameCamera

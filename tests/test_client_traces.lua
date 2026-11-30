@@ -532,13 +532,10 @@ local function resolveInterpreter(command)
 end
 
 test("probes run on the interpreter of the parent run", function()
+  local interpreter = clientTraceInterpreter()
+  local real = assert(resolveInterpreter(interpreter), "could not resolve parent Lua interpreter: " .. interpreter)
   local dir = tempDir()
   local link = dir .. "/luax"
-  local real = resolveInterpreter(clientTraceInterpreter())
-  if not real then
-    os.execute("rm -rf " .. shellQuote(dir))
-    return
-  end
   local fixture = assert(io.popen("mktemp -d ./.client-trace-XXXXXX"))
   local relativeDir = assert(fixture:read("*l"))
   assert(fixture:close())
@@ -710,15 +707,16 @@ local function releaseAndRoute(env)
   env.tick(1, 0.5)
 end
 
+local VEHICLE_MODES_FILE = "/settings/cnr_vehicle_modes.json"
+local SAVED_PICKUP_MODES = { byModel = { pickup = { controller = { escMode = "off" } } } }
+
 test("3b_cop_traffic", function()
   local lines = checkFull("cop_traffic", function(env)
     roundSetup(env, { sky = night() })
     startTraffic(env)
     releaseAndRoute(env)
     roundEnd(env)
-  end, { files = {
-    ["/settings/cnr_vehicle_modes.json"] = { byModel = { pickup = { controller = { escMode = "off" } } } },
-  } })
+  end, { files = { [VEHICLE_MODES_FILE] = SAVED_PICKUP_MODES } })
   local replaced = effect(lines, 'core_vehicles.replaceVehicle "pickup"')
   local placed = effect(lines, 'spawn.safeTeleport "car#1"', replaced)
   effect(lines, 'veh:queueLuaCommand "car#1"', placed, 'controller.setState(m.controller)')
@@ -774,10 +772,14 @@ test("3b_runner_evolving", function()
     env.pressReset("road")
     assertEq(env.teleported, placed + 1)
     env.tick(3, 0.5)
-    local lastPose = env.veh.pos
+    local x, y, z = env.veh.pos.x + 3, env.veh.pos.y + 4, env.veh.pos.z + 1
+    env.veh.pos = vec3(x, y, z)
+    env.tick(0.5, 0.5)
     env.veh.pos = vec3(500, 500, 0)
     env.engineHook("onVehicleResetted", env.veh.id)
-    assertEq(env.veh.pos, lastPose)
+    assertEq(env.veh.pos.x, x, "sampled reset x")
+    assertEq(env.veh.pos.y, y, "sampled reset y")
+    assertEq(env.veh.pos.z, z, "sampled reset z")
     roundEnd(env)
   end)
   local partsOpen = effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_parts" false')
@@ -791,7 +793,7 @@ test("3b_runner_evolving", function()
   local reported = effect(lines, 'TriggerServerEvent "cnr_myVehicle"', rebuild, '["rebuild"]=7.0000')
   local allowed = effect(lines, 'spawn.safeTeleport "car#1"', reported)
   local refused = effect(lines, '["resetFlash"]=true', allowed)
-  effect(lines, 'spawn.safeTeleport "car#1"', refused)
+  effect(lines, 'spawn.safeTeleport "car#1"', refused, '{["x"]=3.0000,["y"]=64.0000,["z"]=1.0000}')
   effect(lines, 'veh:queueLuaCommand "car#1"', nil, 'controller.setFreeze(0)')
 end)
 
@@ -848,8 +850,12 @@ test("3b_spectator", function()
     env.fire("cnr_release", {})
     env.tick(1, 0.5)
     restoreRigFixture(env)
+    local restoredIndex = #env.spawned + 1
     roundEnd(env)
     env.tick(1, 0.5)
+    local pickup = assert(env.spawned[restoredIndex], "missing restored pickup")
+    assertEq(pickup.model, "pickup")
+    assertEq(getPlayerVehicle(0), pickup.veh, "spectator's seat after cleanup")
   end)
   local freeCamera = effect(lines, "commands.setFreeCamera")
   local parked = effect(lines, 'veh:delete "car#2"', freeCamera)
@@ -858,9 +864,11 @@ test("3b_spectator", function()
   effect(lines, "commands.setGameCamera", watched)
   local cycled = effect(lines, 'be:enterVehicle 0.0000 "car#4"', watched)
   local restored = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', cycled, '["autoEnterVehicle"]=true')
-  local trailer = effect(lines, 'core_vehicles.spawnNewVehicle "cargotrailer"', restored)
-  local aligned = effect(lines, 'veh:setClusterPosRelRot "car#5"', trailer)
-  effect(lines, 'veh:queueLuaCommand "car#6"', aligned, "attachExternalCoupler")
+  local seated = effect(lines, 'be:enterVehicle 0.0000 "car#5"', restored)
+  local trailer = effect(lines, 'core_vehicles.spawnNewVehicle "cargotrailer"', seated)
+  effect(lines, 'veh:queueLuaCommand "car#5"', trailer, "recovery.startRecovering, recovery.stopRecovering")
+  local aligned = effect(lines, 'veh:setClusterPosRelRot "car#6"', trailer)
+  effect(lines, 'veh:queueLuaCommand "car#5"', aligned, "attachExternalCoupler")
   replacedAndRestored(lines, {
     "core_vehicles.spawnNewVehicle", "core_vehicles.replaceVehicle", "core_vehicles.cloneCurrent",
     "core_vehicles.spawnDefault", "core_vehicles.removeCurrent",
@@ -877,7 +885,8 @@ test("3b_bystander", function()
   local camera = effect(lines, "commands.setFreeCamera")
   local parked = effect(lines, 'veh:delete "car#1"', camera)
   local restored = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', parked, '["autoEnterVehicle"]=true')
-  effect(lines, "commands.setGameCamera", restored)
+  local seated = effect(lines, 'be:enterVehicle 0.0000 "car#2"', restored)
+  effect(lines, "commands.setGameCamera", seated)
 end)
 
 test("3b_tags", function()
@@ -912,9 +921,10 @@ local HELICOPTER_FILES = {
   ["/temp/temp/cnr/pigeon_heli_1.cdae"] = "stale cache",
 }
 
+local HELICOPTER_SETTINGS = { beam = false }
 local HELICOPTER_BOOT = {
   gameFiles = HELICOPTER_FILES,
-  files = { ["settings/cnr_settings.json"] = { beam = false } },
+  files = { ["settings/cnr_settings.json"] = HELICOPTER_SETTINGS },
 }
 
 local function arrival()
@@ -950,6 +960,12 @@ end)
 
 test("3b_apps", function()
   local layouts = fakeLayouts()
+  local function helpIn(layout)
+    for _, app in ipairs(layouts.disk[layout].apps) do
+      if app.appName == "copsAndRobbersHowToPlay" then return true end
+    end
+    return false
+  end
   local current = layouts.api.getCurrentLayout
   function layouts.api.getCurrentLayout()
     local layout = current()
@@ -960,12 +976,18 @@ test("3b_apps", function()
     env.fire("cnr_mode", { version = CNR_VERSION })
     env.fire("cnr_lobby", { online = 2, active = false })
     env.tick(4, 0.5)
+    assertEq(helpIn(layouts.name), true, "first-load help")
+    env.M.ui({ action = "help", open = false })
+    assertEq(helpIn(layouts.name), false, "first-load help after closing")
     env.layouts.current = env.layouts.other
     env.engineHook("onGameStateUpdate", {})
     env.tick(1, 0.25)
+    assertEq(helpIn(layouts.other), false, "alternate layout before opening help")
     env.M.ui({ action = "help", open = true })
     env.tick(1, 0.5)
+    assertEq(helpIn(layouts.other), true, "alternate layout after opening help")
     env.M.ui({ action = "help", open = false })
+    assertEq(helpIn(layouts.other), false, "alternate layout after closing help")
     env.serverLeave()
   end, {
     layouts = layouts,
@@ -1004,7 +1026,7 @@ test("3b_settings", function()
 end)
 
 test("3b_unload", function()
-  local lines = checkFull("unload", function(env)
+  local lines = checkFull("unload", function(env, recorded)
     roundSetup(env, { runnerShown = false, sky = night(), heli = arrival() })
     runnerCar(env)
     startTraffic(env)
@@ -1012,6 +1034,7 @@ test("3b_unload", function()
     helicopterTracking(env)
     env.drawMinimap()
     assertEq(env.mpVehicles["2-0"].hideNametag, true)
+    effect(recorded, 'veh:queueLuaCommand "car#1"', nil, 'controller.setState(m.controller)')
     env.unload(entry)
     assertEq(extensions.isExtensionLoaded(entry), false)
     assertEq(env.mpVehicles["2-0"].hideNametag, nil)
@@ -1019,7 +1042,13 @@ test("3b_unload", function()
     assertEq(env.actionFilter.cnr_locked, false)
     assertEq(env.sky.objects.cnr_heli_van, nil)
     env.endMission()
-  end, HELICOPTER_BOOT)
+  end, {
+    gameFiles = HELICOPTER_FILES,
+    files = {
+      ["settings/cnr_settings.json"] = HELICOPTER_SETTINGS,
+      [VEHICLE_MODES_FILE] = SAVED_PICKUP_MODES,
+    },
+  })
   local traffic = effect(lines, 'gameplay_traffic.spawnTraffic 2.0000')
   local tag = effect(lines, 'hideNametag "2-0" true')
   local heli = effect(lines, '"registerObject" "cnr_heli_van"')
@@ -1041,12 +1070,19 @@ test("3b_no_car", function()
     roundSetup(env)
     env.tick(1, 0.5)
     local car = assert(env.spawned[1]).veh
+    env.ownCars = { [car.id] = true }
+    be:enterVehicle(0, car)
+    assertEq(getPlayerVehicle(0), car, "round car seat before cleanup")
+    assert(MPVehicleGE.getOwnMap()[car.id], "round car is not owned before cleanup")
     roundEnd(env)
     assertEq(env.objects[car.id], car)
+    assertEq(getPlayerVehicle(0), car, "round car seat after cleanup")
+    assert(MPVehicleGE.getOwnMap()[car.id], "round car is not owned after cleanup")
   end)
   local spawned = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"')
   local placed = effect(lines, 'spawn.safeTeleport "car#1"', spawned)
-  effect(lines, 'veh:queueLuaCommand "car#1" "controller.setFreeze(0)"', placed)
+  local seated = effect(lines, 'be:enterVehicle 0.0000 "car#1"', placed)
+  effect(lines, 'veh:queueLuaCommand "car#1" "controller.setFreeze(0)"', seated)
   assertEq(count(lines, "veh:delete"), 0)
 end)
 

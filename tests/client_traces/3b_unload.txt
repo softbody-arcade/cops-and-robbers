@@ -39,6 +39,7 @@ core_environment.setState nil
 core_environment.setState {["cloudCover"]=0.4000,["fogDensity"]=0.4000,["groundWind"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["play"]=false,["temperatureCurveOverrideC"]=false,["time"]=0.5000,["windSpeed"]=0.1000} 3.0000
 veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
 spawn.safeTeleport "car#1" {["x"]=0.0000,["y"]=122.2222,["z"]=0.0000} {["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}
+veh:queueLuaCommand "car#1" "local m = {[\"controller\"]={[\"escMode\"]=\"off\"}} if m.controller and controller.setState then controller.setState(m.controller) end if m.powertrain and powertrain and powertrain.setState then powertrain.setState(m.powertrain) end"
 TriggerServerEvent "cnr_myVehicle" {["vid"]=100.0000}
 veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
 veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"

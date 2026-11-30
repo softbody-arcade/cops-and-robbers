@@ -4278,12 +4278,6 @@ end)
 test("round end with a parked car re-seats the player and keeps the game camera", function()
   withCamera(function(cam)
     local env = bootClient()
-    local spawn = core_vehicles.spawnNewVehicle
-    core_vehicles.spawnNewVehicle = function(model, opt)
-      local veh = spawn(model, opt)
-      if opt.autoEnterVehicle then be:enterVehicle(0, veh) end
-      return veh
-    end
     roundCars(env)
     spectate(env)
     assertEq(env.objects[100], nil)
