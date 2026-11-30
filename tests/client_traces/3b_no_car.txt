@@ -23,6 +23,7 @@ replace "core_vehicle_partmgmt.setConfigPaints"
 replace "core_vehicle_colors.setVehicleColor"
 replace "core_vehicle_colors.setVehiclePaint"
 core_vehicles.spawnNewVehicle "pickup" {["config"]="vehicles/pickup/base.pc"}
+be:enterVehicle 0.0000 "car#1"
 veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
 spawn.safeTeleport "car#1" {["x"]=0.0000,["y"]=122.2222,["z"]=0.0000} {["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}
 TriggerServerEvent "cnr_myVehicle" {["vid"]=201.0000}
@@ -31,7 +32,6 @@ replace "ui_apps_minimap_vehicles.drawOtherVehicles"
 guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
 veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
 guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
-be:enterVehicle 0.0000 "car#1"
 veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(0)"
 core_groundMarkers.setPath nil
 veh:queueLuaCommand "car#1" "controller.setFreeze(0)"
