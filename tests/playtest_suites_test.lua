@@ -1320,6 +1320,7 @@ local trafficStub = {roundCar = function(pid)
   return roundCar
 end}
 local ljEnv = setmetatable({MPConfig = {getNickname = function() return "Runner" end, getPlayerServerID = function() return playerId end},
+  worldReadyState = 2, core_gamestate = {loading = function() return false end},
   require = function(name) if name == "copsAndRobbers/traffic" then return trafficStub end return require(name) end},
   {__index = _G})
 local lj = loadSuite("cnr_83_latejoin", ljEnv)
@@ -1350,6 +1351,7 @@ local function runPart(role, opts)
     c.step = step.name
     if step.enter then step.enter(c) end
     if opts.entered then opts.entered(listeners, c, step.name) end
+    if step.look and step.role == role then c.lookAt = c.t end
     local done, limit = false, step.timeout or 120
     while not done do
       if opts.tick then opts.tick(listeners, c, step.name) end
@@ -1390,6 +1392,57 @@ roundCar, playerId = nil, 7
 local results, signals = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({"1-12", "2-13"}))}))
 assert(verdict(results, "spectates the running round") == "pass", "a spectate in the running phase without a round car of yours passes")
 assert(signals.observed, "the late joiner signals observed after its check")
+
+local function checkMap(update, setupFailedAt)
+  local opts = joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({}))})
+  local tick = opts.tick
+  opts.tick = function(listeners, c)
+    if update then update(c.t - 100) end
+    tick(listeners, c)
+  end
+  opts.signaled = function(who, name, c)
+    return setupFailedAt and who == "runner" and name == "setup-failed" and c.t >= setupFailedAt
+  end
+  local rows, flags, context = runPart("you", opts)
+  ljEnv.worldReadyState, ljEnv.core_gamestate = 2, {loading = function() return false end}
+  return rows, flags.observed, context.lookAt
+end
+
+local mapResults, observedAt, lookAt = checkMap()
+local mapKind, mapDetail = verdict(mapResults, "map loaded")
+assert(mapKind == "pass" and mapDetail == "5 s after the join", "a ready map passes after the five-second hold")
+assert(lookAt == 106 and observedAt >= lookAt, "LOOK follows the hold and observed follows LOOK")
+
+mapResults, observedAt, lookAt = checkMap(function(t)
+  ljEnv.worldReadyState = t < 12 and 1 or 2
+  ljEnv.core_gamestate.loading = function() return t < 10 end
+end)
+assert(verdict(mapResults, "map loaded") == "pass" and lookAt == 117 and observedAt >= lookAt,
+  "LOOK and observed wait until both loading conditions have held for five seconds")
+
+mapResults, observedAt, lookAt = checkMap(function(t)
+  ljEnv.core_gamestate.loading = function() return t < 8 end
+end)
+assert(verdict(mapResults, "map loaded") == "pass" and lookAt == 113 and observedAt >= lookAt,
+  "world readiness alone cannot release LOOK while a loading screen is active")
+
+mapResults, observedAt, lookAt = checkMap(function(t)
+  ljEnv.core_gamestate.loading = function() return t >= 4 and t < 5 end
+end)
+assert(verdict(mapResults, "map loaded") == "pass" and lookAt == 110 and observedAt >= lookAt,
+  "a loading-screen flicker restarts the five-second hold")
+
+mapResults, observedAt = checkMap(function(t)
+  ljEnv.core_gamestate = t < 10 and {loading = function() error("gamestate unavailable") end} or nil
+end)
+assert(verdict(mapResults, "map loaded") == "fail" and observedAt and observedAt >= 341 and observedAt <= 342,
+  "a map that never becomes ready fails at 240 seconds and still signals observed")
+
+mapResults, observedAt = checkMap(function()
+  ljEnv.worldReadyState = nil
+end, 103)
+assert(not verdict(mapResults, "map loaded") and observedAt == 103,
+  "runner setup failure ends the map wait immediately, without a map verdict")
 
 results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(4, cars({"1-12", "7-14"}))}))
 assert(verdict(results, "spectates the running round") == "fail", "a delayed round car list that includes your car fails")

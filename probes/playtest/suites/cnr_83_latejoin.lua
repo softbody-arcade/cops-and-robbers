@@ -18,6 +18,16 @@ local function ownId()
   return tostring(pid)
 end
 
+local function worldReady()
+  local ok, state = pcall(function() return worldReadyState end)
+  return ok and state == 2
+end
+
+local function loadingScreenClear()
+  local ok, loading = pcall(function() return core_gamestate.loading() end)
+  return ok and loading == false
+end
+
 local function roundCar(pid)
   return require("copsAndRobbers/traffic").roundCar(pid)
 end
@@ -263,6 +273,28 @@ return function(helpers)
       local s = ctx.state
       local missing = not s.joinedAt and "join confirmation" or not s.spectate and "spectate message" or "round car list after spectate"
       ctx.fail(CHECK, "no " .. missing .. " before the check timed out")
+    end)
+
+  poll("you", "wait until the map has loaded", 240,
+    "Waits up to four minutes for the map to finish loading and the loading screen to clear, then gives it five seconds to fade before the screenshot.",
+    function(ctx)
+      if ctx.signaled("runner", "setup-failed") then return true end
+      local s = ctx.state
+      if not worldReady() or not loadingScreenClear() then
+        s.mapReadySince = nil
+        return
+      end
+      s.mapReadySince = s.mapReadySince or ctx.t
+      if ctx.t - s.mapReadySince < 5 then return end
+      local detail = s.joinedAt and string.format("%.0f s after the join", ctx.t - s.joinedAt)
+        or "join confirmation was unavailable"
+      ctx.pass("map loaded", detail)
+      return true
+    end, nil,
+    function(ctx)
+      if not ctx.signaled("runner", "setup-failed") then
+        ctx.fail("map loaded", "the map did not finish loading and stay ready for 5 s within the 240 s wait")
+      end
     end)
 
   local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
