@@ -271,6 +271,11 @@ local function playerName(id)
 end
 
 local conditions
+
+local function manager()
+  return rawget(_G, "arcade")
+end
+
 local heliState = heli.new()
 local soundState = heliSound.new()
 local vanState = heliVan.new()
@@ -680,10 +685,11 @@ local function endRound(leaving)
   hudfeed.clearRound()
   heli.clear(heliState)
   heliSound.clear(soundState)
-  if conditions then conditions.clearLightning() end
+  local m = manager()
+  if m then m.conditions.clearLightning() end
   heliVan.clear(vanState)
   lightsState = nil
-  if conditions then conditions.restore(leaving) end
+  if m then m.conditions.restore(leaving) end
   traffic.stop(clock)
   hiding.clear()
   hidingTarget = nil
@@ -1071,6 +1077,8 @@ end
 local function onUpdate(dtReal, dtSim)
   spectator.updateHitches(dtSim or dtReal or 0)
   clock = clock + (dtReal or 0)
+  local m = manager()
+  if m and m.game then m.game.setClock(clock) end
   local change = conditions.update(dtReal or 0)
   if active or spectating then traffic.setWeather(conditions.weather()) end
   if change then
@@ -1179,8 +1187,26 @@ local function registerEvent(name, handler)
   registeredEvents[#registeredEvents + 1] = name
 end
 
+local function vehicleModes(data)
+  if not active or not roundModel then return end
+  if modes.remember(modesState, roundModel, data) then
+    pcall(jsonWriteFile, modes.FILE, { byModel = modesState.byModel, last = modesState.last }, true)
+  end
+end
+
+local function attachGame(arcade)
+  arcade.game.attach({
+    active = function() return active end,
+    spectating = function() return spectating end,
+    onSky = onSky,
+    requestReset = requestReset,
+    vehicleModes = vehicleModes,
+  })
+end
+
 local function onExtensionLoaded()
   unloaded = false
+  local arcade = manager()
   conditions = arcade.conditions
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
@@ -1193,7 +1219,7 @@ local function onExtensionLoaded()
   ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   traffic.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   hudfeed.onLobbyRefresh(checkBinding)
-  conditions.setGameHooks({ gate = function() return active or spectating end, onSky = onSky })
+  attachGame(arcade)
   if not AddEventHandler then return end
   registerEvent("cnr_planStart", onPlanStart)
   registerEvent("cnr_pickVehicle", onPickVehicle)
@@ -1279,13 +1305,6 @@ local function onExtensionLoaded()
   registerEvent("cnr_panelReply", function(data) guihooks.trigger("CnRPanelReply", jsonDecode(data) or {}) end)
 end
 
-function M.vehicleModes(data)
-  if not active or not roundModel then return end
-  if modes.remember(modesState, roundModel, data) then
-    pcall(jsonWriteFile, modes.FILE, { byModel = modesState.byModel, last = modesState.last }, true)
-  end
-end
-
 function M.applyChange()
   M.panel({ action = "apply" })
 end
@@ -1364,7 +1383,6 @@ local function protectedCleanup(fn, ...)
   if not ok then log("E", "cnr", tostring(err)) end
 end
 
-M.requestReset = requestReset
 M.onExtensionLoaded = onExtensionLoaded
 M.onExtensionUnloaded = function()
   if unloaded then return end
@@ -1373,13 +1391,15 @@ M.onExtensionUnloaded = function()
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "copsAndRobbers") end
   end
   registeredEvents = {}
-  if conditions then protectedCleanup(conditions.clearGameHooks) end
   protectedCleanup(hiding.unload)
   protectedCleanup(leaveServer)
   protectedCleanup(clearGameModules)
+  local m = manager()
+  if m and m.game then protectedCleanup(m.game.unloaded) end
 end
 M.onClientEndMission = function()
-  if conditions then protectedCleanup(conditions.drop) end
+  local m = manager()
+  if m then protectedCleanup(m.conditions.drop) end
   protectedCleanup(leaveServer)
 end
 M.onBeamMPServerLeave = function() protectedCleanup(leaveServer) end

@@ -2,6 +2,7 @@ local sky = require("arcade/sky")
 local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
+local game = require("arcade/game")
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -11,9 +12,18 @@ local conditions = {
   forecast = sky.forecast, WEATHER = sky.WEATHER, startClock = sky.startClock,
   restore = sky.restore, drop = sky.drop,
 }
+local gameResetOnUnload = false
 local M = { conditions = conditions }
+M.game = {
+  attach = game.attach,
+  detach = game.detach,
+  unloaded = function()
+    game.unloaded()
+    gameResetOnUnload = true
+  end,
+  setClock = game.setClock,
+}
 local lightningState = lightning.new()
-local gameHooks
 local registeredEvents = {}
 
 function conditions.apply(p, prep)
@@ -56,46 +66,29 @@ function conditions.roofedAt(pos)
   return roof.roofed(pos, castUp)
 end
 
-function conditions.setGameHooks(hooks)
-  conditions.reset()
-  gameHooks = hooks
-end
-
-function conditions.clearGameHooks()
-  gameHooks = nil
+local function noGate(reason)
+  return reason == "detached" or reason == "missing"
 end
 
 local function onSky(data)
-  local hooks = gameHooks
-  if not hooks or not hooks.gate then
-    log("E", "arcade", "cnr_sky received without a game gate")
-    return
+  local _, active, whyActive = game.call("active")
+  if active ~= true then
+    local _, spectating, whySpectating = game.call("spectating")
+    if spectating ~= true then
+      if noGate(whyActive) and noGate(whySpectating) then
+        log("E", "arcade", "cnr_sky received without a game gate")
+      end
+      return
+    end
   end
-  local ok, allowed = pcall(hooks.gate)
-  if not ok then
-    log("E", "arcade", "cnr_sky gate failed: " .. tostring(allowed))
-    return
-  end
-  if allowed ~= true then return end
   local decoded = jsonDecode(data) or {}
   conditions.apply(decoded)
-  local notified, err = pcall(hooks.onSky, decoded)
-  if not notified then log("E", "arcade", "cnr_sky listener failed: " .. tostring(err)) end
+  game.call("onSky", decoded)
 end
 
 local function registerEvent(name, handler)
   AddEventHandler(name, handler, "arcade")
   registeredEvents[#registeredEvents + 1] = name
-end
-
-function M.onExtensionLoaded()
-  if AddEventHandler then
-    registerEvent("cnr_sky", onSky)
-    registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
-    registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
-  end
-  extensions.load(GAME_EXTENSION)
-  setExtensionUnloadMode(GAME_EXTENSION, "manual")
 end
 
 local function clearModules(root, includeRoot)
@@ -105,22 +98,7 @@ local function clearModules(root, includeRoot)
   end
 end
 
-function M.onClientEndMission()
-  protectedCleanup(conditions.drop)
-  protectedCleanup(streetLights.clear)
-end
-
-function M.requestReset(kind)
-  local g = rawget(_G, GAME_EXTENSION)
-  if g and g.requestReset then g.requestReset(kind) end
-end
-
-function M.vehicleModes(data)
-  local g = rawget(_G, GAME_EXTENSION)
-  if g and g.vehicleModes then g.vehicleModes(data) end
-end
-
-function M.onExtensionUnloaded()
+local function unloadGame()
   protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
   protectedCleanup(extensions.unload, GAME_EXTENSION)
   protectedCleanup(function()
@@ -129,9 +107,38 @@ function M.onExtensionUnloaded()
     end
   end)
   protectedCleanup(clearModules, GAME_EXTENSION, true)
-  protectedCleanup(conditions.reset)
+end
+
+function M.onExtensionLoaded()
+  if extensions.isExtensionLoaded(GAME_EXTENSION) then unloadGame() end
+  if AddEventHandler then
+    registerEvent("cnr_sky", onSky)
+    registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
+    registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
+  end
+  extensions.load(GAME_EXTENSION)
+  setExtensionUnloadMode(GAME_EXTENSION, "manual")
+end
+
+function M.onClientEndMission()
+  protectedCleanup(conditions.drop)
   protectedCleanup(streetLights.clear)
-  protectedCleanup(conditions.clearGameHooks)
+end
+
+function M.requestReset(kind)
+  game.call("requestReset", kind)
+end
+
+function M.vehicleModes(data)
+  game.call("vehicleModes", data)
+end
+
+function M.onExtensionUnloaded()
+  gameResetOnUnload = false
+  unloadGame()
+  if not gameResetOnUnload then protectedCleanup(conditions.reset) end
+  protectedCleanup(streetLights.clear)
+  protectedCleanup(M.game.detach)
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end
   end

@@ -20,7 +20,7 @@ test("bare module names resolve the client extensions after a cache miss", funct
   bootClient({ entry = "empty" })
   package.loaded.arcade, package.loaded.copsAndRobbers, package.loaded.cnr = nil, nil, nil
   assertEq(type(require("arcade").conditions), "table")
-  assertEq(type(require("copsAndRobbers").requestReset), "function")
+  assertEq(type(require("copsAndRobbers").onUpdate), "function")
   local ok, err = pcall(require, "cnr")
   assertEq(ok, false)
   assert(tostring(err):find("module 'cnr' not found on its side", 1, true), err)
@@ -34,9 +34,86 @@ local function recordErrors(tag)
   return errors
 end
 
+test("call reports detached, missing and error reasons", function()
+  local env = bootClient()
+  local game = require("arcade/game")
+  local errors = recordErrors()
+  local function expectFailure(reason)
+    local ok, result, why = game.call("active")
+    assertEq(ok, false)
+    assertEq(result, nil)
+    assertEq(why, reason)
+  end
+  env.manager.game.detach()
+  expectFailure("detached")
+  env.manager.game.attach({})
+  expectFailure("missing")
+  assertEq(#errors, 0)
+  for _, err in ipairs({ "gate failure", {} }) do
+    env.manager.game.attach({ active = function() error(err, 0) end })
+    expectFailure("error")
+    assertEq(errors[#errors], "active hook failed: " .. tostring(err))
+  end
+  assertEq(#errors, 2)
+end)
+
+test("call distinguishes false from unavailable", function()
+  local env = bootClient()
+  local game = require("arcade/game")
+  env.manager.game.attach({ active = function() return false end })
+  local ok, result, reason = game.call("active")
+  assertEq(ok, true)
+  assertEq(result, false)
+  assertEq(reason, nil)
+end)
+
+test("cnr_sky applies when spectating", function()
+  local env = bootClient()
+  env.manager.game.attach({
+    active = function() return false end,
+    spectating = function() return true end,
+  })
+  local errors = recordErrors()
+  env.fire("cnr_sky", { weather = "snow" })
+  assertEq(env.manager.conditions.weather(), "snow")
+  assertEq(#errors, 0)
+end)
+
+test("attach resets conditions before storing hooks", function()
+  local env = bootClient()
+  local game = require("arcade/game")
+  local conditions = env.manager.conditions
+  local observed
+  env.manager.game.attach({ active = function() return "old" end })
+  conditions.apply({ weather = "snow" }, true)
+  local restore = conditions.restore
+  conditions.restore = function(...)
+    local _, result = game.call("active")
+    observed = result
+    return restore(...)
+  end
+  env.manager.game.attach({ active = function() return "new" end })
+  assertEq(observed, "old")
+  assertEq(conditions.weather(), nil)
+  local _, result = game.call("active")
+  assertEq(result, "new")
+end)
+
+test("attach resets the clock", function()
+  local env = bootClient()
+  local clock = require("arcade/clock")
+  assertEq(clock.now(), 0)
+  env.tick(1)
+  assertNear(clock.now(), 1, 0.00001)
+  env.manager.game.setClock(500)
+  assertEq(clock.now(), 500)
+  env.manager.game.attach({})
+  assertEq(clock.now(), 0)
+end)
+
 test("a sky with no hooks is not applied", function()
   clientTraceRun({ steps = function(env, lines)
-    env.manager.conditions.clearGameHooks()
+    env.manager.game.detach()
     local before, errors = #lines, recordErrors()
     env.fire("cnr_sky", { weather = "snow" })
     assertEq(#lines, before)
@@ -47,8 +124,8 @@ end)
 test("a sky whose gate throws is not applied and is logged", function()
   clientTraceRun({ steps = function(env, lines)
     local called = false
-    env.manager.conditions.setGameHooks({
-      gate = function() error("gate failure") end,
+    env.manager.game.attach({
+      active = function() error("gate failure") end,
       onSky = function() called = true end,
     })
     local before, errors = #lines, recordErrors()
@@ -65,8 +142,8 @@ test("a sky requires the boolean true from the game gate", function()
     local calls = 0
     local before = #lines
     for _, result in ipairs({ false, 1 }) do
-      env.manager.conditions.setGameHooks({
-        gate = function() return result end,
+      env.manager.game.attach({
+        active = function() return result end,
         onSky = function() calls = calls + 1 end,
       })
       env.fire("cnr_sky", { weather = "snow" })
@@ -86,12 +163,12 @@ test("after a setup with no sky a new sky is applied and the listener gets the p
   assert(env.hud().center.car:find("Snow", 1, true))
 end)
 
-test("a listener receives decoded sky after apply and its error is logged", function()
+test("a throwing onSky still leaves the sky applied and its error is logged", function()
   local env = bootClient()
   local conditions = env.manager.conditions
   local observed, weather = nil, nil
-  conditions.setGameHooks({
-    gate = function() return true end,
+  env.manager.game.attach({
+    active = function() return true end,
     onSky = function(decoded)
       observed, weather = decoded.weather, conditions.weather()
       error("listener failure")
@@ -105,6 +182,7 @@ test("a listener receives decoded sky after apply and its error is logged", func
   env.fire("cnr_sky", "encoded snow")
   assertEq(observed, "snow")
   assertEq(weather, "snow")
+  assertEq(conditions.weather(), "snow")
   assertEq(#errors, 1)
   assert(errors[1]:find("listener failure", 1, true))
 end)
@@ -249,15 +327,16 @@ end)
 
 test("an outside unload of the game leaves the sky untouched", function()
   clientTraceRun({ entry = "empty", steps = function(env, lines)
-    local conditions = require("arcade").conditions
-    local setHooks, calls = conditions.setGameHooks, 0
-    conditions.setGameHooks = function(hooks)
-      local gate = hooks.gate
-      hooks.gate = function()
+    local manager = require("arcade")
+    local conditions = manager.conditions
+    local attach, calls = manager.game.attach, 0
+    manager.game.attach = function(hooks)
+      local active = hooks.active
+      hooks.active = function()
         calls = calls + 1
-        return gate()
+        return active()
       end
-      setHooks(hooks)
+      attach(hooks)
     end
     extensions.load("arcade")
     setupRound(env)
@@ -274,6 +353,20 @@ test("an outside unload of the game leaves the sky untouched", function()
     assertEq(#env.dispatchErrors, 0)
     assertEq(#lines, before)
   end })
+end)
+
+test("the game's own unload calls unloaded", function()
+  local env = bootClient()
+  local game = require("arcade/game")
+  local conditions = env.manager.conditions
+  setupRound(env, { weather = "rain" })
+  assertEq(game.attached(), true)
+  assertEq(conditions.weather(), "rain")
+  require("copsAndRobbers/ai").remove = failCleanup
+  extensions.unload("copsAndRobbers")
+  assertEq(game.attached(), false)
+  assertEq(conditions.weather(), nil)
+  assertEq(env.sky.objects.cnr_precipitation, nil)
 end)
 
 local function firstProbe(env)
@@ -298,6 +391,32 @@ test("a reloaded game is fresh and has one handler per event", function()
   assert(_G.copsAndRobbers and _G.copsAndRobbers ~= env.M)
   assert(require("copsAndRobbers/hiding") ~= oldHiding)
   assertEq(firstProbe(env), 1)
+end)
+
+test("a stale game is unloaded before a fresh load", function()
+  local env = bootClient()
+  local unload = extensions.unload
+  local gameUnload, unloadCalls = env.M.onExtensionUnloaded, 0
+  env.M.onExtensionUnloaded = function()
+    unloadCalls = unloadCalls + 1
+    gameUnload()
+  end
+  extensions.unload = function(name)
+    if name == "copsAndRobbers" then error("engine unload failed") end
+    unload(name)
+  end
+  extensions.unload("arcade")
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
+  assertEq(unloadCalls, 0)
+  assertEq(countResets(env, "CnRBoard"), 0)
+  extensions.unload = unload
+  extensions.load("arcade")
+  assertEq(unloadCalls, 1)
+  assertEq(countResets(env, "CnRPanel"), 1)
+  assertEq(countResets(env, "CnRBoard"), 1)
+  assert(extensions.isExtensionLoaded("copsAndRobbers"))
+  assert(_G.copsAndRobbers ~= env.M)
+  assertHandlers(env, 1, true)
 end)
 
 test("a game reloaded under the same manager gets fresh modules after cleanup fails", function()
@@ -587,8 +706,8 @@ for _, hook in ipairs({ "endMission", "unload" }) do
       assertEq(scenetree.findObjectById(id), nil)
     else
       local cleared = false
-      local clearHooks = conditions.clearGameHooks
-      conditions.clearGameHooks = function() cleared = true; clearHooks() end
+      local detach = env.manager.game.detach
+      env.manager.game.detach = function() cleared = true; detach() end
       unloadManager()
       assertEq(cleared, true)
       assertHandlers(env, 0)
@@ -821,7 +940,7 @@ local managerUnloadSteps = {
   { "unload mode", function() _G.setExtensionUnloadMode = failCleanup end },
   { "still-loaded check", function() extensions.isExtensionLoaded = failCleanup end },
   { "street lights", function() require("arcade/streetLights").clear = failCleanup end },
-  { "game hooks", function(env) env.manager.conditions.clearGameHooks = failCleanup end },
+  { "game hooks", function(env) env.manager.game.detach = failCleanup end },
   { "handler removal", function() RemoveEventHandler = failCleanup end, true },
 }
 
@@ -860,7 +979,7 @@ end)
 
 local gameUnloadSteps = {
   { "handler removal", function() RemoveEventHandler = failCleanup end },
-  { "game hooks", function(env) env.manager.conditions.clearGameHooks = failCleanup end },
+  { "game hooks", function(env) env.manager.game.unloaded = failCleanup end },
 }
 
 for _, step in ipairs(gameUnloadSteps) do
@@ -928,6 +1047,21 @@ test("forwarders do nothing with no game loaded", function()
   env.manager.vehicleModes({})
   assertEq(#env.veh.commands, commands)
   assertEq(env.teleported, teleported)
+end)
+
+test("forwarders do nothing for a detached but loaded game", function()
+  local env = bootClient()
+  env.fire("cnr_roundSetup", { role = "cop", runnerId = 2, model = "pickup", config = "vehicles/pickup/base.pc", phase = "prep", runnerPos = { x = 0, y = 0, z = 0 } })
+  env.tick(1)
+  env.fire("cnr_release", {})
+  env.fire("cnr_state", { resetAllowed = true })
+  env.tick(0.2)
+  env.veh.pos = vec3(500, 500, 0)
+  local before = env.teleported
+  env.manager.game.detach()
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), true)
+  env.manager.requestReset("place")
+  assertEq(env.teleported, before)
 end)
 
 test("the recovery patch calls arcade", function()
