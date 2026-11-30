@@ -3,11 +3,14 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
+local clock = require("arcade/clock")
+local traffic = require("arcade/traffic")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
 
 resets.add("world", world)
+resets.add("traffic", traffic)
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -26,7 +29,7 @@ local conditions = {
   },
   roof = { new = roof.new, step = roof.step },
 }
-local M = { conditions = conditions, world = world }
+local M = { conditions = conditions, world = world, traffic = traffic }
 M.game = {
   attach = game.attach,
   detach = game.detach,
@@ -99,7 +102,23 @@ local function onSky(data)
   end
   local decoded = jsonDecode(data) or {}
   conditions.apply(decoded)
+  traffic.setWeather(conditions.weather())
   game.call("onSky", decoded)
+end
+
+local function onTrafficStart(data)
+  if not game.attached() then return end
+  local ok, held = game.call("trafficHeld")
+  if not ok then return end
+  local decoded = jsonDecode(data) or {}
+  traffic.start(decoded.count, held == true, clock.now())
+end
+
+local function onRoundCars(data)
+  if not game.attached() then return end
+  local previous = traffic.roundCarOwners()
+  traffic.setRoundCars((jsonDecode(data) or {}).keys)
+  game.call("onRoundCars", previous)
 end
 
 local function registerEvent(name, handler)
@@ -143,6 +162,8 @@ function M.onExtensionLoaded()
   if extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true) then return end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
+    registerEvent("cnr_trafficStart", onTrafficStart)
+    registerEvent("cnr_roundCars", onRoundCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end

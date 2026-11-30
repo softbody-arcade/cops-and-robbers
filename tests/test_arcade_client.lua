@@ -231,7 +231,7 @@ test("after a setup with no sky a new sky is applied and the listener gets the p
   env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "prep" })
   env.fire("cnr_sky", { weather = "snow" })
   assertEq(env.manager.conditions.weather(), "snow")
-  assertEq(require("copsAndRobbers/traffic").weather(), "snow")
+  assertEq(require("arcade/traffic").weather(), "snow")
   env.tick(0.2)
   assert(env.hud().center.car:find("Snow", 1, true))
 end)
@@ -333,13 +333,13 @@ end)
 local gameEvents = {
   "cnr_planStart", "cnr_pickVehicle", "cnr_roundSetup", "cnr_spectate", "cnr_parkBystanderCars",
   "cnr_release", "cnr_heli", "cnr_countdown", "cnr_runnerGo", "cnr_paint", "cnr_penalty", "cnr_setupAI",
-  "cnr_trafficStart", "cnr_roundCars", "cnr_runnerShown", "cnr_notice", "cnr_top", "cnr_autoNext",
+  "cnr_runnerShown", "cnr_notice", "cnr_top", "cnr_autoNext",
   "cnr_mode", "cnr_rules", "cnr_lobby", "cnr_myColor", "cnr_sitOut", "cnr_lastSeen", "cnr_nearestCop",
   "cnr_spotted", "cnr_requestSetup", "cnr_rebuild", "cnr_applied", "cnr_queued", "cnr_penaltyEnd",
   "cnr_state", "cnr_roundEnd", "cnr_requestStations", "cnr_boardState", "cnr_panelState", "cnr_stationList",
   "cnr_panelReply",
 }
-local managerEvents = { "cnr_sky", "cnr_lightningPositions", "cnr_lightningClock" }
+local managerEvents = { "cnr_sky", "cnr_lightningPositions", "cnr_lightningClock", "cnr_trafficStart", "cnr_roundCars" }
 
 local function assertHandlers(env, count, checkSources)
   for source, events in pairs({ copsAndRobbers = gameEvents, arcade = managerEvents }) do
@@ -1661,3 +1661,82 @@ for _, role in ipairs({ "runner", "cop" }) do
     assertEq(effects, 0)
   end)
 end
+
+test("cnr_trafficStart is ignored without hooks", function()
+  local env = bootClient()
+  env.manager.game.detach()
+  env.fire("cnr_trafficStart", { count = 2 })
+  assertEq(#env.trafficSpawns, 0)
+  assertEq(env.trafficDeletes, 0)
+end)
+
+test("a missing or throwing trafficHeld ignores the event", function()
+  for _, hooks in ipairs({ {}, { trafficHeld = function() error("gate failure") end } }) do
+    local env = bootClient()
+    env.manager.game.attach(hooks)
+    env.fire("cnr_trafficStart", { count = 2 })
+    assertEq(#env.trafficSpawns, 0)
+    assertEq(env.trafficDeletes, 0)
+  end
+end)
+
+test("cnr_roundCars is ignored without hooks", function()
+  local env = bootClient()
+  local extra = {}
+  env.mpVehicles["2-1"] = extra
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  env.tick(1)
+  assertEq(extra.hideNametag, true)
+  env.manager.game.detach()
+  env.fire("cnr_roundCars", { keys = {} })
+  assertEq(extra.hideNametag, true)
+end)
+
+test("onRoundCars gets the previous owners", function()
+  local env = bootClient()
+  local previous
+  env.manager.game.attach({ onRoundCars = function(owners) previous = owners end })
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  assert(previous and not next(previous), "first list has no previous owners")
+  env.fire("cnr_roundCars", { keys = { "2-1" } })
+  assertEq(previous["2"], "2-0")
+  assertEq(env.manager.traffic.roundCar(2), "2-1")
+end)
+
+test("a throwing onRoundCars still updates the list", function()
+  local env = bootClient()
+  env.manager.game.attach({ onRoundCars = function() error("list failure") end })
+  local errors = recordErrors()
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  assertEq(#errors, 1)
+  assert(errors[1]:find("list failure", 1, true))
+  assertEq(env.manager.traffic.roundCar(2), "2-0")
+end)
+
+test("a missing notify drops the notice and logs it", function()
+  local env = bootClient()
+  env.manager.game.attach({ trafficHeld = function() return false end })
+  gameplay_traffic.spawnTraffic = nil
+  local errors = recordErrors()
+  local notices, event = 0, require("copsAndRobbers/hudfeed").event
+  require("copsAndRobbers/hudfeed").event = function(...)
+    notices = notices + 1
+    return event(...)
+  end
+  env.fire("cnr_trafficStart", { count = 2 })
+  assertEq(notices, 0)
+  assertEq(#errors, 1)
+  assert(errors[1]:find("Traffic could not spawn", 1, true))
+end)
+
+test("the manager sends cnr_trafficCars at the traffic step", function()
+  local env = bootClient()
+  env.fire("cnr_trafficStart", { count = 2 })
+  assertEq(env.lastSent("cnr_trafficCars"), nil)
+  local expected = {}
+  for id in pairs(env.gameTraffic) do expected[#expected + 1] = id end
+  table.sort(expected)
+  assertEq(#expected, 2)
+  env.manager.traffic.step()
+  assertEq(table.concat(env.lastSent("cnr_trafficCars").vids, ","), table.concat(expected, ","))
+end)

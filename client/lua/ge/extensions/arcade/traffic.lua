@@ -1,4 +1,6 @@
-local game = require("copsAndRobbers/game")
+local carUtil = require("arcade/carUtil")
+local clock = require("arcade/clock")
+local game = require("arcade/game")
 
 local M = {}
 
@@ -15,7 +17,6 @@ local HEADLIGHTS_OFF = "electrics.setLightsState(0)"
 local OFFICIAL = "BeamNG - Official"
 local SPECIAL_WORDS = { "police", "sheriff", "interceptor", "ambulance", "fire", "rescue", "emergency", "taxi" }
 
-local notify = function() end
 local running, held = false, false
 local count, startedAt, checked = 0, 0, false
 local lastHold, lastReport, lastLights = -math.huge, -math.huge, -math.huge
@@ -25,16 +26,6 @@ local lastTags = -math.huge
 local weather, cleared
 local roundCars, ownerCar = {}, {}
 local hidden = {}
-
-function M.label(n, runnerOnly)
-  n = tonumber(n)
-  if not n or n <= 0 then return nil end
-  return string.format("Traffic: %d %s", n, runnerOnly == true and "for the runner" or "per player")
-end
-
-function M.setNotify(fn)
-  notify = fn
-end
 
 local function contains(text, words)
   local lower = string.lower(tostring(text or ""))
@@ -111,6 +102,7 @@ local function sendAll(cars, cmd)
 end
 
 local function clearTags()
+  if not next(hidden) then return end
   local vehicles = MPVehicleGE and MPVehicleGE.getVehicles and MPVehicleGE.getVehicles() or {}
   for key in pairs(hidden) do
     local v = vehicles[key]
@@ -191,19 +183,19 @@ function M.start(n, hold, clock)
   if n <= 0 then return end
   local gt = gameplay_traffic
   if not gt or not gt.spawnTraffic then
-    notify("Traffic could not spawn", "warn")
+    game.notify("Traffic could not spawn", "warn")
     return
   end
   deleteTraffic()
   if gt.setTrafficVars then pcall(gt.setTrafficVars, { aiMode = "traffic", activeAmount = n, enableRandomEvents = false }) end
   local group = civilianGroup(n)
   if #group == 0 then
-    notify("Traffic could not spawn", "warn")
+    game.notify("Traffic could not spawn", "warn")
     return
   end
   local ok = pcall(gt.spawnTraffic, #group, group)
   if not ok then
-    notify("Traffic could not spawn", "warn")
+    game.notify("Traffic could not spawn", "warn")
     return
   end
   running, held = true, hold == true
@@ -220,18 +212,19 @@ function M.release()
   if running then sendAll(trafficCars(), FREEZE_OFF) end
 end
 
-function M.stop(clock)
+function M.stop()
   if running then
     deleteTraffic()
-    running, held = false, false
-    cleanupUntil = (clock or 0) + LATE_CLEANUP_SECONDS
+    running = false
+    cleanupUntil = clock.now() + LATE_CLEANUP_SECONDS
   end
+  held = false
   clearTags()
   roundCars, ownerCar = {}, {}
   weather, cleared = nil, nil
 end
 
-function M.tick(clock)
+local function tick(clock)
   if clock - lastTags >= TAGS_INTERVAL then
     lastTags = clock
     hideTags()
@@ -263,16 +256,16 @@ function M.tick(clock)
     checked = true
     local n = #list()
     if n == 0 then
-      notify("Traffic could not spawn", "warn")
+      game.notify("Traffic could not spawn", "warn")
     elseif n < count then
-      notify(string.format("Only %d of %d traffic cars spawned", n, count), "warn")
+      game.notify(string.format("Only %d of %d traffic cars spawned", n, count), "warn")
     end
   end
   if clock - lastReport < REPORT_INTERVAL then return nil end
   lastReport = clock
   local vids = {}
   for _, obj in ipairs(list()) do
-    local vid = game.serverVid(obj)
+    local vid = carUtil.serverVid(obj)
     if vid then vids[#vids + 1] = vid end
   end
   table.sort(vids)
@@ -280,6 +273,21 @@ function M.tick(clock)
   if key == reportKey then return nil end
   reportKey = key
   return vids
+end
+
+function M.step()
+  local vids = tick(clock.now())
+  if vids and TriggerServerEvent then
+    TriggerServerEvent("cnr_trafficCars", jsonEncode({ vids = vids }))
+  end
+end
+
+M.leave = M.stop
+
+function M.reset()
+  M.leave()
+  lastHold, lastReport, lastLights, lastTags = -math.huge, -math.huge, -math.huge, -math.huge
+  startedAt, cleanupUntil = 0, -math.huge
 end
 
 return M

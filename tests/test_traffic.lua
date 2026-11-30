@@ -44,7 +44,7 @@ test("traffic cleanup never writes isTraffic on another player's car", function(
   be:enterVehicle(0, other)
   assertEq(MPVehicleGE.isOwn(other:getID()), false)
   local removed, writes = recordCleanup(other)
-  require("copsAndRobbers/traffic").removeOwn()
+  require("arcade/traffic").removeOwn()
   assertEq(#removed, 0, "removeTraffic calls")
   assertEq(#writes, 0, "dynamic field writes")
   assertEq(env.trafficDeletes, 1)
@@ -56,7 +56,7 @@ test("traffic cleanup still protects the own car", function()
   env.gameTraffic[id] = { isAi = true }
   assertEq(MPVehicleGE.isOwn(id), true)
   local removed, writes = recordCleanup(env.veh)
-  require("copsAndRobbers/traffic").removeOwn()
+  require("arcade/traffic").removeOwn()
   assertEq(#removed, 1)
   assertEq(removed[1], id)
   assertEq(#writes, 1)
@@ -74,7 +74,7 @@ test("traffic cleanup protects the seated car without MPVehicleGE", function()
   local removed, writes = recordCleanup(env.veh)
   local mp = MPVehicleGE
   MPVehicleGE = nil
-  local ok, err = pcall(require("copsAndRobbers/traffic").removeOwn)
+  local ok, err = pcall(require("arcade/traffic").removeOwn)
   MPVehicleGE = mp
   assert(ok, err)
   assertEq(#removed, 1)
@@ -133,4 +133,61 @@ test("traffic headlights go off once when it clears by day, and not at night", f
   night.sky.state.time = 0
   night.tick(3)
   for _, obj in ipairs(dark) do assertEq(sent(obj, OFF), 1) end
+end)
+
+dofile("tests/client_trace.lua")
+
+test("traffic leave undoes what it holds", function()
+  local env = bootClient()
+  local extra = {}
+  env.mpVehicles["2-1"] = extra
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  env.fire("cnr_trafficStart", { count = 2 })
+  env.tick(1)
+  assertEq(extra.hideNametag, true)
+  assert(next(env.gameTraffic))
+  local traffic = env.manager.traffic
+  traffic.setWeather("rain")
+  traffic.leave()
+  assertEq(next(env.gameTraffic), nil)
+  assertEq(extra.hideNametag, nil)
+  assertEq(next(traffic.roundCarOwners()), nil)
+  assertEq(traffic.weather(), nil)
+end)
+
+test("traffic reset also clears its timestamps", function()
+  local env = bootClient()
+  local traffic = env.manager.traffic
+  env.deferTraffic = true
+  env.fire("cnr_trafficStart", { count = 1 })
+  traffic.leave()
+  traffic.reset()
+  env.finishTraffic()
+  local deletes = env.trafficDeletes
+  traffic.step()
+  assertEq(env.trafficDeletes, deletes, "reset ends the late cleanup window")
+  assert(next(env.gameTraffic))
+end)
+
+test("traffic leave and reset are idle when nothing is held", function()
+  clientTraceRun({ effects = "full", steps = function(env, lines)
+    local before = #lines
+    env.manager.traffic.leave()
+    env.manager.traffic.reset()
+    assertEq(#lines, before)
+  end })
+end)
+
+test("traffic leave is idle after the game's normal cleanup", function()
+  clientTraceRun({ effects = "full", steps = function(env, lines)
+    env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "running" })
+    env.fire("cnr_trafficStart", { count = 2 })
+    env.tick(1)
+    assert(next(env.gameTraffic))
+    env.fire("cnr_roundEnd", { reason = "called", runnerId = 1 })
+    assertEq(next(env.gameTraffic), nil)
+    local before = #lines
+    env.manager.traffic.leave()
+    assertEq(#lines, before)
+  end })
 end)

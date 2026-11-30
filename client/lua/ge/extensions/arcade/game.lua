@@ -39,4 +39,11 @@ function M.call(name, ...)
   return true, result
 end
 
+function M.notify(text, tone)
+  local ok, _, reason = M.call("notify", text, tone)
+  if not ok and reason ~= "error" then
+    log("E", "arcade", "notify hook unavailable: " .. text)
+  end
+end
+
 return M

@@ -182,6 +182,36 @@ assert(lastRestore < firstMap, "cnr_all runs the map change last, after the rest
 local libOk, libError = pcall(loadSuite, "cnr_lib", setmetatable({}, {__index = _G}))
 assert(not libOk and tostring(libError):find("library", 1, true), "cnr_lib explains that it is a library")
 
+do
+  local eventTriggers = {}
+  local function addHandler(event, source)
+    eventTriggers[event] = {{source = source}}
+  end
+  for event in ([[planStart pickVehicle roundSetup spectate parkBystanderCars release heli countdown runnerGo
+    paint penalty setupAI runnerShown notice top autoNext mode rules lobby myColor sitOut lastSeen nearestCop
+    spotted requestSetup rebuild applied queued penaltyEnd state roundEnd requestStations boardState panelState
+    stationList panelReply]]):gmatch("%S+") do
+    addHandler("cnr_" .. event, "copsAndRobbers")
+  end
+  for _, event in ipairs({"sky", "lightningPositions", "lightningClock", "trafficStart", "roundCars"}) do
+    addHandler("cnr_" .. event, "arcade")
+  end
+  local env = setmetatable({
+    AddEventHandler = addHandler,
+    extensions = {isExtensionLoaded = function() return true end},
+  }, {__index = _G})
+  local checks = {}
+  for _, step in ipairs(loadSuite("cnr_weather", env)) do
+    if step.name == "#73 load / extensions and handlers" then
+      step.enter({state = {}, fail = function(_, why) error(why) end, check = function(name, ok, detail)
+        assert(ok, name .. ": " .. detail)
+        checks[name] = true
+      end})
+    end
+  end
+  assert(checks["cnr handler ownership"], "weather suite checks handler ownership")
+end
+
 local function settingsSent(steps, stepName, saved)
   for _, step in ipairs(steps) do
     if step.name == stepName then

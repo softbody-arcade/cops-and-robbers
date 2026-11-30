@@ -15,7 +15,6 @@ local nearby = require("copsAndRobbers/nearby")
 local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
-local traffic = require("copsAndRobbers/traffic")
 local hiding = require("copsAndRobbers/hiding")
 local playerSettings = require("copsAndRobbers/playerSettings")
 local ownLights = require("copsAndRobbers/ownLights")
@@ -121,10 +120,22 @@ local function teleport(veh, pos, rot)
   spawn.safeTeleport(veh, pos, rot)
 end
 
+local function manager()
+  return rawget(_G, "arcade")
+end
+
+local function trafficService()
+  local m = manager()
+  return m and m.traffic
+end
+
 local function retireRoundCar(id)
   personalCarId, pendingPlacement, nextCarCleanup = nil, nil, nil
   if active and not drivingPractice then
-    if id then retiredCar = { id = id, key = traffic.roundCar(MPConfig.getPlayerServerID()) } end
+    if id then
+      local traffic = trafficService()
+      retiredCar = { id = id, key = traffic and traffic.roundCar(MPConfig.getPlayerServerID()) }
+    end
     nextCarCleanup = clock + 1
   end
 end
@@ -272,10 +283,6 @@ end
 
 local conditions
 
-local function manager()
-  return rawget(_G, "arcade")
-end
-
 local heliState, soundState, vanState
 
 local function initHeli(world)
@@ -353,7 +360,8 @@ local function onRoundSetup(data)
   runnerOut = phase == "headstart" or phase == "running"
   lightsState = ownLights.new(prefs.headlights)
   lightsPlaced = false
-  traffic.setWeather(conditions.weather())
+  local traffic = trafficService()
+  if traffic then traffic.setWeather(conditions.weather()) end
   frozen = phase == "prep" or phase == "applying" or phase == "ready" or phase == "countdown" or (phase == "headstart" and role == "cop")
   if frozen and pendingPlacement then setFreeze(true) end
   if phase == "applying" then hudfeed.applying(true) end
@@ -392,13 +400,14 @@ local function onSpectate(data)
   inputs.lock(true, requestReset, true, true)
   inputs.setPartsMenu(false)
   inputs.lockEditing("all")
-  traffic.removeOwn()
+  local traffic = trafficService()
+  if traffic then traffic.removeOwn() end
   spectator.park()
   nextCarCleanup = clock + 1
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
   runnerOut = phase == "headstart" or phase == "running"
-  traffic.setWeather(conditions.weather())
+  if traffic then traffic.setWeather(conditions.weather()) end
   timerEnd = nil
   if phase == "countdown" then
     startTimer(tonumber(d.countdownRemaining), "Runner starts in")
@@ -430,7 +439,6 @@ local function onParkBystanderCars(data)
 end
 
 local function onSky(d)
-  traffic.setWeather(conditions.weather())
   hudfeed.prepSky(conditions.prepLabel(d))
   local label = conditions.label(d, true)
   if label then hudfeed.event("New sky: " .. label, clock, "info") end
@@ -450,7 +458,8 @@ local function onRunnerGo(data)
   ai.releaseRunner()
   runnerOut = true
   heli.resetCover(heliState)
-  traffic.release()
+  local traffic = trafficService()
+  if traffic then traffic.release() end
   if role == "runner" then
     timerEnd = nil
     setFreeze(false)
@@ -705,7 +714,7 @@ local function endRound(leaving)
   if vanState then heliVan.clear(vanState) end
   lightsState = nil
   if m then m.conditions.restore(leaving) end
-  traffic.stop(clock)
+  if m and m.traffic then m.traffic.stop() end
   hiding.clear()
   hidingTarget = nil
   runnerShown = true
@@ -757,6 +766,12 @@ local function onMyColor(data)
   if type(d.error) == "string" then hudfeed.event(d.error, clock, "warn") end
 end
 
+local function trafficLabel(n, runnerOnly)
+  n = tonumber(n)
+  if not n or n <= 0 then return nil end
+  return string.format("Traffic: %d %s", n, runnerOnly == true and "for the runner" or "per player")
+end
+
 local function onBoardState(data)
   local d = jsonDecode(data) or {}
   local function addCar(row)
@@ -768,7 +783,7 @@ local function onBoardState(data)
     addCar(row)
     if type(row) == "table" then
       row.skyLabel = conditions.label(row.sky)
-      row.trafficLabel = traffic.label(row.traffic, row.trafficRunnerOnly)
+      row.trafficLabel = trafficLabel(row.traffic, row.trafficRunnerOnly)
     end
   end
   local names = {}
@@ -905,7 +920,8 @@ local function updateLightsAndPatch()
     if n == 0 then veh:queueLuaCommand(ownLights.LIGHTBAR_OFF)
     elseif n then veh:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
   end
-  ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic.weather()))
+  local traffic = trafficService()
+  ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather()))
   ai.holdInputs()
 end
 
@@ -915,7 +931,8 @@ local function updateOwnLights()
   lastLightsCheck = clock
   local veh = ownVehicle()
   if not veh then return end
-  local dark = conditions.isNight() or conditions.isBadWeather(traffic.weather())
+  local traffic = trafficService()
+  local dark = conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather())
   local cmd = ownLights.step(lightsState, prefs.headlights, dark, lightsPlaced)
   lightsPlaced = false
   if cmd then veh:queueLuaCommand(cmd == "on" and ownLights.HEADLIGHTS_ON or ownLights.HEADLIGHTS_OFF) end
@@ -929,7 +946,10 @@ local function updateLightSync()
   local veh = active and ownVehicle()
   if veh then veh:queueLuaCommand(cmd) end
   for _, car in ipairs(ai.objects()) do car.obj:queueLuaCommand(cmd) end
-  for _, obj in ipairs(traffic.objects()) do obj:queueLuaCommand(cmd) end
+  local traffic = trafficService()
+  if traffic then
+    for _, obj in ipairs(traffic.objects()) do obj:queueLuaCommand(cmd) end
+  end
 end
 
 runnerObject = function(registeredOnly)
@@ -943,12 +963,13 @@ runnerObject = function(registeredOnly)
     if type(v) ~= "table" or v.isSpawned == false or v.isDeleted or not v.gameVehicleID then return nil end
     return getObjectByID(v.gameVehicleID)
   end
-  local round = traffic.roundCar(runnerId)
+  local traffic = trafficService()
+  local round = traffic and traffic.roundCar(runnerId)
   if round or registeredOnly then return usable(round) end
   local players = MPVehicleGE.getPlayers and MPVehicleGE.getPlayers() or {}
   local runner = players[runnerId] or players[tostring(runnerId)]
   local key = type(runner) == "table" and runner.activeVehicleID
-  if not key or traffic.isTraffic(key) then return nil end
+  if not key or (traffic and traffic.isTraffic(key)) then return nil end
   return usable(key)
 end
 
@@ -961,7 +982,8 @@ end
 local function copHidingSets()
   local keys, vids = {}, {}
   local runnerOwner = tostring(runnerId)
-  for owner, key in pairs(traffic.roundCarOwners()) do
+  local traffic = trafficService()
+  for owner, key in pairs(traffic and traffic.roundCarOwners() or {}) do
     if owner ~= runnerOwner then
       keys[key] = true
       local v = MPVehicleGE and MPVehicleGE.getVehicles and (MPVehicleGE.getVehicles() or {})[key]
@@ -981,7 +1003,8 @@ local function updateHiding(obj)
     keys, vids = copHidingSets()
   elseif role == "cop" and not runnerShown then
     keys, vids = {}, {}
-    local key = traffic.roundCar(runnerId)
+    local traffic = trafficService()
+    local key = traffic and traffic.roundCar(runnerId)
     if key then keys[key] = true end
     if obj then vids[obj:getID()] = true end
   end
@@ -1061,7 +1084,8 @@ local function updateHeli(target)
 end
 
 local function replacementRoundId()
-  local key = traffic.roundCar(MPConfig.getPlayerServerID())
+  local traffic = trafficService()
+  local key = traffic and traffic.roundCar(MPConfig.getPlayerServerID())
   local entry = key and MPVehicleGE.getVehicles()[key]
   local id = entry and not entry.isDeleted and entry.isSpawned ~= false and tonumber(entry.gameVehicleID)
   if retiredCar and retiredCar.id == id and retiredCar.key == key then return nil end
@@ -1092,7 +1116,8 @@ local function onUpdate(dtReal, dtSim)
   local m = manager()
   if m and m.game then m.game.setClock(clock) end
   local change = conditions.update(dtReal or 0)
-  if active or spectating then traffic.setWeather(conditions.weather()) end
+  local traffic = m and m.traffic
+  if traffic and (active or spectating) then traffic.setWeather(conditions.weather()) end
   if change then
     hudfeed.event(change.notice, clock, "info")
   end
@@ -1102,8 +1127,7 @@ local function onUpdate(dtReal, dtSim)
   updateOwnCar()
   local report = ai.tick(clock)
   if #report > 0 then sendServer("cnr_aiVehicles", { ai = report }) end
-  local trafficVids = traffic.tick(clock)
-  if trafficVids then sendServer("cnr_trafficCars", { vids = trafficVids }) end
+  if traffic then traffic.step() end
   updateLightsAndPatch()
   updateOwnLights()
   updateLightSync()
@@ -1133,7 +1157,8 @@ end
 
 local function roundCarIds()
   local vehicles = MPVehicleGE and MPVehicleGE.getVehicles and MPVehicleGE.getVehicles() or {}
-  local ids = spectator.carIds(traffic.roundCarOwners(), vehicles, function(id) return getObjectByID(id) ~= nil end)
+  local traffic = trafficService()
+  local ids = spectator.carIds(traffic and traffic.roundCarOwners() or {}, vehicles, function(id) return getObjectByID(id) ~= nil end)
   for _, car in ipairs(ai.objects()) do ids[#ids + 1] = car.obj:getID() end
   table.sort(ids)
   return ids
@@ -1266,11 +1291,29 @@ local function ui(msg, changed)
   hudfeed.pushNow()
 end
 
+local function onRoundCars(previous)
+  local traffic = trafficService()
+  if not traffic then return end
+  local pid = MPConfig and MPConfig.getPlayerServerID()
+  local previousOwn, previousRunner = previous[tostring(pid)], previous[tostring(runnerId)]
+  local own = traffic.roundCar(pid)
+  if previousRunner ~= traffic.roundCar(runnerId) then
+    groundSight.replaced("runner")
+  elseif role == "cop" and previousOwn ~= own then
+    groundSight.replaced("cop")
+  end
+  if retiredCar and own ~= retiredCar.key then retiredCar = nil end
+  hidingBuiltAt = -math.huge
+end
+
 local function attachGame(arcade)
   arcade.game.attach({
     active = function() return active end,
     spectating = function() return spectating end,
     onSky = onSky,
+    trafficHeld = function() return not runnerOut end,
+    onRoundCars = onRoundCars,
+    notify = function(text, tone) hudfeed.event(text, clock, tone) end,
     requestReset = requestReset,
     ui = ui,
     vehicleModes = vehicleModes,
@@ -1298,7 +1341,6 @@ local function onExtensionLoaded()
   apps.start(clock)
   inputs.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
-  traffic.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   hudfeed.onLobbyRefresh(checkBinding)
   attachGame(arcade)
   if not AddEventHandler then return end
@@ -1314,23 +1356,6 @@ local function onExtensionLoaded()
   registerEvent("cnr_paint", onPaint)
   registerEvent("cnr_penalty", onPenalty)
   registerEvent("cnr_setupAI", onSetupAI)
-  registerEvent("cnr_trafficStart", function(data)
-    local d = jsonDecode(data) or {}
-    traffic.start(d.count, not runnerOut, clock)
-  end)
-  registerEvent("cnr_roundCars", function(data)
-    local pid = MPConfig and MPConfig.getPlayerServerID()
-    local previousOwn, previousRunner = traffic.roundCar(pid), traffic.roundCar(runnerId)
-    traffic.setRoundCars((jsonDecode(data) or {}).keys)
-    local own = traffic.roundCar(pid)
-    if previousRunner ~= traffic.roundCar(runnerId) then
-      groundSight.replaced("runner")
-    elseif role == "cop" and previousOwn ~= own then
-      groundSight.replaced("cop")
-    end
-    if retiredCar and own ~= retiredCar.key then retiredCar = nil end
-    hidingBuiltAt = -math.huge
-  end)
   registerEvent("cnr_runnerShown", function(data)
     runnerShown = (jsonDecode(data) or {}).shown ~= false
   end)

@@ -2555,7 +2555,7 @@ end
 
 test("a weather change during the chase shows its notice and moves the lights and the beam", function()
   local env = bootClient()
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   chaseWith(env, cloudyToRain())
   env.fire("cnr_trafficStart", { count = 3 })
   local notices = countEvents(env, "Weather: rain coming")
@@ -2590,7 +2590,7 @@ end)
 
 test("a mid-chase joiner starts with the weather in effect and no notice for a change already past", function()
   local env = bootClient()
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   local sky = cloudyToRain(); sky.clockSeconds = 50
   local notices = countEvents(env, "Weather: rain coming")
   chaseWith(env, sky)
@@ -2678,7 +2678,7 @@ test("prep shows the first change's forecast", function()
   env.tick(0.2)
   assertEq(env.hud().center.car, "Gavril Pickup · Noon · Rain · Forecast: a storm 1-4 min after release")
   assertEq(news.n, 1)
-  assertEq(package.loaded["copsAndRobbers/traffic"].weather(), "rain")
+  assertEq(package.loaded["arcade/traffic"].weather(), "rain")
 end)
 
 test("no forecast without changes", function()
@@ -2720,7 +2720,7 @@ end)
 
 test("service vehicles never become traffic", function()
   bootClient()
-  local traffic = require("copsAndRobbers/traffic")
+  local traffic = require("arcade/traffic")
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Service", key = "22_security_late_A", Name = "Security (A)" }), false)
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Service", key = "md_70_prisonbus", Name = "Prison Bus" }), false)
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Factory", key = "d15_4wd_A", Name = "D15 4WD" }), true)
@@ -4020,7 +4020,7 @@ end)
 test("the runner's cop sets are rebuilt at most once a second, not every frame", function()
   local env = bootClient()
   runnerWithCops(env)
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   local real, calls = traffic.roundCarOwners, 0
   traffic.roundCarOwners = function() calls = calls + 1 return real() end
   env.tick(2)
@@ -4877,7 +4877,7 @@ test("a spectator sees the forecast under the chase clock and the weather notice
     local f = env.hud().spectate.forecast
     assertEq(f.text, "Forecast: a storm in 5-8 min"); assertEq(f.heli, "(helicopter grounded)")
     local joiner = bootClient()
-    local traffic = package.loaded["copsAndRobbers/traffic"]
+    local traffic = package.loaded["arcade/traffic"]
     local past = countEvents(joiner, "Weather: rain coming")
     joiner.fire("cnr_mode", { version = CNR_VERSION })
     joiner.fire("cnr_rules", { helicopter = true })

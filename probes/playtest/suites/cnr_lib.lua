@@ -158,9 +158,10 @@ local function checkHandlers(ctx, active)
     i = i + 1
   end
   assert(targets, "AddEventHandler has no eventTriggers table")
-  local owners = {cnr_sky = "arcade", cnr_lightningPositions = "arcade", cnr_lightningClock = "arcade"}
+  local owners = {cnr_sky = "arcade", cnr_lightningPositions = "arcade", cnr_lightningClock = "arcade",
+    cnr_trafficStart = "arcade", cnr_roundCars = "arcade"}
   local gameEvents = [[planStart pickVehicle roundSetup spectate parkBystanderCars release heli countdown runnerGo
-    paint penalty setupAI trafficStart roundCars runnerShown notice top autoNext mode rules lobby myColor sitOut
+    paint penalty setupAI runnerShown notice top autoNext mode rules lobby myColor sitOut
     lastSeen nearestCop spotted requestSetup rebuild applied queued penaltyEnd state roundEnd requestStations
     boardState panelState stationList panelReply]]
   for suffix in gameEvents:gmatch("%S+") do owners["cnr_" .. suffix] = "copsAndRobbers" end

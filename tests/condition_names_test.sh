@@ -12,7 +12,7 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"lightning_flash|lightning_bolt_\w*|thunder_\w*|lightning)|cnrLightningBoltRod)\b"
+    r"trafficStart|roundCars|trafficCars|lightning_flash|lightning_bolt_\w*|thunder_\w*|lightning)|cnrLightningBoltRod)\b"
 )
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
 lua_literals = re.compile(r"""\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
@@ -53,7 +53,7 @@ def check_file(path, side, names, manager=False):
         remaining = allowed_names.sub(" ", art_paths.sub(mask_art_path, line))
         if re.search("cnr", remaining, re.IGNORECASE):
             errors.append(f"{path}:{number}: unlisted cnr name: {line.strip()}")
-        for identifier in re.findall(r"[A-Za-z]+", line):
+        for identifier in re.findall(r"[A-Za-z]+", remaining):
             words = [word.lower() for word in camel_boundary.split(identifier)]
             if any(word in game_words or word.startswith(game_stems) for word in words):
                 errors.append(f"{path}:{number}: game word in {identifier}")
@@ -85,6 +85,13 @@ with TemporaryDirectory() as directory:
         if (not errors) != valid:
             raise SystemExit(f"FAIL self-test: {label}: {errors}")
         print(f"ok   self-test: {'accepted' if valid else 'rejected'} {label}")
+
+    path = Path(directory) / "traffic.lua"
+    path.write_text('log("cnr_trafficCars", runnerState)')
+    errors = check_file(path, "client", True)
+    if len(errors) != 1 or not errors[0].endswith("game word in runnerState"):
+        raise SystemExit(f"FAIL self-test: game word beside allowed traffic event: {errors}")
+    print("ok   self-test: rejected game word beside allowed traffic event")
 
     path = Path(directory) / "game.lua"
     path.write_text("return arcade.conditions.units.read()")
