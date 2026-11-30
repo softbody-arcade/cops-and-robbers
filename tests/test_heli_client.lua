@@ -3871,4 +3871,44 @@ test("after the registry reset no helicopter object remains", function()
   end
 end)
 
+test("a tracking round before the first idle tick removes all stale helicopter objects", function()
+  local names = {
+    cnr_heli_light = "SpotLight",
+    cnr_heli_sound = "SFXEmitter",
+    cnr_heli_van = "TSStatic",
+    cnr_heli_van_warm = "TSStatic",
+  }
+  local ids = {}
+  local env = bootClient({
+    gameFiles = {
+      ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>',
+    },
+    beforeLoad = function()
+      for name, class in pairs(names) do
+        local obj = createObject(class)
+        obj:registerObject(name)
+        ids[name] = obj:getID()
+      end
+    end,
+  })
+  env.fire("cnr_roundSetup", {
+    role = "cop", runnerId = 2, runnerPos = { x = 0, y = 100, z = 0 }, model = "pickup",
+    config = "vehicles/pickup/base.pc", phase = "running", sky = { time = "night" },
+    heli = { phase = "tracking", seconds = 100, seed = 17 },
+  })
+  local car = env.addObject(300, vec3(0, 100, 0))
+  env.mpVehicles["2-0"] = { gameVehicleID = car:getID(), isSpawned = true }
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  env.tick(0.25, 0.25)
+  for _, name in ipairs({ "cnr_heli_light", "cnr_heli_sound", "cnr_heli_van" }) do
+    assert(env.sky.objects[name], name)
+  end
+
+  arcade.world.reset()
+  for name, id in pairs(ids) do
+    assertEq(scenetree.findObjectById(id), nil, name)
+    assertEq(scenetree.findObject(name), nil, name)
+  end
+end)
+
 arcade = savedArcade

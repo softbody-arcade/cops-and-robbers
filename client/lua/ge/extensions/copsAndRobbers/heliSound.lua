@@ -1,8 +1,8 @@
 local M = {}
-local world
+local world, swept
 
 function M.setWorld(service)
-  world = service
+  world, swept = service, false
 end
 
 M.NAME = "cnr_heli_sound"
@@ -45,7 +45,10 @@ local function usable(p)
 end
 
 local function remove()
-  if world and not world.removeObject(M.NAME) then error("rotor sound could not be removed", 0) end
+  if not world then return end
+  local gone, err = world.removeObject(M.NAME)
+  if not gone then error(err or "rotor sound could not be removed", 0) end
+  swept = true
 end
 
 local function removeLeftover(s)
@@ -133,7 +136,12 @@ local function step(s, pos, level, clock, dt, camPos, castRay)
     return
   end
   local p = s.lastPos
-  local obj = scenetree.findObject(M.NAME)
+  local obj
+  if swept then
+    obj = scenetree.findObject(M.NAME)
+  else
+    remove()
+  end
   if obj then
     obj:setPosition(p)
   elseif wanted then

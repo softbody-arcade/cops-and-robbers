@@ -4,10 +4,10 @@ local beam = require("copsAndRobbers/beam")
 local search = require("copsAndRobbers/heliSearch")
 
 local M = {}
-local world
+local world, swept
 
 function M.setWorld(service)
-  world = service
+  world, swept = service, false
 end
 
 M.COVER_INTERVAL = 0.25
@@ -104,7 +104,11 @@ local function forgetLight(state)
 end
 
 local function removeLight(state)
-  if world and not world.removeObject(M.LIGHT_NAME) then error("searchlight cleanup failed", 0) end
+  if world then
+    local gone, err = world.removeObject(M.LIGHT_NAME)
+    if not gone then error(err or "searchlight cleanup failed", 0) end
+    swept = true
+  end
   forgetLight(state)
 end
 
@@ -176,6 +180,7 @@ local function setUpLight(obj)
 end
 
 local function createLight(state)
+  if not swept then removeLight(state) end
   local checkMessage = "searchlight did not register"
   local obj, err = world.createObject("SpotLight", M.LIGHT_NAME, setUpLight, { checkMessage = checkMessage })
   if not obj then

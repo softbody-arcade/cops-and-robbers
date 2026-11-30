@@ -31,17 +31,20 @@ end
 local function removeUnresolved(entry)
   if entry.deleted then
     local checked, obj = lookupUnresolved(entry)
-    if not checked then return false end
+    if not checked then return false, nil, obj end
     if not isUnresolvedObject(entry, obj) then
       unresolved[entry.obj] = nil
       return true, obj
     end
   end
 
-  entry.deleted = deleteObject(entry.obj)
+  local deleted, deleteErr = deleteObject(entry.obj)
+  entry.deleted = deleted
   local checked, obj = lookupUnresolved(entry)
   local gone = entry.deleted and checked and not isUnresolvedObject(entry, obj)
   unresolved[entry.obj] = not gone and entry or nil
+  if not checked then return false, nil, obj end
+  if not deleted then return false, nil, deleteErr end
   return gone, obj
 end
 
@@ -51,8 +54,9 @@ local function removeRecorded(id, entry)
     objects[id] = nil
     return true
   end
+  local deleted, deleteErr
   if checked then
-    local deleted = deleteObject(entry.obj)
+    deleted, deleteErr = deleteObject(entry.obj)
     checked, obj = findById(id)
     if deleted and checked and not same(obj, entry.obj) then
       objects[id] = nil
@@ -60,7 +64,8 @@ local function removeRecorded(id, entry)
     end
   end
   entry.pending = true
-  return false
+  if not checked then return false, obj end
+  return false, deleteErr
 end
 
 local function register(obj, name, setup)
@@ -104,22 +109,28 @@ end
 
 local function removeNamed(name)
   for id, entry in pairs(objects) do
-    if entry.name == name and not removeRecorded(id, entry) then return false end
+    if entry.name == name then
+      local gone, err = removeRecorded(id, entry)
+      if not gone then return false, err end
+    end
   end
   for _, entry in pairs(unresolved) do
-    if entry.name == name and not removeUnresolved(entry) then return false end
+    if entry.name == name then
+      local gone, _, err = removeUnresolved(entry)
+      if not gone then return false, err end
+    end
   end
 
   local checked, obj = findByName(name)
   if not checked then
     pendingNames[name] = true
-    return false
+    return false, obj
   end
   pendingNames[name] = nil
   if not obj then return true end
-  local gone, remaining = removeUnresolved({ obj = obj, name = name })
+  local gone, remaining, err = removeUnresolved({ obj = obj, name = name })
   if gone and remaining then pendingNames[name] = true end
-  return gone and not remaining
+  return gone and not remaining, err
 end
 
 function M.removeObject(handleOrName)
@@ -127,7 +138,10 @@ function M.removeObject(handleOrName)
   if not handleOrName then return true end
 
   local pending = unresolved[handleOrName]
-  if pending then return (removeUnresolved(pending)) end
+  if pending then
+    local gone, _, err = removeUnresolved(pending)
+    return gone, err
+  end
   for id, entry in pairs(objects) do
     if entry.obj == handleOrName then return removeRecorded(id, entry) end
   end
@@ -138,16 +152,17 @@ function M.removeObject(handleOrName)
     local recorded = objects[id]
     if recorded then
       local checked, obj = findById(id)
-      if not checked then return false end
+      if not checked then return false, obj end
       if obj ~= handleOrName then return true end
     end
     local entry = { obj = handleOrName }
-    if removeRecorded(id, entry) then return true end
-    objects[id] = entry
-    return false
+    local gone, err = removeRecorded(id, entry)
+    if not gone then objects[id] = entry end
+    return gone, err
   end
   local named, name = pcall(function() return handleOrName:getName() end)
-  return (removeUnresolved({ obj = handleOrName, name = named and name or nil }))
+  local gone, _, err = removeUnresolved({ obj = handleOrName, name = named and name or nil })
+  return gone, err
 end
 
 function M.setVehicle(car, key, command, undo)

@@ -1,10 +1,10 @@
 local model = require("copsAndRobbers/heliModel")
 
 local M = {}
-local world, warmSwept
+local world, swept, warmSwept
 
 function M.setWorld(service)
-  world, warmSwept = service, false
+  world, swept, warmSwept = service, false, false
 end
 
 M.NAME = "cnr_heli_van"
@@ -85,7 +85,13 @@ local function makeCopy()
   return path, removed, skin, lamps
 end
 
+local function removeWarm()
+  if not warmSwept then warmSwept = world.removeObject(WARM_NAME) end
+  return warmSwept
+end
+
 local function warm(path)
+  if not removeWarm() then return end
   world.warmObject("TSStatic", WARM_NAME, function(obj)
     obj:setField("shapeName", 0, path)
     obj:setField("collisionType", 0, "None")
@@ -112,14 +118,17 @@ function M.prepare(s)
 end
 
 local function remove()
-  if world and not world.removeObject(M.NAME) then error("helicopter model could not be removed", 0) end
+  if not world then return end
+  local gone, err = world.removeObject(M.NAME)
+  if not gone then error(err or "helicopter model could not be removed", 0) end
+  swept = true
 end
 
 local function leftover(s, clock)
   local at = s.leftoverAt
   if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return end
   s.leftoverAt = clock
-  if not warmSwept then warmSwept = world.removeObject(WARM_NAME) end
+  removeWarm()
   remove()
 end
 
@@ -220,7 +229,12 @@ local function step(s, f, clock, dt, night, camPos)
   end
   local p = s.pose
   model.step(p, f.vel, dt)
-  local obj = scenetree.findObject(M.NAME)
+  local obj
+  if swept then
+    obj = scenetree.findObject(M.NAME)
+  else
+    remove()
+  end
   if not obj then obj = create(s) end
   s.made = true
   local pos = f.pos

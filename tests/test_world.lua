@@ -178,6 +178,42 @@ test("removeObject by name removes an unlisted leftover", function()
   assertEq(world.removeObject("example"), true)
 end)
 
+test("removeObject reports the last lookup or delete error", function()
+  local world = boot()
+  local obj = createObject("TSStatic")
+  obj:registerObject("example")
+  local find = scenetree.findObject
+  local remove = obj.delete
+  local lookupFails = true
+  scenetree.findObject = function(name)
+    if lookupFails then error("lookup failed", 0) end
+    return find(name)
+  end
+  local gone, err = world.removeObject("example")
+  assertEq(gone, false)
+  assertEq(err, "lookup failed")
+
+  lookupFails = false
+  obj.delete = function() error("delete failed", 0) end
+  gone, err = world.removeObject("example")
+  assertEq(gone, false)
+  assertEq(err, "delete failed")
+
+  obj.delete = function()
+    lookupFails = true
+    error("delete failed", 0)
+  end
+  gone, err = world.removeObject(obj)
+  assertEq(gone, false)
+  assertEq(err, "lookup failed")
+
+  lookupFails = false
+  obj.delete = remove
+  gone, err = world.removeObject("example")
+  assertEq(gone, true)
+  assertEq(err, nil)
+end)
+
 test("a lookup that throws counts as alive", function()
   local world = boot()
   local find = scenetree.findObjectById
