@@ -24,6 +24,43 @@ test("a failed layout removal is retried at the next reset", function()
   assertEq(#layouts.disk[layouts.name].apps, 0)
 end)
 
+test("a filesystem exception during retry keeps pending removals for the next reset", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local save = layouts.api.saveLayout
+  layouts.api.saveLayout = function() error("layout is busy") end
+  service(env).leave()
+  assertEq(#layouts.disk[layouts.name].apps, 2)
+
+  layouts.api.saveLayout = save
+  local fileExists = FS.fileExists
+  FS.fileExists = function() error("filesystem is busy") end
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 2)
+
+  FS.fileExists = fileExists
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+end)
+
+test("a failed explicit close retries on the layout where the player closed the panel", function()
+  local layouts = fakeLayouts()
+  local panel = "copsAndRobbersPanel"
+  layouts.disk[layouts.name].apps = { { appName = panel } }
+  layouts.disk[layouts.other].apps = { { appName = panel } }
+  local env = bootClient({ layouts = layouts })
+  local available = layouts.api.getAvailableLayouts
+  layouts.api.getAvailableLayouts = function() error("layout list is busy") end
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(service(env).isOpen("panel"), true)
+
+  layouts.current = layouts.other
+  layouts.api.getAvailableLayouts = available
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+  assertEq(service(env).isOpen("panel"), true)
+end)
+
 test("an edited layout counts as removed", function()
   local layouts = fakeLayouts()
   local current = layouts.api.getCurrentLayout
@@ -70,6 +107,41 @@ test("a renamed mod layout keeps its user file after a failed removal", function
   assertEq(layouts.disk[layouts.name].title, "My BeamMP layout")
   assertEq(#require("arcade/apps").pending(), 0)
 end)
+
+for _, edited in ipairs({ false, true }) do
+  local outcome = edited and "keeps the edited archive copy" or "deletes the unedited archive copy"
+  test("a missing placement readback still " .. outcome, function()
+    local layouts = fakeLayouts()
+    local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
+    layouts.disk[layouts.name].apps = { { appName = "speedometer" } }
+    local save, read = layouts.api.saveLayout, jsonReadFile
+    layouts.api.saveLayout = function(layout)
+      local result = save(layout)
+      jsonReadFile = function(name)
+        if name == layouts.name then
+          jsonReadFile = read
+          if edited then layouts.disk[name].title = "My layout" end
+          return nil
+        end
+        return read(name)
+      end
+      layouts.api.saveLayout = save
+      return result
+    end
+    env.tick(4, 0.5)
+    assertEq(layouts.userCopies[layouts.name], true)
+    assertEq(#layouts.disk[layouts.name].apps, 3)
+    service(env).leave()
+    assertEq(layouts.userCopies[layouts.name], edited)
+    if edited then
+      assertEq(#layouts.disk[layouts.name].apps, 1)
+      assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+      assertEq(layouts.disk[layouts.name].title, "My layout")
+    else
+      assertEq(env.removedFiles[1], layouts.name)
+    end
+  end)
+end
 
 test("a negative file removal result stays pending", function()
   local layouts = fakeLayouts()
@@ -448,6 +520,56 @@ test("a failed attach cleanup is retried while the new layout gets apps", functi
   assertEq(#layouts.disk[layouts.name].apps, 0)
   assertEq(#layouts.disk[layouts.other].apps, 2)
   assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a retried attach cleanup removes the old leaderboard from a layout with new placements", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local game, apps = env.manager.game, service(env)
+  arcade.ui({ action = "toggleApp", name = "board" })
+  assertEq(apps.isOpen("board"), true)
+
+  local available = layouts.api.getAvailableLayouts
+  layouts.api.getAvailableLayouts = function() error("layout list is busy") end
+  game.attach({})
+  table.remove(layouts.disk[layouts.name].apps, 1)
+  game.setClock(4)
+  apps.update()
+  apps.open("panel")
+  assertEq(#layouts.disk[layouts.name].apps, 4)
+
+  layouts.api.getAvailableLayouts = available
+  game.setClock(5)
+  apps.update()
+  assertEq(apps.isOpen("board"), false)
+  assertEq(apps.isOpen("panel"), true)
+  assertEq(#layouts.disk[layouts.name].apps, 3)
+  local names = {}
+  for _, app in ipairs(layouts.disk[layouts.name].apps) do names[app.appName] = true end
+  assertEq(names.copsAndRobbersHud, true)
+  assertEq(names.copsAndRobbersAnnouncements, true)
+end)
+
+test("another attach makes placements from the previous session eligible for cleanup", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local game, apps = env.manager.game, service(env)
+  local available = layouts.api.getAvailableLayouts
+  layouts.api.getAvailableLayouts = function() error("layout list is busy") end
+  game.attach({})
+  game.setClock(4)
+  apps.update()
+  apps.open("board")
+  assertEq(apps.isOpen("board"), true)
+
+  game.attach({})
+  game.setClock(4)
+  apps.update()
+  layouts.api.getAvailableLayouts = available
+  game.setClock(5)
+  apps.update()
+  assertEq(apps.isOpen("board"), false)
+  assertEq(#layouts.disk[layouts.name].apps, 2)
 end)
 
 test("the stock reset fake removes the user file from reads and current layout", function()

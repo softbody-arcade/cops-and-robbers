@@ -504,7 +504,7 @@ test("closing a board remembers each layout, then leaving with it open saves the
   assertEq(restored.margin, "auto")
 end)
 
-test("manual panels keep their own placement through a toggle and server leave", function()
+test("manual panels keep their own placement through automatic cleanup", function()
   local L = fakeLayouts()
   local panel = "copsAndRobbersPanel"
   L.disk[L.name].apps = { { appName = panel, placement = { left = "12em", width = "45em" }, settings = { hideInCockpit = true } } }
@@ -516,12 +516,26 @@ test("manual panels keep their own placement through a toggle and server leave",
   assertEq(original.placement.left, "12em")
   assertEq(original.settings.cnrAutoPlaced, nil)
   assertEq(original.settings.hideInCockpit, true)
-  local toggle = { action = "toggleApp", name = "panel" }
-  arcade.ui(toggle)
-  assertEq(layoutEntry(L, L.name, panel), original)
   env.engineHook("onBeamMPServerLeave")
   assertEq(layoutEntry(L, L.name, panel).placement.left, "12em")
+  assertEq(layoutEntry(L, L.name, panel).settings.hideInCockpit, true)
   assertEq(layoutEntry(L, L.other, panel).placement.right, "15em")
+end)
+
+test("the Host Panel Close button removes a manual panel from the current layout", function()
+  local L = fakeLayouts()
+  local panel = "copsAndRobbersPanel"
+  L.disk[L.name].apps = { { appName = panel, placement = { left = "12em", width = "45em" } } }
+  L.disk[L.other].apps = { { appName = panel, placement = { right = "15em" } } }
+  local env = bootClient({ layouts = L })
+  env.tick(4, 0.5)
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(env.manager.apps.isOpen("panel"), false)
+  assertEq(layoutEntry(L, L.name, panel), nil)
+  assertEq(layoutEntry(L, L.other, panel).placement.right, "15em")
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(layoutEntry(L, L.name, panel).placement.left, "12em")
+  assertEq(layoutEntry(L, L.name, panel).placement.width, "45em")
 end)
 
 test("unusable saved placements use defaults and manual entries keep their geometry", function()
@@ -538,11 +552,14 @@ test("unusable saved placements use defaults and manual entries keep their geome
   layoutEntry(L, L.name, board).placement = { width = "80em", height = "60em" }
   arcade.ui(toggle)
   table.insert(L.disk[L.name].apps, { appName = board })
-  arcade.ui(toggle)
+  env.engineHook("onBeamMPServerLeave")
   assertEq(layoutEntry(L, L.name, board).placement, nil)
   for i, app in ipairs(L.disk[L.name].apps) do
     if app.appName == board then L.api.removeApp(L.name, i - 1); break end
   end
+  env.manager.game.attach({})
+  env.manager.game.setClock(4)
+  env.manager.apps.update()
   arcade.ui(toggle)
   assertPlacement(L, board, { width = "80em", height = "60em" })
 end)
@@ -572,8 +589,6 @@ test("isOpen sees an app the player added", function()
   assertEq(apps.isOpen("panel"), false)
   table.insert(L.disk[L.name].apps, { appName = "copsAndRobbersPanel" })
   assertEq(apps.isOpen("panel"), true)
-  apps.toggle("panel")
-  assertEq(has(L, "copsAndRobbersPanel"), true)
 end)
 
 test("leaving the server removes the HUD apps, How to play and the apps it opened, not ones the player added", function()

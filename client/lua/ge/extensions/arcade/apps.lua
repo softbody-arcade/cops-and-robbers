@@ -110,8 +110,8 @@ local function keepPending(operations)
   for _, operation in ipairs(operations or {}) do pending[#pending + 1] = operation end
 end
 
-local function leaveApp(state, env, layouts, protected)
-  keepPending(placement.leave(state, env, layouts, protected))
+local function leaveApp(state, env, layouts, protected, closeLayout)
+  keepPending(placement.leave(state, env, layouts, protected, closeLayout))
 end
 
 local function tickApp(name)
@@ -120,7 +120,11 @@ local function tickApp(name)
   local ok, isPlaced, operations, layout = pcall(placement.tick, states[name], env)
   if ok then
     keepPending(operations)
-    if pendingScan and layout then pendingScan.protected[layout] = true end
+    if pendingScan and layout then
+      local protected = pendingScan.protected[name] or {}
+      protected[layout] = true
+      pendingScan.protected[name] = protected
+    end
   end
   return ok and isPlaced == true
 end
@@ -161,13 +165,13 @@ function M.close(name)
   local state = states[name]
   if not state.active and not M.isOpen(name) then return end
   local env = placementEnv(name)
-  if env and env.api.getAvailableLayouts then
-    local ok = pcall(leaveApp, state, env)
-    if not ok then
-      pending[#pending + 1] = { kind = "scan", layout = "list", data = state }
-    end
-  else
-    pending[#pending + 1] = { kind = "scan", layout = "list", data = state }
+  local closeLayout
+  if env then
+    local ok, current = pcall(env.api.getCurrentLayout)
+    if ok and type(current) == "table" then closeLayout = current.filename end
+  end
+  if not (env and env.api.getAvailableLayouts and pcall(leaveApp, state, env, nil, nil, closeLayout)) then
+    pending[#pending + 1] = { kind = "scan", layout = "list", data = state, closeLayout = closeLayout }
   end
   state.active = false
 end
@@ -246,11 +250,11 @@ local function retryPending()
     local state = operation.data
     local targeted = operation.kind == "remove" or operation.kind == "scan"
     local name = targeted and state.name or "hud"
-    local env = placementEnv(name)
+    local envOk, env = pcall(placementEnv, name)
     local ok, done, copy
-    if env and not failed[operation.layout] then
+    if envOk and env and not failed[operation.layout] then
       if operation.kind == "scan" then
-        ok = pcall(leaveApp, state, env)
+        ok = pcall(leaveApp, state, env, nil, nil, operation.closeLayout)
         done = ok
       else
         ok, done, copy = pcall(placement.retry, operation, env)
@@ -263,8 +267,8 @@ local function retryPending()
       pending[#pending + 1] = copy
     end
   end
-  local env = placementEnv("hud")
-  if not env then return end
+  local envOk, env = pcall(placementEnv, "hud")
+  if not envOk or not env then return end
   local ok, current = pcall(env.api.getCurrentLayout)
   if ok and type(current) == "table" and current.filename then pcall(env.api.setCurrentLayout, current.filename) end
 end
@@ -275,7 +279,7 @@ local function scanLayouts(protected)
   local layouts = env.api.getAvailableLayouts()
   assert(type(layouts) == "table", "layout list unavailable")
   for _, name in ipairs(ORDER) do
-    leaveApp(states[name], placementEnv(name), layouts, protected)
+    leaveApp(states[name], placementEnv(name), layouts, protected and (protected[name] or {}))
   end
 end
 
@@ -287,8 +291,9 @@ local function tryScan(protected)
     if not pendingScan then
       local converted, message = pcall(tostring, err)
       log("E", "arcade", "could not scan layouts: " .. (converted and type(message) == "string" and message or "(error object could not be converted)"))
-      pendingScan = { kind = "scan", layout = "list", protected = {} }
+      pendingScan = { kind = "scan", layout = "list" }
     end
+    pendingScan.protected = protected or {}
     pendingScan.nextAt = clock.now() + SCAN_RETRY_INTERVAL
   end
 end
