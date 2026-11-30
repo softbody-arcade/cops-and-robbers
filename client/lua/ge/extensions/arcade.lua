@@ -5,6 +5,9 @@ local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
+local world = require("arcade/world")
+
+resets.add("world", world)
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -23,7 +26,7 @@ local conditions = {
   },
   roof = { new = roof.new, step = roof.step },
 }
-local M = { conditions = conditions }
+local M = { conditions = conditions, world = world }
 M.game = {
   attach = game.attach,
   detach = game.detach,
@@ -166,10 +169,12 @@ end
 
 function M.onBeforeVehicleReplaced(id)
   game.call("vehicleReplaced", id)
+  world.vehicleGone(id)
 end
 
 function M.onVehicleDestroyed(id)
   game.call("vehicleDestroyed", id)
+  world.vehicleGone(id)
 end
 
 function M.onVehicleResetted(id)
@@ -195,6 +200,9 @@ end
 
 function M.onExtensionUnloaded()
   unloadGame()
+  for _, name in ipairs(world.pending()) do
+    log("E", "arcade", "could not remove scene object: " .. name)
+  end
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end
   end

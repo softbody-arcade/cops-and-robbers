@@ -1,0 +1,339 @@
+dofile("tests/client_trace.lua")
+
+local function worldFor(env)
+  assertEq(type(env.manager.world), "table", "manager world service")
+  return env.manager.world
+end
+
+local function boot()
+  local env = bootClient({ engineFakes = true })
+  return worldFor(env), env
+end
+
+local function setup(obj)
+  obj:setField("shapeName", 0, "test.dae")
+end
+
+local function fail()
+  error("injected failure", 0)
+end
+
+test("create records and returns the object in engine order", function()
+  local world, env = boot()
+  local calls = {}
+  local function record(name) calls[#calls + 1] = name end
+  local create, find = createObject, scenetree.findObject
+  local add = scenetree.MissionGroup.addObject
+  _G.createObject = function(class)
+    record("create")
+    return create(class)
+  end
+  Sim.upcast = function(obj) record("upcast"); return obj end
+  scenetree.findObject = function(name) record("find"); return find(name) end
+  scenetree.MissionGroup.addObject = function(group, obj) record("add"); add(group, obj) end
+  env.sky.onEffect = function(_, _, key) record(key) end
+  local obj = assert(world.createObject("TSStatic", "example", setup, { upcast = true }))
+  assertEq(table.concat(calls, ","), "create,upcast,setField,canSave,registerObject,find,add")
+  assertEq(obj, find("example"))
+  assertEq(obj.canSave, false)
+  assertEq(#world.pending(), 0)
+  world.reset()
+  assertEq(find("example"), nil)
+end)
+
+local failures = {
+  { "allocator throws", function() _G.createObject = fail end },
+  { "allocator returns nil", function() _G.createObject = function() end end, "no TSStatic" },
+  { "upcast throws", function() Sim.upcast = fail end },
+  { "setup throws", function() end, nil, fail },
+  { "registerObject throws", function(env) env.sky.onEffect = function(_, _, key)
+    if key == "registerObject" then fail() end
+  end end },
+  { "findObject throws", function()
+    local find = scenetree.findObject
+    scenetree.findObject = function(name)
+      scenetree.findObject = find
+      fail()
+    end
+  end },
+  { "registration check fails", function()
+    local find = scenetree.findObject
+    scenetree.findObject = function()
+      scenetree.findObject = find
+      return nil
+    end
+  end, "registration failed" },
+  { "addObject throws", function() scenetree.MissionGroup.addObject = fail end },
+  { "getID throws", function()
+    local create = createObject
+    _G.createObject = function(class)
+      local obj = create(class)
+      obj.getID = fail
+      return obj
+    end
+  end },
+}
+
+for _, case in ipairs(failures) do
+  test("a create that fails leaves no object when " .. case[1], function()
+    local world, env = boot()
+    case[2](env)
+    local obj, err = world.createObject("TSStatic", "example", case[4] or setup,
+      { upcast = true, checkMessage = "registration failed" })
+    assertEq(obj, nil)
+    assertEq(err, case[3] or "injected failure")
+    assertEq(scenetree.findObject("example"), nil)
+    assertEq(scenetree.findObjectById(1), nil)
+    assertEq(#world.pending(), 0)
+  end)
+end
+
+for i = 1, 2 do
+  local case = failures[i]
+  test("a warm-up that fails leaves no object when " .. case[1], function()
+    local world, env = boot()
+    case[2](env)
+    world.warmObject("TSStatic", "example", function() error("unexpected setup") end)
+    assertEq(scenetree.findObject("example"), nil)
+    assertEq(#world.pending(), 0)
+  end)
+end
+
+local function preventDelete(throws)
+  local create, restore = createObject
+  _G.createObject = function(class)
+    local obj = create(class)
+    local original = obj.delete
+    obj.delete = throws and fail or function() end
+    restore = function() obj.delete = original end
+    return obj
+  end
+  return function() restore() end
+end
+
+test("a warm-up whose delete silently fails stays pending", function()
+  local world = boot()
+  preventDelete(false)
+  world.warmObject("TSStatic", "example", setup)
+  assert(scenetree.findObject("example"))
+  assertEq(world.pending()[1], "example")
+end)
+
+test("a failed create before registration is deleted by its handle", function()
+  local world, env = boot()
+  local create, allocated, deleted = createObject
+  _G.createObject = function(class)
+    allocated = create(class)
+    return allocated
+  end
+  Sim.upcast = function() return {} end
+  env.sky.onEffect = function(_, obj, key) if key == "delete" then deleted = obj end end
+  assertEq(world.createObject("TSStatic", "example", fail, { upcast = true }), nil)
+  assert(allocated)
+  assertEq(deleted, allocated)
+end)
+
+test("an object that survives its delete stays pending and is retried at reset", function()
+  local world = boot()
+  local restore = preventDelete(false)
+  local obj = assert(world.createObject("TSStatic", "example", setup))
+  assertEq(world.removeObject(obj), false)
+  assertEq(world.pending()[1], "example")
+  restore()
+  world.reset()
+  assertEq(scenetree.findObject("example"), nil)
+  assertEq(#world.pending(), 0)
+end)
+
+test("the warm-up keeps its sequence", function()
+  local world, env = boot()
+  local calls = {}
+  local create = createObject
+  _G.createObject = function(class)
+    calls[#calls + 1] = "create"
+    return create(class)
+  end
+  env.sky.onEffect = function(_, _, key) calls[#calls + 1] = key end
+  scenetree.MissionGroup.addObject = fail
+  world.warmObject("TSStatic", "example", setup)
+  assertEq(table.concat(calls, ","), "create,setField,canSave,registerObject,delete")
+  assertEq(scenetree.findObject("example"), nil)
+end)
+
+test("removeObject by name removes an unlisted leftover", function()
+  local world = boot()
+  local obj = createObject("TSStatic")
+  obj:registerObject("example")
+  assertEq(world.removeObject("example"), true)
+  assertEq(scenetree.findObject("example"), nil)
+  assertEq(world.removeObject("example"), true)
+end)
+
+test("a lookup that throws counts as alive", function()
+  local world = boot()
+  local find = scenetree.findObjectById
+  local obj = assert(world.createObject("TSStatic", "example", setup))
+  local id = obj:getID()
+  scenetree.findObjectById = fail
+  assertEq(world.removeObject(obj), false)
+  assertEq(world.pending()[1], "example")
+  scenetree.findObjectById = find
+  assertEq(find(id), nil, "delete attempted despite lookup failure")
+  world.reset()
+  assertEq(#world.pending(), 0)
+end)
+
+for _, callback in ipairs({
+  { "onBeforeVehicleReplaced", "vehicleReplaced" },
+  { "onVehicleDestroyed", "vehicleDestroyed" },
+}) do
+  test("a vehicle undo never reaches a replacement car after " .. callback[1], function()
+    local world, env = boot()
+    local car = env.addObject(713)
+    env.manager.game.attach({
+      [callback[2]] = function(id)
+        assertEq(id, 713)
+        world.setVehicle(car, "signal", "on", "off")
+      end,
+    })
+    env.engineHook(callback[1], 713)
+    assertEq(car.commands[1], "on", "callback ran before registry cleanup")
+    local lookup = getObjectByID
+    _G.getObjectByID = function(id)
+      assertEq(id, 713)
+      car.commands[#car.commands + 1] = "unexpected lookup"
+      return lookup(id)
+    end
+    local replacement = env.addObject(713)
+    world.undoVehicles("signal")
+    assertEq(#replacement.commands, 0)
+    assertEq(#car.commands, 1, "callback discarded the undo entry")
+  end)
+end
+
+test("clearVehicle sends final without an entry", function()
+  local world, env = boot()
+  local car = env.addObject(713)
+  world.clearVehicle(car, "signal", "off")
+  assertEq(table.concat(car.commands, ","), "off")
+end)
+
+test("undoVehicles makes no engine call without entries", function()
+  local world = boot()
+  local calls = 0
+  _G.getObjectByID = function() calls = calls + 1 end
+  world.undoVehicles("signal")
+  assertEq(calls, 0)
+end)
+
+test("undoVehicles uses the latest undo and forgetVehicles drops its key", function()
+  local world, env = boot()
+  local car = env.addObject(713)
+  world.setVehicle(car, "first", "on", "obsolete")
+  world.setVehicle(car, "first", "update", "off")
+  world.setVehicle(car, "second", "other", "forgotten")
+  world.forgetVehicles("second")
+  world.undoVehicles("first")
+  world.undoVehicles("first")
+  world.reset()
+  assertEq(table.concat(car.commands, ","), "on,update,other,off")
+end)
+
+test("a kept cache file survives reset and a stray variant does not", function()
+  local world, env = boot()
+  local dir, glob, pattern = "/temp/example", "model_*.dae", "^model_%d+%.dae$"
+  local keep, stray, unrelated = dir .. "/model_1.dae", dir .. "/model_2.dae", dir .. "/model_old.dae"
+  local opts = { keep = true, mkdir = dir, dir = dir, pattern = pattern }
+  assertEq(world.writeFile(keep, "cache", opts), true)
+  assertEq(env.directories[1], dir)
+  world.sweepFiles(dir, glob, pattern, "model_1.dae")
+  env.files[stray], env.files[unrelated] = "stray", "other"
+  world.reset()
+  assertEq(env.files[keep], "cache")
+  assertEq(env.files[stray], nil)
+  assertEq(env.files[unrelated], "other")
+  env.files[stray] = "stray again"
+  world.reset()
+  assertEq(env.files[stray], nil, "file entries survive reset")
+end)
+
+test("a write marked keep survives a later sweep of its folder", function()
+  local world, env = boot()
+  local dir = "/temp/example"
+  local keep, stray = dir .. "/model_1.dae", dir .. "/model_2.dae"
+  assert(world.writeFile(keep, "cache", { keep = true }))
+  env.files[stray] = "stray"
+  world.sweepFiles(dir, "model_*.dae", "^model_%d+%.dae$")
+  world.reset()
+  assertEq(env.files[keep], "cache")
+  assertEq(env.files[stray], nil)
+end)
+
+test("world leave undoes what it holds", function()
+  local world, env = boot()
+  local car = env.addObject(713)
+  world.setVehicle(car, "signal", "on", "off")
+  assert(world.createObject("TSStatic", "example", setup))
+  assert(world.writeFile("/temp/example/temporary.txt", "temporary", {}))
+  env.serverLeave()
+  assertEq(scenetree.findObject("example"), nil)
+  assertEq(table.concat(car.commands, ","), "on,off")
+  assertEq(env.files["/temp/example/temporary.txt"], nil)
+end)
+
+test("world reset has the same cleanup level as leave", function()
+  local world, env = boot()
+  local car = env.addObject(713)
+  world.setVehicle(car, "signal", "on", "off")
+  world.reset()
+  world.leave()
+  assertEq(table.concat(car.commands, ","), "on,off")
+end)
+
+test("world leave and reset are idle when nothing is held", function()
+  clientTraceRun({
+    effects = "full",
+    steps = function(env, lines)
+      local world = worldFor(env)
+      local before = #lines
+      world.leave()
+      assertEq(#lines, before, "empty leave")
+      world.reset()
+      assertEq(#lines, before, "empty reset")
+    end,
+  })
+end)
+
+test("world leave is idle after the game's normal cleanup", function()
+  clientTraceRun({
+    effects = "full",
+    steps = function(env, lines)
+      local world = worldFor(env)
+      env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "prep" })
+      env.tick(2)
+      assert(env.lastSent("cnr_myVehicle"))
+      env.fire("cnr_roundEnd", { reason = "cancelled" })
+      local before = #lines
+      world.leave()
+      assertEq(#lines, before)
+    end,
+  })
+end)
+
+for _, beforeRegistration in ipairs({ false, true }) do
+  local label = beforeRegistration and "delete throws before registration" or "object survives deletion"
+  test("unresolved objects are logged when the manager unloads: " .. label, function()
+    local world, env = boot()
+    preventDelete(beforeRegistration)
+    local obj = world.createObject("TSStatic", "example", beforeRegistration and fail or setup)
+    assertEq(obj == nil, beforeRegistration)
+    local messages = {}
+    _G.log = function(_, tag, message)
+      if tag == "arcade" then messages[#messages + 1] = message end
+    end
+    env.unload("arcade")
+    assertEq(#messages, 1)
+    assert(messages[1]:find("example", 1, true))
+    assertEq(package.loaded["arcade/world"], nil)
+  end)
+end
