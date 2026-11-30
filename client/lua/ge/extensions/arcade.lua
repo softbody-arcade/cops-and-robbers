@@ -226,15 +226,16 @@ function M.onClientEndMission()
   local _, _, failure = game.call("missionEnd")
   protectedCleanup(conditions.drop)
   if failure == "error" then
-    -- Retire game state while preserving vehicle undo records for resets.leave().
-    game.call("serverLeave", true)
+    game.call("leaveAfterFailure")
+    protectedCleanup(conditions.clearLightning)
   end
   protectedCleanup(streetLights.clear)
   resets.leave()
 end
 
 function M.onBeamMPServerLeave()
-  game.call("serverLeave")
+  local _, _, failure = game.call("serverLeave")
+  if failure == "error" then game.call("leaveAfterFailure") end
   resets.leave()
   protectedCleanup(conditions.reset)
 end
@@ -251,8 +252,10 @@ function M.onBeforeVehicleReplaced(id)
 end
 
 function M.onVehicleDestroyed(id)
+  local managerDeleted, stale = cars.forget(id)
+  if stale then return end
   spectate.forgetVehicle(id)
-  if not cars.forget(id) then game.call("vehicleDestroyed", id) end
+  if not managerDeleted then game.call("vehicleDestroyed", id) end
   if id == cars.roundCar() then cars.retire(id) end
   locks.forget(id)
   world.vehicleGone(id)

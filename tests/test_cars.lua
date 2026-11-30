@@ -536,6 +536,82 @@ test("failed disposable deletion keeps the car for retry and other cars are clea
   assertEq(env.objects[first.id], nil)
 end)
 
+test("a failed round thaw cannot block disposable car deletion", function()
+  local env = bootClient()
+  startCop(env)
+  local cars = toolsFor(env)
+  local other = cars.spawn("pickup", {}, "disposable")
+  assertEq(cars.frozen(), true)
+  local queue = env.veh.queueLuaCommand
+  function env.veh:queueLuaCommand(command)
+    if command == "controller.setFreeze(0)" then error("engine refused thaw", 0) end
+    queue(self, command)
+  end
+  env.serverLeave()
+  assertEq(env.objects[other.id], nil)
+  assertEq(env.objects[env.veh.id], env.veh)
+  env.veh.queueLuaCommand = queue
+  local mark = #env.veh.commands + 1
+  cars.reset()
+  assertEq(hasCommand(env, "controller.setFreeze(0)", mark), true)
+end)
+
+test("server leave retries a game-requested deletion that leaves the car in place", function()
+  local env = bootClient()
+  local car = spawnPracticeCar()
+  local delete = car.delete
+  local calls = 0
+  function car:delete()
+    calls = calls + 1
+    if calls == 2 then delete(self) end
+  end
+  env.serverLeave()
+  assertEq(env.objects[car.id], nil)
+  assertEq(calls, 2)
+end)
+
+test("a game-requested retry skips a different car at the disposable car's ID", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local car = cars.spawn("pickup", {}, "disposable")
+  function car:delete() end
+  cars.delete(car.id)
+  local replacement = env.addObject(car.id)
+  cars.delete(car.id)
+  assertEq(env.objects[car.id], replacement)
+end)
+
+test("manager cleanup retries a deletion that leaves the disposable car in place", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local car = cars.spawn("pickup", {}, "disposable")
+  local delete = car.delete
+  function car:delete() end
+  cars.leave()
+  assertEq(cars.isDisposable(car), true)
+  car.delete = delete
+  cars.reset()
+  assertEq(env.objects[car.id], nil)
+end)
+
+test("a delayed manager deletion callback leaves a reused round car alone", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local disposable = cars.spawn("pickup", {}, "disposable")
+  cars.leave()
+  assertEq(env.objects[disposable.id], nil)
+  local replacement = env.addObject(disposable.id)
+  local spawn = core_vehicles.spawnNewVehicle
+  core_vehicles.spawnNewVehicle = function() return replacement end
+  cars.spawn("pickup", {}, "round")
+  core_vehicles.spawnNewVehicle = spawn
+  env.engineHook("onVehicleDestroyed", disposable.id)
+  assertEq(cars.roundCar(), replacement.id)
+  replacement:delete()
+  env.engineHook("onVehicleDestroyed", replacement.id)
+  assertEq(cars.roundCar(), nil)
+end)
+
 test("external destruction after a refused deletion reaches the game", function()
   local env = bootClient()
   local cars = toolsFor(env)

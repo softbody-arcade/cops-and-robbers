@@ -640,7 +640,7 @@ local function onState(data)
   hudfeed.catchSample(clock, p)
 end
 
-local function endRound(leaving, managerWillUndoVehicles)
+local function endRound(leaving, managerWillCleanUp)
   local wasActive, wasRole, wasSpectating = active, role, spectating
   local cars = carsService()
   active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
@@ -670,10 +670,10 @@ local function endRound(leaving, managerWillUndoVehicles)
   if heliState then heli.clear(heliState) end
   if soundState then heliSound.clear(soundState) end
   local m = manager()
-  if m then m.conditions.clearLightning() end
+  if m and not managerWillCleanUp then m.conditions.clearLightning() end
   if vanState then heliVan.clear(vanState) end
   if m then m.lights.stop() end
-  if m then m.conditions.restore(leaving) end
+  if m and not managerWillCleanUp then m.conditions.restore(leaving) end
   if m and m.traffic then m.traffic.stop() end
   if m and m.tags then m.tags.set(nil) end
   hidingTarget = nil
@@ -683,7 +683,7 @@ local function endRound(leaving, managerWillUndoVehicles)
     if wasActive and wasRole == "cop" and own then
       m.world.clearVehicle(own, "lightbar", ownLights.LIGHTBAR_OFF)
     end
-    if not managerWillUndoVehicles then m.world.forgetVehicles("lightbar") end
+    if not managerWillCleanUp then m.world.forgetVehicles("lightbar") end
   end
   infoParts = nil
   infoTag = nil
@@ -696,7 +696,7 @@ local function endRound(leaving, managerWillUndoVehicles)
   timerEnd = nil
   roundModel, roundConfig, roundColor = nil, nil, nil
   if cars then cars.endRound() end
-  if locks and not managerWillUndoVehicles then locks.unlockAll() end
+  if locks and not managerWillCleanUp then locks.unlockAll() end
 end
 
 local function onRoundEnd(data)
@@ -1088,8 +1088,8 @@ local function protectedCleanup(fn, ...)
   end
 end
 
-local function leaveServer(managerWillUndoVehicles)
-  protectedCleanup(endRound, true, managerWillUndoVehicles)
+local function leaveServer(managerWillCleanUp)
+  protectedCleanup(endRound, true, managerWillCleanUp)
   protectedCleanup(groundSight.leaveMission)
   sirensAllowed, heliOn = true, false
   protectedCleanup(hudfeed.clearResult)
@@ -1107,8 +1107,12 @@ local function missionEnd()
   protectedCleanup(leaveServer)
 end
 
-local function serverLeave(managerWillUndoVehicles)
-  protectedCleanup(leaveServer, managerWillUndoVehicles)
+local function serverLeave()
+  protectedCleanup(leaveServer)
+end
+
+local function leaveAfterFailure()
+  protectedCleanup(leaveServer, true)
 end
 
 local registeredEvents = {}
@@ -1170,6 +1174,7 @@ local function attachGame(arcade)
     ui = ui,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
+    leaveAfterFailure = leaveAfterFailure,
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
     carName = ai.nameOf,

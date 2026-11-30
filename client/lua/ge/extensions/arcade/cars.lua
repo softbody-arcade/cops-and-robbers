@@ -78,8 +78,10 @@ end
 function M.delete(id)
   local original = disposable[id]
   local veh = getObjectByID(id)
-  if veh then veh:delete() end
-  if disposable[id] == original then disposable[id] = nil end
+  if veh and (not original or veh == original) then veh:delete() end
+  if original and disposable[id] == original and getObjectByID(id) ~= original then
+    disposable[id] = nil
+  end
 end
 
 function M.isDisposable(veh)
@@ -91,9 +93,12 @@ function M.vehicleReplaced(id)
 end
 
 function M.forget(id)
-  if selfDeleted[id] then
+  local original = selfDeleted[id]
+  if original then
     selfDeleted[id] = nil
-    return true
+    local current = getObjectByID(id)
+    if current ~= original and disposable[id] == original then disposable[id] = nil end
+    return true, current ~= nil and current ~= original
   end
   disposable[id] = nil
   return false
@@ -279,21 +284,24 @@ end
 
 function M.leave()
   M.cancelCleanup()
-  M.endRound()
+  local thawed, thawError = pcall(M.endRound)
   for id, original in pairs(disposable) do
     if getObjectByID(id) ~= original then
       disposable[id] = nil
     else
-      selfDeleted[id] = true
+      local pending = selfDeleted[id]
+      selfDeleted[id] = original
       local ok = pcall(function() original:delete() end)
-      if not ok and getObjectByID(id) == original then
-        selfDeleted[id] = nil
+      local remains = getObjectByID(id) == original
+      if remains and not ok then
+        if selfDeleted[id] == original then selfDeleted[id] = pending end
         log("E", "arcade", "could not delete disposable car " .. id)
-      elseif disposable[id] == original then
+      elseif not remains and disposable[id] == original then
         disposable[id] = nil
       end
     end
   end
+  if not thawed then error(thawError, 0) end
 end
 
 function M.reset()

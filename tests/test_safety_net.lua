@@ -383,9 +383,38 @@ end)
 
 test("server leave with a throwing serverLeave runs leave and the condition reset", function()
   local fixture = copRound("serverLeave")
-  cleanup(fixture, fixture.env.serverLeave)
+  local env, check = fixture.env, fixture.check
+  local game = require("arcade/game")
+  local _, active = game.call("active")
+  assertEq(active, true, "round active before leaving")
+  cleanup(fixture, env.serverLeave)
   checkCopCleanup(fixture, false)
   checkConditions(fixture)
+  _, active = game.call("active")
+  check(active, false, "round inactive after leaving")
+  local commandCounts = {}
+  for _, car in ipairs(fixture.patched) do commandCounts[car] = #car.commands end
+  env.tick(10, 0.25)
+  for car, count in pairs(commandCounts) do
+    check(#car.commands, count, "no new commands for car " .. car.id)
+  end
+  checkCopCleanup(fixture, false)
+  checkConditions(fixture)
+  fixture.finish()
+end)
+
+test("server leave with a throwing serverLeave drops parked cars and exits spectate", function()
+  local fixture = boot("serverLeave")
+  local env, check = fixture.env, fixture.check
+  env.fire("cnr_spectate", { runnerId = 2, phase = "running" })
+  assertEq(env.objects[env.veh.id], nil, "personal car parked before leaving")
+  cleanup(fixture, env.serverLeave)
+  local _, spectating = require("arcade/game").call("spectating")
+  check(spectating, false, "spectate inactive after leaving")
+  fixture.roundEnd({ reason = "cancelled", runnerId = 2 })
+  env.tick(10, 0.25)
+  check(env.objects[env.veh.id], nil, "parked car stays off the map")
+  check(#env.spawned, 0, "parked car was never respawned")
   fixture.finish()
 end)
 
