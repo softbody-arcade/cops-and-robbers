@@ -155,28 +155,121 @@ test("traffic leave undoes what it holds", function()
   assertEq(traffic.weather(), nil)
 end)
 
-test("traffic reset also clears its timestamps", function()
+local function setUpvalue(fn, name, value)
+  local index = 1
+  while true do
+    local key = debug.getupvalue(fn, index)
+    assert(key, "traffic test fixture needs " .. name)
+    if key == name then
+      debug.setupvalue(fn, index, value)
+      return
+    end
+    index = index + 1
+  end
+end
+
+test("traffic reset cleans up live traffic and clears all timers", function()
   local env = bootClient()
   local traffic = env.manager.traffic
-  env.deferTraffic = true
-  env.fire("cnr_trafficStart", { count = 1 })
-  traffic.leave()
-  traffic.reset()
-  env.finishTraffic()
-  local deletes = env.trafficDeletes
+  local clock = env.manager.game.setClock
+  local notices, extra = {}, {}
+  env.manager.game.attach({
+    trafficHeld = function() return true end,
+    notify = function(text) notices[#notices + 1] = text end,
+  })
+  env.mpVehicles["2-1"] = extra
+  clock(10)
+  env.fire("cnr_roundCars", { keys = { "2-0" } })
+  env.fire("cnr_trafficStart", { count = 2 })
+  traffic.setWeather("rain")
+  clock(11)
   traffic.step()
-  assertEq(env.trafficDeletes, deletes, "reset ends the late cleanup window")
-  assert(next(env.gameTraffic))
+  assertEq(extra.hideNametag, true)
+  assertEq(#traffic.objects(), 2)
+  assertEq(sent(traffic.objects()[1], "controller.setFreeze(1)"), 1)
+  assertEq(sent(traffic.objects()[1], "electrics.setLightsState(1)"), 1)
+  assert(env.lastSent("cnr_trafficCars"))
+
+  traffic.reset()
+  assertEq(next(env.gameTraffic), nil, "live traffic deleted")
+  assertEq(extra.hideNametag, nil, "traffic tags cleared")
+  assertEq(next(traffic.roundCarOwners()), nil, "round-car list cleared")
+  assertEq(traffic.weather(), nil)
+
+  local late = env.addObject(999, vec3(0, 0, 0))
+  env.gameTraffic[999] = { isAi = true }
+  setUpvalue(traffic.roundCar, "ownerCar", { ["2"] = "2-0" })
+  clock(-1e9)
+  traffic.step()
+  assertEq(env.objects[999], late, "cleanupUntil: late cleanup is disarmed")
+  assertEq(extra.hideNametag, true, "lastTags: scan is immediately due")
+
+  traffic.setWeather("rain")
+  setUpvalue(traffic.objects, "running", true)
+  traffic.step()
+  assertEq(sent(late, "controller.setFreeze(1)"), 0, "held: traffic is released")
+  assertEq(sent(late, "electrics.setLightsState(1)"), 1, "lastLights: headlights are immediately due")
+  assertEq(env.lastSent("cnr_trafficCars").vids[1], 999, "lastReport: report is immediately due")
+
+  setUpvalue(traffic.release, "held", true)
+  traffic.step()
+  assertEq(sent(late, "controller.setFreeze(1)"), 1, "lastHold: freeze is immediately due")
+
+  clock(14.999)
+  traffic.step()
+  assertEq(#notices, 0, "startedAt: spawn check waits 15 seconds")
+  clock(15)
+  traffic.step()
+  assertEq(notices[1], "Only 1 of 2 traffic cars spawned", "startedAt: spawn check is due at 15")
 end)
 
-test("traffic leave and reset are idle when nothing is held", function()
-  clientTraceRun({ effects = "full", steps = function(env, lines)
-    local before = #lines
-    env.manager.traffic.leave()
-    env.manager.traffic.reset()
-    assertEq(#lines, before)
-  end })
-end)
+local function assertNoTrafficEngineCalls(env, action)
+  local calls, restore = {}, {}
+  local function count(owner, key, label)
+    local original = owner[key]
+    assertEq(type(original), "function", label)
+    owner[key] = function(...)
+      calls[#calls + 1] = label
+      return original(...)
+    end
+    restore[#restore + 1] = function() owner[key] = original end
+  end
+
+  for _, key in ipairs({ "getPlayerVehicle", "getObjectByID", "TriggerServerEvent", "jsonEncode", "log" }) do
+    count(_G, key, key)
+  end
+  for name, owner in pairs({
+    gameplay_traffic = gameplay_traffic,
+    gameplay_traffic_trafficUtils = gameplay_traffic_trafficUtils,
+    core_vehicles = core_vehicles,
+    core_environment = core_environment,
+    MPVehicleGE = MPVehicleGE,
+    vehicle = env.veh,
+  }) do
+    for key, value in pairs(owner) do
+      if type(value) == "function" then count(owner, key, name .. "." .. key) end
+    end
+  end
+  if not env.veh.setDynDataFieldbyName then
+    env.veh.setDynDataFieldbyName = function() end
+    restore[#restore + 1] = function() env.veh.setDynDataFieldbyName = nil end
+    count(env.veh, "setDynDataFieldbyName", "vehicle.setDynDataFieldbyName")
+  end
+  local ok, err = pcall(action)
+  for i = #restore, 1, -1 do restore[i]() end
+  assert(ok, err)
+  assertEq(table.concat(calls, ", "), "", "traffic engine calls")
+end
+
+for _, operation in ipairs({ "leave", "reset" }) do
+  test("traffic " .. operation .. " is idle when nothing is held", function()
+    clientTraceRun({ effects = "full", steps = function(env, lines)
+      local before = #lines
+      assertNoTrafficEngineCalls(env, env.manager.traffic[operation])
+      assertEq(#lines, before)
+    end })
+  end)
+end
 
 test("traffic leave is idle after the game's normal cleanup", function()
   clientTraceRun({ effects = "full", steps = function(env, lines)
@@ -187,7 +280,7 @@ test("traffic leave is idle after the game's normal cleanup", function()
     env.fire("cnr_roundEnd", { reason = "called", runnerId = 1 })
     assertEq(next(env.gameTraffic), nil)
     local before = #lines
-    env.manager.traffic.leave()
+    assertNoTrafficEngineCalls(env, env.manager.traffic.leave)
     assertEq(#lines, before)
   end })
 end)

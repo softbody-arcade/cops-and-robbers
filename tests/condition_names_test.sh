@@ -12,8 +12,9 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|lightning_flash|lightning_bolt_\w*|thunder_\w*|lightning)|cnrLightningBoltRod)\b"
+    r"trafficStart|roundCars|trafficCars|lightning_flash|lightning)|cnrLightningBoltRod)\b"
 )
+allowed_object_names = re.compile(r"cnr_(?:lightning_bolt_(?:[0-9]+_[0-9]+)?|thunder_[0-9]*)")
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
 lua_literals = re.compile(r"""\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
 game_declaration = re.compile(r"(?:\A|\n)local GAME_EXTENSION = \Z")
@@ -29,8 +30,17 @@ def mask_manager_argument(match):
     return match[0]
 
 
-def mask_art_path(match):
-    return match[0] if ".." in match[2].split("/") else " "
+def mask_allowed_literal(match):
+    literal = match[0]
+    if literal[0] not in ('"', "'"):
+        return literal
+    value = literal[1:-1]
+    if allowed_names.fullmatch(value) or allowed_object_names.fullmatch(value):
+        return " "
+    path = art_paths.fullmatch(literal)
+    if path and ".." not in path[2].split("/"):
+        return " "
+    return literal
 
 
 def check_file(path, side, names, manager=False):
@@ -50,8 +60,8 @@ def check_file(path, side, names, manager=False):
             line = uses.count("\n", 0, match.start()) + 1
             errors.append(f"{path}:{line}: game name constant outside a call argument")
     for number, line in enumerate(source.splitlines(), 1):
-        remaining = allowed_names.sub(" ", art_paths.sub(mask_art_path, line))
-        if re.search("cnr", remaining, re.IGNORECASE):
+        remaining = lua_literals.sub(mask_allowed_literal, line)
+        if re.search("cnr", allowed_names.sub(" ", remaining), re.IGNORECASE):
             errors.append(f"{path}:{number}: unlisted cnr name: {line.strip()}")
         for identifier in re.findall(r"[A-Za-z]+", remaining):
             words = [word.lower() for word in camel_boundary.split(identifier)]
@@ -72,6 +82,7 @@ with TemporaryDirectory() as directory:
         ("sky.lua", 'log("cnr_sky", "cnr_skyExtra")', False, "unlisted cnr name beside allowed name"),
         ("sky.lua", 'local s = "/art/sound/cnr/thunder_1.ogg"', True, "listed art path"),
         ("sky.lua", 'local s = "/art/sound/cnr/../../x/cnrSecret.lua"', False, "art path leaving its folder"),
+        ("sky.lua", 'log("cnr_lightning_bolt_2_1", "cnr_thunder_1")', True, "generated object name literals"),
         ("sky.lua", "local HELIState", False, "game word in an acronym"),
         ("sky.lua", "local runners, helipad, runnerpos", False, "plural and joined game words"),
         ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"\nprotectedCleanup(f, GAME_EXTENSION, true)', True, "game name constant as a call argument"),
@@ -92,6 +103,12 @@ with TemporaryDirectory() as directory:
     if len(errors) != 1 or not errors[0].endswith("game word in runnerState"):
         raise SystemExit(f"FAIL self-test: game word beside allowed traffic event: {errors}")
     print("ok   self-test: rejected game word beside allowed traffic event")
+
+    path.write_text("local cnr_thunder_runnerState = 1")
+    errors = check_file(path, "client", True)
+    if not any(error.endswith("game word in runnerState") for error in errors):
+        raise SystemExit(f"FAIL self-test: game word in a thunder-prefixed identifier: {errors}")
+    print("ok   self-test: rejected game word in a thunder-prefixed identifier")
 
     path = Path(directory) / "game.lua"
     path.write_text("return arcade.conditions.units.read()")

@@ -1726,7 +1726,21 @@ test("a missing notify drops the notice and logs it", function()
   env.fire("cnr_trafficStart", { count = 2 })
   assertEq(notices, 0)
   assertEq(#errors, 1)
-  assert(errors[1]:find("Traffic could not spawn", 1, true))
+  assertEq(errors[1], "notice dropped: Traffic could not spawn")
+end)
+
+test("a throwing notify still logs the dropped notice", function()
+  local env = bootClient()
+  env.manager.game.attach({
+    trafficHeld = function() return false end,
+    notify = function() error("notice failure", 0) end,
+  })
+  gameplay_traffic.spawnTraffic = nil
+  local errors = recordErrors()
+  env.fire("cnr_trafficStart", { count = 2 })
+  assertEq(#errors, 2)
+  assertEq(errors[1], "notify hook failed: notice failure")
+  assertEq(errors[2], "notice dropped: Traffic could not spawn")
 end)
 
 test("the manager sends cnr_trafficCars at the traffic step", function()
