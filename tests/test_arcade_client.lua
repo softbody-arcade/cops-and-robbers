@@ -1323,9 +1323,76 @@ test("server leave runs the condition reset after leave", function()
   assertSavedSky(core_environment.getState(), saved)
 end)
 
+test("reset levels only call the current service after re-registration", function()
+  bootClient()
+  local resets = require("arcade/resets")
+  local calls = {}
+  local function service(name)
+    return {
+      leave = function() calls[#calls + 1] = name .. ".leave" end,
+      reset = function() calls[#calls + 1] = name .. ".reset" end,
+    }
+  end
+  resets.add("cars", service("old"))
+  resets.add("cars", service("current"))
+  resets.leave()
+  resets.reset()
+  assertEq(table.concat(calls, ","), "current.leave,current.reset")
+end)
+
+test("game attach resets services before conditions", function()
+  local order = {}
+  bootClient({ beforeLoad = function()
+    require("arcade/resets").add("spy", {
+      leave = failCleanup,
+      reset = function() order[#order + 1] = "services" end,
+    })
+    local manager = require("arcade")
+    local reset = manager.conditions.reset
+    manager.conditions.reset = function()
+      order[#order + 1] = "conditions"
+      reset()
+    end
+  end })
+  assertEq(table.concat(order, ","), "services,conditions")
+  assertEq(require("arcade/game").attached(), true)
+end)
+
+test("manager unload resets services after the engine unload returns", function()
+  local env = bootClient()
+  local order = {}
+  local game = require("arcade/game")
+  local unload = extensions.unload
+  extensions.unload = function(name)
+    unload(name)
+    if name == "copsAndRobbers" then order[#order + 1] = "unloaded" end
+  end
+  env.manager.game.unloaded = failCleanup
+  require("arcade/resets").add("spy", {
+    leave = failCleanup,
+    reset = function()
+      assert(not extensions.isExtensionLoaded("copsAndRobbers"))
+      order[#order + 1] = "services"
+    end,
+  })
+  local reset = env.manager.conditions.reset
+  env.manager.conditions.reset = function()
+    order[#order + 1] = "conditions"
+    reset()
+  end
+  unloadManager()
+  assertEq(table.concat(order, ","), "unloaded,services,conditions")
+  assertEq(game.attached(), false)
+end)
+
 test("a game that unloads itself runs the reset level once and calls no hook", function()
-  local calls = 0
-  local env = bootWithHook("active", function() calls = calls + 1 end)
+  bootClient()
+  local game = require("arcade/game")
+  local call, calls = game.call, {}
+  game.call = function(name, ...)
+    calls[#calls + 1] = name
+    return call(name, ...)
+  end
   local resets = 0
   require("arcade/resets").add("spy", {
     leave = failCleanup,
@@ -1334,9 +1401,9 @@ test("a game that unloads itself runs the reset level once and calls no hook", f
   local errors = recordErrors()
   extensions.unload("copsAndRobbers")
   assertEq(resets, 1)
-  assertEq(calls, 0)
+  assertEq(table.concat(calls, ","), "")
   assertEq(#errors, 0)
-  assertEq(require("arcade/game").attached(), false)
+  assertEq(game.attached(), false)
 end)
 
 test("endRound clears its round flags before any call", function()
@@ -1371,25 +1438,30 @@ for _, placed in ipairs({ true, false }) do
   end)
 end
 
-test("endRound detaches the AI records first", function()
-  local env = bootClient()
-  local ai = require("copsAndRobbers/ai")
-  ai.setup({ model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
-  local car = assert(ai.objects()[1]).obj
-  local deletes = 0
-  car.delete = function() deletes = deletes + 1; failCleanup() end
-  local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
-  assert(not ok and tostring(err):find("injected cleanup failure", 1, true))
-  assertEq(deletes, 1)
-  assertEq(#ai.objects(), 0)
-  env.nextId = car:getID() - 1
-  local replacement = core_vehicles.spawnNewVehicle("pickup", { autoEnterVehicle = false })
-  assertEq(replacement:getID(), car:getID())
-  assertEq(#ai.tick(10), 0)
-  assertEq(#replacement.commands, 0)
-end)
+for _, step in ipairs({ "AI deletion", "ground sight" }) do
+  test("endRound detaches the AI records before " .. step .. " can fail", function()
+    local env = bootClient()
+    local ai = require("copsAndRobbers/ai")
+    ai.setup({ model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+    local car = assert(ai.objects()[1]).obj
+    local deletes = 0
+    car.delete = function() deletes = deletes + 1; failCleanup() end
+    if step == "ground sight" then
+      require("copsAndRobbers/groundSight").configure = failCleanup
+    end
+    local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
+    assert(not ok and tostring(err):find("injected cleanup failure", 1, true))
+    assertEq(deletes, step == "AI deletion" and 1 or 0)
+    assertEq(#ai.objects(), 0)
+    env.nextId = car:getID() - 1
+    local replacement = core_vehicles.spawnNewVehicle("pickup", { autoEnterVehicle = false })
+    assertEq(replacement:getID(), car:getID())
+    assertEq(#ai.tick(10), 0)
+    assertEq(#replacement.commands, 0)
+  end)
+end
 
-test("leaveServer disconnects the HUD even when endRound throws", function()
+local function assertHudDisconnectAfterCleanupError(cleanup, message)
   local env = bootClient()
   setupRound(env)
   local hud = require("copsAndRobbers/hudfeed")
@@ -1399,12 +1471,21 @@ test("leaveServer disconnects the HUD even when endRound throws", function()
     assertEq(on, false)
     order[#order + 1] = "disconnect"
   end
-  require("copsAndRobbers/groundSight").configure = failCleanup
+  require("copsAndRobbers/groundSight").configure = cleanup
   local errors = recordErrors("cnr")
   env.engineHook("onBeamMPServerLeave")
   assertEq(table.concat(order, ","), "leave,disconnect")
   assertEq(#errors, 1)
-  assert(errors[1]:find("injected cleanup failure", 1, true))
+  assert(errors[1]:find(message, 1, true), errors[1])
+end
+
+test("leaveServer disconnects the HUD even when endRound throws", function()
+  assertHudDisconnectAfterCleanupError(failCleanup, "injected cleanup failure")
+end)
+
+test("leaveServer disconnects the HUD when the cleanup error cannot be converted to text", function()
+  local err = setmetatable({}, { __tostring = failCleanup })
+  assertHudDisconnectAfterCleanupError(function() error(err) end, "(error object could not be converted)")
 end)
 
 for _, role in ipairs({ "runner", "cop" }) do

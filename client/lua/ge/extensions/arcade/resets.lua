@@ -12,6 +12,12 @@ local order = {
 }
 
 function M.add(name, service)
+  for _, entry in ipairs(services) do
+    if entry.name == name then
+      entry.service = service
+      return
+    end
+  end
   local priority = order[name] or math.huge
   local index = #services + 1
   while index > 1 and services[index - 1].priority > priority do

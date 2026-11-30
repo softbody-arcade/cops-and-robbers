@@ -1178,7 +1178,11 @@ end
 
 local function protectedCleanup(fn, ...)
   local ok, err = pcall(fn, ...)
-  if not ok then log("E", "cnr", tostring(err)) end
+  if not ok then
+    local converted, message = pcall(tostring, err)
+    if not converted or type(message) ~= "string" then message = "(error object could not be converted)" end
+    log("E", "cnr", message)
+  end
 end
 
 local function leaveServer()
