@@ -3,6 +3,7 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
+local resets = require("arcade/resets")
 local units = require("arcade/units")
 
 local GAME_EXTENSION = "copsAndRobbers"
@@ -127,6 +128,10 @@ local function unloadGame(stale)
   elseif stale and unloadError then
     log("E", "arcade", unloadError)
   end
+  resets.reset()
+  protectedCleanup(conditions.reset)
+  if not stale then protectedCleanup(streetLights.clear) end
+  protectedCleanup(M.game.detach)
   protectedCleanup(clearModules, GAME_EXTENSION, true)
   return gone
 end
@@ -143,8 +148,16 @@ function M.onExtensionLoaded()
 end
 
 function M.onClientEndMission()
+  game.call("missionEnd")
   protectedCleanup(conditions.drop)
   protectedCleanup(streetLights.clear)
+  resets.leave()
+end
+
+function M.onBeamMPServerLeave()
+  game.call("serverLeave")
+  resets.leave()
+  protectedCleanup(conditions.reset)
 end
 
 function M.requestReset(kind)
@@ -157,9 +170,6 @@ end
 
 function M.onExtensionUnloaded()
   unloadGame()
-  protectedCleanup(conditions.reset)
-  protectedCleanup(streetLights.clear)
-  protectedCleanup(M.game.detach)
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end
   end

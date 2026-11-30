@@ -273,7 +273,7 @@ test("the result card shows the top 3, and leaving the server clears it", functi
   assertEq(env.hud().result.rows[1].player, "Bob"); assertEq(env.hud().result.rows[1].me, false)
   assertEq(env.hud().result.rows[2].me, true)
   assertEq(env.hud().result.top, nil)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.tick(0.5)
   assertEq(env.hud().visible, false)
   assertEq(env.lastTrigger("CnRPanel").phase, nil)
@@ -537,7 +537,7 @@ test("closing a board remembers each layout, then leaving with it open saves the
   env.M.ui(toggle)
   assertPlacement(L, board, first)
   layoutEntry(L, L.name, board).placement.width = "51em"
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(layoutEntry(L, L.name, board), nil)
   local again = bootClient({ layouts = L, files = env.written })
   again.tick(4, 0.5)
@@ -571,7 +571,7 @@ test("existing manual panels keep their own placement until explicitly closed", 
   assertEq(layoutEntry(L, L.name, panel), nil)
   env.M.ui(toggle)
   assertPlacement(L, panel, { left = "12em", width = "45em", height = "34em" })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(layoutEntry(L, L.name, panel), nil)
   assertEq(layoutEntry(L, L.other, panel).placement.right, "15em")
 end)
@@ -632,7 +632,7 @@ test("leaving the server removes the HUD apps, How to play and the apps it opene
   env.M.ui({ action = "help", open = true })
   assertEq(has(L, "copsAndRobbersHowToPlay"), true)
   table.insert(L.disk[L.name].apps, { appName = "copsAndRobbersPanel" })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(has(L, "copsAndRobbersHud"), false)
   assertEq(has(L, "copsAndRobbersAnnouncements"), false)
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
@@ -652,7 +652,7 @@ test("disconnect cleans optional apps left by a crashed session even when never 
   }
   local env = bootClient({ layouts = L })
   env.tick(4, 0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#L.disk[L.other].apps, 1)
   assertEq(L.disk[L.other].apps[1].appName, board)
   assertEq(L.disk[L.other].apps[1].placement.top, "7em")
@@ -675,7 +675,7 @@ test("leaving deletes the HUD apps' copy of BeamMP's own layout, which comes fro
   local env = bootClient({ layouts = L, origins = { [L.name] = "/mods/multiplayer/beammp.zip" } })
   env.tick(4, 0.5)
   assertEq(#L.added, 2)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#env.removedFiles, 1); assertEq(env.removedFiles[1], L.name)
 end)
 
@@ -683,7 +683,7 @@ test("leaving keeps a layout file that is the player's own", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L, origins = { [L.name] = "" } })
   env.tick(4, 0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#env.removedFiles, 0)
 end)
 
@@ -834,7 +834,7 @@ test("ending or leaving a round clears the last-seen route", function()
     env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
     assertEq(targetPaths(env), 1)
     if leave then
-      env.M.onBeamMPServerLeave()
+      env.engineHook("onBeamMPServerLeave")
     else
       env.fire("cnr_roundEnd", { reason = "cancelled" })
     end
@@ -966,7 +966,7 @@ test("the leaderboard bridge forwards requests and state with car names", functi
   env.fire("cnr_boardState", { filter = "west_coast_usa", runners = { { player = "Bob", survivedSeconds = 90, model = "pickup" } }, cops = {}, players = {} })
   local b = env.lastTrigger("CnRBoard")
   assertEq(b.runners[1].car, "Gavril Pickup")
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.lastTrigger("CnRBoard").filter, nil)
 end)
 
@@ -1754,7 +1754,7 @@ end
 
 test("a How to play left in the layout by an unclean exit is removed on leaving once opened", function()
   local L, env = withLeftoverHowTo()
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
 end)
 
@@ -1925,7 +1925,7 @@ test("leaving the server hides the HUD with one push", function()
   local env = bootClient({ files = { [HELP_FILE] = { seen = true } } })
   join(env)
   env.tick(0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.hud().visible, false)
   env.tick(1)
   assertEq(countHidden(env), 1)
@@ -2094,7 +2094,7 @@ test("the round end gives the player's sky back, a map change only forgets it", 
   env.fire("cnr_roundSetup", d); env.tick(5)
   local n = #env.sky.setStates
   assertEq(env.sky.locked, true)
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   assertEq(#env.sky.setStates, n)
   assertEq(env.sky.locked, false)
 end)
@@ -2117,7 +2117,7 @@ test("leaving the server mid-rain removes the rain at once", function()
   env.fire("cnr_roundSetup", d); env.tick(1)
   assertEq(env.sky.objects.cnr_precipitation ~= nil, true)
   assertEq(env.sky.objects.cnr_rain_sound ~= nil, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.sky.objects.cnr_precipitation, nil)
   assertEq(env.sky.objects.cnr_rain_sound, nil)
 end)
@@ -2262,7 +2262,7 @@ test("traffic is deleted at round end and on leaving, never when none was starte
   local leaving = bootClient()
   startCop(leaving)
   leaving.fire("cnr_trafficStart", { count = 3 })
-  leaving.M.onBeamMPServerLeave()
+  leaving.engineHook("onBeamMPServerLeave")
   assertEq(#trafficObjects(leaving), 0)
 end)
 
@@ -2339,7 +2339,7 @@ test("leaving the server shows the runner's name tag again", function()
   env.fire("cnr_runnerShown", { shown = false })
   env.tick(1.2)
   assertEq(env.mpVehicles["2-0"].hideNametag, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.mpVehicles["2-0"].hideNametag, nil)
 end)
 
@@ -2640,7 +2640,7 @@ test("the forecast reaches the HUD under the timer, with the helicopter hint whe
   assertEq(env.hud().status.forecast, nil)
   assertEq(env.hud().status.time ~= nil, true)
   env.fire("cnr_rules", { helicopter = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   chaseWith(env, rainToStorm())
   env.tick(1)
   assertEq(env.hud().status.forecast.text, "Forecast: a storm in 5-8 min"); assertEq(env.hud().status.forecast.heli, nil)
@@ -2788,7 +2788,7 @@ test("Hide on the lobby card is saved and a round shows in full", function()
   assertEq(env.hud().mode, "result")
   env.tick(11)
   assertEq(env.hud().mode, "lobby"); assertEq(env.hud().lobby.hudHidden, true)
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
   assertEq(env.hud().lobby.hudHidden, true)
@@ -3018,7 +3018,7 @@ end)
 test("leaving a server forgets its siren ban", function()
   local env = bootClient(SIREN_ON)
   env.fire("cnr_rules", { sirensAllowed = false })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   skyRound(env, nil)
   env.fire("cnr_release", {})
   env.tick(3)
@@ -3250,8 +3250,8 @@ test("the searchlight is gone after the round, a cancel, leaving, a map change a
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3298,8 +3298,8 @@ test("the sound plays at the helicopter and is gone after the round", function()
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3495,8 +3495,8 @@ test("the Pigeon van flies with the helicopter by day and night and is gone afte
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3900,7 +3900,7 @@ end
 
 test("a map change shows the runner's name tag again", function()
   local env = hiddenRunnerTag()
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   assertEq(env.mpVehicles["2-0"].hideNametag, nil)
 end)
 
@@ -3983,7 +3983,7 @@ test("leaving the server shows the cops to a runner again", function()
   local env = bootClient()
   runnerWithCops(env)
   assertEq(env.mpVehicles["3-0"].hideNametag, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.mpVehicles["3-0"].hideNametag, nil)
   assertEq(env.mpVehicles["4-0"].hideNametag, nil)
 end)
@@ -4212,7 +4212,7 @@ test("leaving the server forgets Sit out", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.fire("cnr_sitOut", { on = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.fire("cnr_lobby", { online = 2 })
   env.M.ui({ action = "hello" })
   env.fire("cnr_mode", { version = CNR_VERSION })
@@ -4507,7 +4507,7 @@ end)
 test("a pending hitch is forgotten on leave or when a restored vehicle disappears", function()
   for _, leave in ipairs({true, false}) do
     local env, placements = parkedTrailer()
-    if leave then env.M.onBeamMPServerLeave() else env.spawned[2].veh:delete() end
+    if leave then env.engineHook("onBeamMPServerLeave") else env.spawned[2].veh:delete() end
     MPVehicleGE.isOwn = function() return true end
     env.tick(1)
     assertEq(#placements, 0)
@@ -4626,7 +4626,7 @@ test("trailer restoration targets only its saved partner and stops on timeout, r
     assert(attempts > 0)
     if stop == "timeout" then env.tick(10, 1)
     elseif stop == "remove" then trailer:delete()
-    else env.M.onBeamMPServerLeave() end
+    else env.engineHook("onBeamMPServerLeave") end
     local finished = attempts
     latching = false
     env.tick(55, 1)
@@ -4689,7 +4689,7 @@ test("a map change, leaving or unloading drops the parked car and leaves nothing
         sky = { weather = "storm", driving = true, windDir = 0, windSeed = 7 } })
       env.tick(0.2)
       assertEq(env.actionFilter.cnr_locked, true); assertEq(env.sky.locked, true)
-      env.M[leave]()
+      if leave == "onExtensionUnloaded" then env.M.onExtensionUnloaded() else env.engineHook(leave) end
       assertEq(env.actionFilter.cnr_locked, false, leave)
       assertEq(env.sky.locked, false, leave)
       if leave ~= "onExtensionUnloaded" then
@@ -5216,7 +5216,7 @@ test("the panel knows you sit out, so it can offer watching the AI practise", fu
   env.fire("cnr_panelState", { phase = "idle" })
   assertEq(env.lastTrigger("CnRPanel").sitOut, nil)
   env.fire("cnr_sitOut", { on = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.fire("cnr_panelState", { phase = "idle" })
   assertEq(env.lastTrigger("CnRPanel").sitOut, nil)
 end)
@@ -5392,7 +5392,7 @@ test("the AI cars still spawn on New car, your car still comes back, and the gam
   withCamera(function()
     local env = bootClient()
     watchPractice(env)
-    env.M.onBeamMPServerLeave()
+    env.engineHook("onBeamMPServerLeave")
     core_vehicles.spawnNewVehicle("pickup", {})
     assertEq(#env.spawned, 4)
   end)
@@ -5754,8 +5754,8 @@ end)
 test("round result, leave, mission end and unload release the lightning scene", function()
   local exits = {
     function(env) env.fire("cnr_roundEnd", {reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2}) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for _, exit in ipairs(exits) do
@@ -6065,8 +6065,8 @@ end)
 test("light, emitter and pending thunder are discarded when their round or seed ends", function()
   local exits = {
     result = function(env) env.fire("cnr_roundEnd", {reason = "called", runnerId = 2}) end,
-    leave = function(env) env.M.onBeamMPServerLeave() end,
-    mission = function(env) env.M.onClientEndMission() end,
+    leave = function(env) env.engineHook("onBeamMPServerLeave") end,
+    mission = function(env) env.engineHook("onClientEndMission") end,
     unload = function(env) env.M.onExtensionUnloaded() end,
     unseeded = function(env) env.fire("cnr_sky", {weather = "thunderstorm"}) end,
     replacement = function(env) env.fire("cnr_sky", {weather = "clear", lightningSeed = 12}) end,
@@ -6796,7 +6796,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
       assertEq(advances, 1)
       setup(400)
       assertEq(advances, 2); assertEq(scans, 1)
-      env.M[exit]()
+      if exit == "onExtensionUnloaded" then env.M.onExtensionUnloaded() else env.engineHook(exit) end
       street.beginMissionIndex()
       assertEq(scans, 2, exit)
     end)

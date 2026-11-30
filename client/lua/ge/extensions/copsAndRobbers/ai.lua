@@ -80,16 +80,25 @@ local function startFlee(car)
   command(car, 'ai.setMode("flee")')
 end
 
-function M.remove()
-  for _, car in pairs(cars) do
+function M.detach()
+  local detached = cars
+  cars, aiOnly = {}, false
+  return detached
+end
+
+function M.removeCars(list)
+  for _, car in pairs(list) do
     local obj = car.gameId and getObjectByID(car.gameId)
     if obj then
       obj:queueLuaCommand('ai.setMode("disabled")')
       obj:delete()
     end
   end
-  cars = {}
-  aiOnly = false
+end
+
+function M.remove()
+  M.removeCars(cars)
+  M.detach()
 end
 
 local function spawnCar(model, config, a, pos, rot)

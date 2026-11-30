@@ -377,7 +377,7 @@ test("the game's own unload calls unloaded", function()
   setupRound(env, { weather = "rain" })
   assertEq(game.attached(), true)
   assertEq(conditions.weather(), "rain")
-  require("copsAndRobbers/ai").remove = failCleanup
+  require("copsAndRobbers/ai").removeCars = failCleanup
   extensions.unload("copsAndRobbers")
   assertEq(game.attached(), false)
   assertEq(conditions.weather(), nil)
@@ -569,7 +569,7 @@ for _, failedStep in ipairs({ "hiding.unload", "leaveServer" }) do
     if failedStep == "hiding.unload" then
       require("copsAndRobbers/hiding").unload = failCleanup
     else
-      require("copsAndRobbers/ai").remove = failCleanup
+      require("copsAndRobbers/ai").removeCars = failCleanup
     end
     extensions.unload("copsAndRobbers")
     if failedStep == "hiding.unload" then
@@ -594,7 +594,7 @@ test("a failed mission sky drop still resets the game panel and board", function
   local env = bootClient()
   env.manager.conditions.drop = failCleanup
   local errors = recordErrors("cnr")
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   assertEq(countResets(env, "CnRPanel"), 1)
   assertEq(countResets(env, "CnRBoard"), 1)
   assertEq(#errors, 1)
@@ -713,7 +713,7 @@ for _, hook in ipairs({ "onExtensionUnloaded", "onClientEndMission", "onBeamMPSe
     env.manager.conditions.drop = failCleanup
     env.manager.conditions.clearLightning = function() error("leaveServer lightning failure") end
     local errors = recordErrors("cnr")
-    env.M[hook]()
+    if hook == "onExtensionUnloaded" then env.M.onExtensionUnloaded() else env.engineHook(hook) end
     assertEq(#errors, hook == "onBeamMPServerLeave" and 1 or 2)
     if hook ~= "onBeamMPServerLeave" then assert(errors[1]:find("injected cleanup failure", 1, true)) end
     assert(errors[#errors]:find("leaveServer lightning failure", 1, true))
@@ -788,7 +788,7 @@ local function missionEndEffects(fixture, managerFirst)
     end
     first = #effects + 1
     local beforeWrites = #fake.setStates
-    local game = env.M.onClientEndMission
+    local game = env.M.onClientEndMission or function() end
     local manager = env.manager.onClientEndMission or function() end
     fake.endMission(managerFirst and { manager, game } or { game, manager })
     local writes = 0
@@ -892,7 +892,7 @@ local function interruptedStorm()
   assertEq(#state.awaiting, 1)
   assertEq(state.awaiting[1].event.id, 91816196)
   assert(state.cursor)
-  require("copsAndRobbers/ai").remove = failCleanup
+  require("copsAndRobbers/ai").removeCars = failCleanup
   local errors = recordErrors("cnr")
   env.endMission()
   assertEq(#errors, 1)
@@ -1044,7 +1044,7 @@ test("manager unload retries a failed immediate sky restore", function()
   setupRound(env, { time = "night", weather = "rain", driving = true })
   env.tick(4)
   assert(sky.locked and sky.objects.cnr_precipitation)
-  require("copsAndRobbers/ai").remove = failCleanup
+  require("copsAndRobbers/ai").removeCars = failCleanup
   local setState, attempts = core_environment.setState, 0
   core_environment.setState = function(...)
     attempts = attempts + 1
@@ -1245,3 +1245,218 @@ test("the recovery patch calls arcade", function()
   assert(patch:find('arcade.requestReset("road")', 1, true), "no road reset call")
   assertEq(patch:find("copsAndRobbers", 1, true), nil)
 end)
+
+local function bootWithHook(name, hook)
+  return bootClient({ beforeLoad = function()
+    local game = require("arcade").game
+    local attach = game.attach
+    game.attach = function(hooks)
+      hooks[name] = hook
+      attach(hooks)
+    end
+  end })
+end
+
+test("mission end calls the game's missionEnd, then the drop, then leave", function()
+  local order = {}
+  local env = bootWithHook("missionEnd", function() order[#order + 1] = "missionEnd" end)
+  assertEq(env.M.onClientEndMission, nil)
+  env.manager.conditions.drop = function() order[#order + 1] = "drop" end
+  require("arcade/streetLights").clear = function() order[#order + 1] = "streetLights" end
+  require("arcade/resets").add("spy", {
+    leave = function() order[#order + 1] = "leave" end,
+    reset = failCleanup,
+  })
+  env.engineHook("onClientEndMission")
+  assertEq(table.concat(order, ","), "missionEnd,drop,streetLights,leave")
+end)
+
+test("the manager's mission end leaves lightning alone", function()
+  local env = bootWithHook("missionEnd", function() end)
+  stormWithBolt(env)
+  local objects = env.sky.objects
+  assert(objects.cnr_lightning_flash and objects.cnr_thunder_1)
+  local live = {}
+  for _, name in ipairs(lightningLeft(objects)) do live[name] = objects[name] end
+  env.engineHook("onClientEndMission")
+  for name, object in pairs(live) do assertEq(objects[name], object, name) end
+end)
+
+test("pin: normal mission cleanup clears lightning", function()
+  local env = bootClient()
+  stormWithBolt(env)
+  env.engineHook("onClientEndMission")
+  assertEq(#lightningLeft(env.sky.objects), 0)
+end)
+
+test("server leave runs the condition reset after leave", function()
+  local env = bootWithHook("serverLeave", failCleanup)
+  assertEq(env.M.onBeamMPServerLeave, nil)
+  local saved = core_environment.getState()
+  setupRound(env, { time = "night", weather = "rain", driving = true })
+  env.tick(4)
+  assert(env.sky.objects.cnr_precipitation)
+  local order = {}
+  local resets = require("arcade/resets")
+  resets.add("cars", {
+    leave = function()
+      assert(env.sky.objects.cnr_precipitation)
+      order[#order + 1] = "cars"
+    end,
+    reset = failCleanup,
+  })
+  resets.add("tags", {
+    leave = function()
+      assert(env.sky.objects.cnr_precipitation)
+      order[#order + 1] = "tags"
+      failCleanup()
+    end,
+    reset = failCleanup,
+  })
+  local errors = recordErrors()
+  env.engineHook("onBeamMPServerLeave")
+  assertEq(table.concat(order, ","), "tags,cars")
+  assertEq(#errors, 2)
+  assert(errors[1]:find("serverLeave hook failed", 1, true))
+  assert(errors[2]:find("injected cleanup failure", 1, true))
+  assertEq(env.sky.objects.cnr_precipitation, nil)
+  assertSavedSky(core_environment.getState(), saved)
+end)
+
+test("a game that unloads itself runs the reset level once and calls no hook", function()
+  local calls = 0
+  local env = bootWithHook("active", function() calls = calls + 1 end)
+  local resets = 0
+  require("arcade/resets").add("spy", {
+    leave = failCleanup,
+    reset = function() resets = resets + 1 end,
+  })
+  local errors = recordErrors()
+  extensions.unload("copsAndRobbers")
+  assertEq(resets, 1)
+  assertEq(calls, 0)
+  assertEq(#errors, 0)
+  assertEq(require("arcade/game").attached(), false)
+end)
+
+test("endRound clears its round flags before any call", function()
+  for _, gate in ipairs({ "active", "spectating" }) do
+    local env = bootClient()
+    local game = require("arcade/game")
+    if gate == "active" then setupRound(env) else env.fire("cnr_spectate", { phase = "running" }) end
+    local ok, value = game.call(gate)
+    assert(ok and value == true)
+    require("copsAndRobbers/groundSight").configure = failCleanup
+    local ran, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
+    assert(not ran and tostring(err):find("injected cleanup failure", 1, true))
+    for _, name in ipairs({ "active", "spectating" }) do
+      local called, live = game.call(name)
+      assert(called)
+      assertEq(live, false, name)
+    end
+  end
+end)
+
+for _, placed in ipairs({ true, false }) do
+  test("pin: round end during prep unfreezes the round car " .. (placed and "after placement" or "pending placement"), function()
+    local env = bootClient()
+    env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "prep" })
+    if placed then env.tick(2) end
+    assertEq(env.lastSent("cnr_myVehicle") ~= nil, placed)
+    local car = getPlayerVehicle(0)
+    local before = #car.commands
+    assert(table.concat(car.commands, "\n"):find("controller.setFreeze(1)", 1, true))
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    assert(table.concat(car.commands, "\n", before + 1):find("controller.setFreeze(0)", 1, true))
+  end)
+end
+
+test("endRound detaches the AI records first", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  ai.setup({ model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  local car = assert(ai.objects()[1]).obj
+  local deletes = 0
+  car.delete = function() deletes = deletes + 1; failCleanup() end
+  local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
+  assert(not ok and tostring(err):find("injected cleanup failure", 1, true))
+  assertEq(deletes, 1)
+  assertEq(#ai.objects(), 0)
+  env.nextId = car:getID() - 1
+  local replacement = core_vehicles.spawnNewVehicle("pickup", { autoEnterVehicle = false })
+  assertEq(replacement:getID(), car:getID())
+  assertEq(#ai.tick(10), 0)
+  assertEq(#replacement.commands, 0)
+end)
+
+test("leaveServer disconnects the HUD even when endRound throws", function()
+  local env = bootClient()
+  setupRound(env)
+  local hud = require("copsAndRobbers/hudfeed")
+  local order = {}
+  hud.leave = function() order[#order + 1] = "leave" end
+  hud.connect = function(on)
+    assertEq(on, false)
+    order[#order + 1] = "disconnect"
+  end
+  require("copsAndRobbers/groundSight").configure = failCleanup
+  local errors = recordErrors("cnr")
+  env.engineHook("onBeamMPServerLeave")
+  assertEq(table.concat(order, ","), "leave,disconnect")
+  assertEq(#errors, 1)
+  assert(errors[1]:find("injected cleanup failure", 1, true))
+end)
+
+for _, role in ipairs({ "runner", "cop" }) do
+  test("a throwing mission-end cleanup brings no round back on the next map: " .. role, function()
+    local heliState
+    local env = bootClient({ beforeLoad = function()
+      local heli = require("copsAndRobbers/heli")
+      local new = heli.new
+      heli.new = function(...)
+        heliState = new(...)
+        return heliState
+      end
+    end })
+    env.fire("cnr_roundSetup", {
+      role = role, runnerId = role == "runner" and 1 or -1, model = "pickup", phase = role == "runner" and "prep" or "running",
+      evolving = true, config = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = { gear1 = 3.1 } },
+      heli = { phase = "searching", seconds = 100 }, sky = { time = "night" },
+    })
+    if role == "cop" then
+      env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "runner", name = "AI runner" } } })
+    end
+    env.tick(2)
+    assertEq(heliState.phase, "searching")
+    if role == "runner" then
+      local change = assert(env.lastSent("cnr_change"))
+      assertEq(#change.changes, 0)
+      local vehicles = require("copsAndRobbers/vehicles")
+      assertEq(vehicles.currentSetup().parts.pickup_engine, "v8")
+      env.liveParts.pickup_engine = "v8_60"
+      assertEq(vehicles.currentSetup().parts.pickup_engine, "v8_60")
+      assertEq(env.lastSent("cnr_change"), change)
+    else
+      assert(heliState.flight, "the cop's helicopter must be flying")
+    end
+    require("copsAndRobbers/groundSight").configure = failCleanup
+    local errors = recordErrors("cnr")
+    env.endMission()
+    assertEq(#errors, 1)
+    assert(errors[1]:find("injected cleanup failure", 1, true))
+    local effects = 0
+    local create = createObject
+    _G.createObject = function(...)
+      effects = effects + 1
+      return create(...)
+    end
+    local sent, triggers = #env.sent, #env.triggers
+    env.tick(10)
+    for i = sent + 1, #env.sent do assert(env.sent[i].ev ~= "cnr_change") end
+    for i = triggers + 1, #env.triggers do
+      local event = env.triggers[i]
+      assert(event.name ~= "CnRHud" or event.data.mode ~= "round")
+    end
+    assertEq(effects, 0)
+  end)
+end

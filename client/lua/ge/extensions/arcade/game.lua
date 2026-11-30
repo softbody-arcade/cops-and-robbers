@@ -1,9 +1,11 @@
 local clock = require("arcade/clock")
+local resets = require("arcade/resets")
 
 local M = { setClock = clock.set }
 local hooks
 
 function M.attach(gameHooks)
+  resets.reset()
   arcade.conditions.reset()
   clock.reset()
   hooks = gameHooks
@@ -14,6 +16,7 @@ function M.detach()
 end
 
 function M.unloaded()
+  resets.reset()
   arcade.conditions.reset()
   M.detach()
 end

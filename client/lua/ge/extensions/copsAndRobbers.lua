@@ -668,11 +668,18 @@ local function onState(data)
 end
 
 local function endRound(leaving)
-  local wasSpectating = spectating
-  spectating, parkingBystander, nextCarCleanup, pendingAISetup = false, false, nil, nil
+  local wasActive, wasRole, wasSpectating, wasFrozen = active, role, spectating, frozen
+  local roundId = pendingPlacement and pendingPlacement.gameId or personalCarId
+  active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
+  pendingAISetup, parkingBystander, nextCarCleanup = nil, false, nil
+  evolving, rebuildId = false, nil
+  buildBaselineAt, buildBaseline, lastChangeKey, lastChanges, lastChangeCheck = nil, nil, "", {}, 0
+  resetLockUntil, resetAllowed, serverResetAllowed = nil, false, false
+  pendingPlacement, personalCarId = nil, nil
   watchedId, sightMax, retiredCar = nil, 0, nil
+  local aiCars = ai.detach()
   groundSight.configure(0)
-  ai.remove()
+  ai.removeCars(aiCars)
   inputs.lockSpawns(false)
   if leaving then
     spectator.drop()
@@ -699,28 +706,23 @@ local function endRound(leaving)
   hiding.clear()
   hidingTarget = nil
   runnerShown = true
-  runnerOut = false
   local own = ownVehicle()
-  if active and role == "cop" and own then own:queueLuaCommand(LIGHTS_OFF) end
-  active = false
-  role = nil
-  statusActive = false
+  if wasActive and wasRole == "cop" and own then own:queueLuaCommand(LIGHTS_OFF) end
   infoParts = nil
   infoTag = nil
   infoSeenAt = nil
   spotted, nearestParts = nil, nil
   runnerId = nil
-  evolving = false
-  buildBaselineAt, buildBaseline, lastChangeKey, lastChanges = nil, nil, "", {}
   game.clearRoute()
   routeDrawn = false
   penaltyActive = false
   timerEnd = nil
   roundModel, roundConfig, roundColor = nil, nil, nil
-  if frozen then setFreeze(false) end
-  personalCarId = nil
-  pendingPlacement = nil
-  resetAllowed, serverResetAllowed, resetLockUntil = false, false, nil
+  if wasFrozen then
+    frozen = false
+    local veh = roundId and getObjectByID(roundId)
+    if veh then veh:queueLuaCommand("controller.setFreeze(0)") end
+  end
   lastPose = nil
   inputs.unlockAll()
 end
@@ -1174,16 +1176,31 @@ requestReset = function(kind)
   teleport(veh, pos, rot)
 end
 
+local function protectedCleanup(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then log("E", "cnr", tostring(err)) end
+end
+
 local function leaveServer()
-  endRound(true)
-  groundSight.leaveMission()
+  protectedCleanup(endRound, true)
+  protectedCleanup(groundSight.leaveMission)
   sirensAllowed, heliOn = true, false
-  hudfeed.clearResult()
-  hudfeed.leave()
-  hudfeed.connect(false)
-  apps.leave()
-  guihooks.trigger("CnRPanel", {})
-  guihooks.trigger("CnRBoard", {})
+  protectedCleanup(hudfeed.clearResult)
+  protectedCleanup(hudfeed.leave)
+  protectedCleanup(hudfeed.connect, false)
+  protectedCleanup(apps.leave)
+  protectedCleanup(guihooks.trigger, "CnRPanel", {})
+  protectedCleanup(guihooks.trigger, "CnRBoard", {})
+end
+
+local function missionEnd()
+  local m = manager()
+  if m then protectedCleanup(m.conditions.drop) end
+  protectedCleanup(leaveServer)
+end
+
+local function serverLeave()
+  protectedCleanup(leaveServer)
 end
 
 local registeredEvents = {}
@@ -1208,6 +1225,8 @@ local function attachGame(arcade)
     onSky = onSky,
     requestReset = requestReset,
     vehicleModes = vehicleModes,
+    missionEnd = missionEnd,
+    serverLeave = serverLeave,
   })
 end
 
@@ -1389,11 +1408,6 @@ local function clearGameModules()
   end
 end
 
-local function protectedCleanup(fn, ...)
-  local ok, err = pcall(fn, ...)
-  if not ok then log("E", "cnr", tostring(err)) end
-end
-
 M.onExtensionLoaded = onExtensionLoaded
 M.onExtensionUnloaded = function()
   if unloaded then return end
@@ -1408,12 +1422,6 @@ M.onExtensionUnloaded = function()
   local m = manager()
   if m and m.game then pcall(m.game.unloaded) end
 end
-M.onClientEndMission = function()
-  local m = manager()
-  if m then protectedCleanup(m.conditions.drop) end
-  protectedCleanup(leaveServer)
-end
-M.onBeamMPServerLeave = function() protectedCleanup(leaveServer) end
 M.onGameStateUpdate = function()
   apps.layoutChanged(clock)
 end
