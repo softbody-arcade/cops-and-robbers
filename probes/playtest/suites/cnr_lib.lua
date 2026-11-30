@@ -681,7 +681,7 @@ return function(helpers, areas)
     assert(type(s.panel.settings) == "table", "missing panel settings")
     s.saved, s.changed = s.panel.settings, {}
     s.static, s.sliding = grip()
-    local prefs = copsAndRobbers.prefs
+    local prefs = arcade and arcade.prefs and arcade.prefs.values()
     if not prefs and jsonReadFile then
       local ok, saved = pcall(jsonReadFile, "settings/cnr_settings.json")
       if ok and type(saved) == "table" then prefs = saved end
@@ -907,15 +907,16 @@ return function(helpers, areas)
     awaitStormEffects()
     run("unload arcade", "Unloading the arcade extension during the storm.", function(ctx)
       requireStorm(ctx)
-      local playerSettings = require("copsAndRobbers/playerSettings")
-      local ok, saved = pcall(jsonReadFile, playerSettings.FILE)
-      local current = playerSettings.load(ok and saved or nil)
+      local prefs = arcade.prefs
+      local current = prefs.values()
       ctx.state.reloadRoute = current.route
       local changed = current.route == "never" and "always" or "never"
       arcade.ui({action = "setting", key = "route", value = changed})
-      local readOk, written = pcall(jsonReadFile, playerSettings.FILE)
+      local readOk, written = pcall(jsonReadFile, prefs.FILE)
       assert(readOk and type(written) == "table" and written.route == changed, "could not save test route preference")
-      ctx.state.reloadPreferences = playerSettings.load(written)
+      local expected = {}
+      for key in pairs(current) do expected[key] = written[key] end
+      ctx.state.reloadPreferences = expected
       ctx.state.unloaded = true
       extensions.unload("arcade")
     end)

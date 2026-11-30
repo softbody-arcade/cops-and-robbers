@@ -1164,11 +1164,10 @@ assert(effectStep.poll(effectCtx), "continue when rain, bolt and thunder exist")
 do
   local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
   local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
-  local originalRequire, originalGame, originalUi = game.require, game.copsAndRobbers, game.arcade.ui
+  local originalPrefs, originalGame, originalUi = game.arcade.prefs, game.copsAndRobbers, game.arcade.ui
   local prefs = {lightning = false, hudHidden = true, route = "never"}
   local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
-  local settingsModule = {FILE = "prefs.json", load = function(raw) return raw end}
-  game.require = function(name) if name == "copsAndRobbers/playerSettings" then return settingsModule end return require(name) end
+  game.arcade.prefs = {FILE = "prefs.json", values = function() return prefs end}
   game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route} end
   game.copsAndRobbers = {onUpdate = function() return prefs end}
   game.arcade.ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end
@@ -1186,7 +1185,7 @@ do
   prefCtx.state.unloaded = nil
   steps.cleanup(prefCtx, true)
   assert(savedPrefs.route == "never", "cleanup restores the route preference")
-  game.require, game.copsAndRobbers, game.arcade.ui = originalRequire, originalGame, originalUi
+  game.arcade.prefs, game.copsAndRobbers, game.arcade.ui = originalPrefs, originalGame, originalUi
 end
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")

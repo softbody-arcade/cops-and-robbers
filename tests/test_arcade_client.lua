@@ -316,7 +316,7 @@ test("reset deletes live lightning before restoring the saved sky", function()
     }, true)
     c.startClock(0)
     c.update(5.01)
-    c.lightningStep(true)
+    c.lightningStep()
     assert(env.sky.objects.cnr_lightning_flash)
     local before = #lines
     c.reset()

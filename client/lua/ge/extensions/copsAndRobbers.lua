@@ -15,7 +15,6 @@ local nearby = require("copsAndRobbers/nearby")
 local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
-local playerSettings = require("copsAndRobbers/playerSettings")
 local ownLights = require("copsAndRobbers/ownLights")
 local spectator = require("copsAndRobbers/spectator")
 
@@ -76,7 +75,7 @@ local modesHoldUntil, lastModesCapture = 0, 0
 local requestReset
 local runnerObject
 local helpSeen = false
-local prefs = playerSettings.load(nil)
+local prefs
 local sirensAllowed = true
 local heliOn = false
 local routeDrawn = false
@@ -1140,7 +1139,7 @@ local function onUpdate(dtReal, dtSim)
   local runnerObj = (active and role == "cop" or spectating) and runnerObject() or nil
   local target = role == "runner" and ownVehicle() or runnerObj
   if active or spectating then
-    conditions.lightningStep(prefs.lightning ~= false)
+    conditions.lightningStep()
   end
   groundSight.update(clock, statusActive, roundVehicle, humanSightTarget)
   updateHiding(runnerObj)
@@ -1267,13 +1266,8 @@ local function ui(msg, changed)
     return
   end
   if action == "setting" then
-    if playerSettings.set(prefs, msg.key, msg.value) then
-      pcall(jsonWriteFile, playerSettings.FILE, prefs, true)
+    if changed then
       hudfeed.settings(prefs)
-      if msg.key == "lightning" and not prefs.lightning then
-        local m = manager()
-        if m and m.conditions then m.conditions.hideLightning() end
-      end
       if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
     end
   elseif action == "toggleApp" then
@@ -1336,8 +1330,14 @@ local function onExtensionLoaded()
   initHeli(arcade and arcade.world)
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
-  local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
-  prefs = playerSettings.load(readOk and savedPrefs or nil)
+  arcade.prefs.declare({
+    siren = { default = false },
+    beam = { default = true },
+    sound = { default = true },
+    model = { default = true },
+    route = { default = "sight", choices = { always = true, sight = true, never = true } },
+  })
+  prefs = arcade.prefs.values()
   hudfeed.settings(prefs)
   apps.refreshApps()
   apps.start(clock)

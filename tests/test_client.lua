@@ -2758,6 +2758,16 @@ test("a setting from the card is saved and shown", function()
   assertEq(next(env.written), nil)
 end)
 
+test("an unchanged setting still ends in the HUD push (pin)", function()
+  local env = bootClient()
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  env.tick(0.2)
+  env.triggers = {}
+  arcade.ui({ action = "setting", key = "siren", value = false })
+  assertEq(env.hud().settings.siren, false)
+  assertEq(env.written["settings/cnr_settings.json"], nil)
+end)
+
 test("saved settings load on start", function()
   local env = bootClient({ files = { ["settings/cnr_settings.json"] = { headlights = true } } })
   env.fire("cnr_mode", { version = CNR_VERSION })

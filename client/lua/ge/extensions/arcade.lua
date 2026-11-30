@@ -4,6 +4,7 @@ local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
 local clock = require("arcade/clock")
+local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
 local tags = require("arcade/tags")
 local resets = require("arcade/resets")
@@ -31,7 +32,7 @@ local conditions = {
   },
   roof = { new = roof.new, step = roof.step },
 }
-local M = { conditions = conditions, world = world, traffic = traffic, tags = tags }
+local M = { conditions = conditions, world = world, traffic = traffic, tags = tags, prefs = prefs }
 M.game = {
   attach = game.attach,
   detach = game.detach,
@@ -49,9 +50,9 @@ function conditions.update(dt)
   return sky.update(dt, lightning.hasVisualTail(lightningState))
 end
 
-function conditions.lightningStep(flashes)
+function conditions.lightningStep()
   local p, lo, hi, covered, intersectsStorm = sky.lightningFrame()
-  lightning.tick(lightningState, p, lo, hi, flashes, covered, intersectsStorm)
+  lightning.tick(lightningState, p, lo, hi, prefs.values().lightning ~= false, covered, intersectsStorm)
 end
 
 function conditions.hideLightning()
@@ -169,6 +170,7 @@ function M.onExtensionLoaded()
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end
+  prefs.load()
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
 end
@@ -210,7 +212,12 @@ end
 
 function M.ui(msg)
   if not game.attached() or type(msg) ~= "table" then return end
-  game.call("ui", msg, false)
+  local changed = false
+  if msg.action == "setting" then
+    changed = prefs.set(msg.key, msg.value)
+    if changed and msg.key == "lightning" and msg.value == false then conditions.hideLightning() end
+  end
+  game.call("ui", msg, changed)
 end
 
 function M.requestReset(kind)

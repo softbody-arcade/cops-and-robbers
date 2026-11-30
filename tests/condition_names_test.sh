@@ -12,7 +12,7 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod)\b"
+    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod)\b|^settings/cnr_settings\.json$"
 )
 allowed_object_names = re.compile(r"cnr_(?:lightning_bolt_(?:[0-9]+_[0-9]+)?|thunder_[0-9]*)")
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
@@ -82,6 +82,8 @@ with TemporaryDirectory() as directory:
         ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"; log("copsAndRobbers")', False, "game name beside the constant"),
         ("arcade.lua", """local text = 'local GAME_EXTENSION = "copsAndRobbers"'""", False, "game name in text"),
         ("sky.lua", 'log("cnr_sky", "cnr_skyExtra")', False, "unlisted cnr name beside allowed name"),
+        ("prefs.lua", 'local FILE = "settings/cnr_settings.json"', True, "settings file path"),
+        ("prefs.lua", 'local FILE = "settings/cnr_settings.json.bak"', False, "unlisted settings file path"),
         ("sky.lua", 'local s = "/art/sound/cnr/thunder_1.ogg"', True, "listed art path"),
         ("sky.lua", 'local s = "/art/sound/cnr/../../x/cnrSecret.lua"', False, "art path leaving its folder"),
         ("sky.lua", 'log("cnr_lightning_bolt_2_1", "cnr_thunder_1")', True, "generated object name literals"),
