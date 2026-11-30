@@ -90,7 +90,8 @@ local function worldChanges(source)
     elseif token.literal then
       local key = token.literal
       if globalWrites[key] and (
-          (value(i - 2) == "_G" and before == "[" and value(i + 1) == "]" and value(i + 2) == "=")
+          ((receiver == "_G" or resetHooks[receiver] == key)
+            and before == "[" and value(i + 1) == "]" and value(i + 2) == "=")
           or (value(i - 4) == "rawset" and value(i - 3) == "(" and receiver == "_G" and before == ",")
         ) then
         effect = key
@@ -134,6 +135,8 @@ local rejected = {
   "resetGameplay = handler",
   "rawset(_G, \"resetGameplay\", handler)",
   "spawn.teleportToLastRoad = handler",
+  "spawn['teleportToLastRoad'] = handler",
+  "freeroam_bigMapMode['teleportToPoi'] = handler",
   "freeroam_bigMapMode.teleportToPoi = handler",
   "_G.teleportToLastRoad = handler",
   "_G['teleportToPoi'] = handler",
