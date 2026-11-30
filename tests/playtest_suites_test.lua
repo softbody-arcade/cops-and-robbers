@@ -1313,7 +1313,12 @@ emit("cnr_notice", {msg = "first notice", tone = "warn"})
 emit("cnr_panelReply", {text = "later reply", tone = "info"})
 assert(start.poll(ctx) == "abort", "honor first matching message across both events even in the same frame")
 local roundCar, playerId = nil, 7
-local trafficStub = {roundCar = function(pid) assert(pid == tostring(playerId), "own server id") return roundCar end}
+local roundCarError
+local trafficStub = {roundCar = function(pid)
+  assert(pid == tostring(playerId), "own server id")
+  if roundCarError then error(roundCarError) end
+  return roundCar
+end}
 local ljEnv = setmetatable({MPConfig = {getNickname = function() return "Runner" end, getPlayerServerID = function() return playerId end},
   require = function(name) if name == "copsAndRobbers/traffic" then return trafficStub end return require(name) end},
   {__index = _G})
@@ -1370,6 +1375,7 @@ local function joiner(script)
     for _, item in ipairs(script) do
       if not fired[item] and c.t >= 100 + item.at then
         fired[item] = true
+        if item.clearOwnership then roundCar, roundCarError = nil, nil end
         listeners[item.event](item.data)
       end
     end
@@ -1387,6 +1393,26 @@ assert(signals.observed, "the late joiner signals observed after its check")
 
 results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(4, cars({"1-12", "7-14"}))}))
 assert(verdict(results, "spectates the running round") == "fail", "a delayed round car list that includes your car fails")
+
+results = runPart("you", joiner({at(1, MODE), at(1, cars({"1-12"})), at(2, spectate("running")), at(3, cars({"7-14"}))}))
+assert(verdict(results, "spectates the running round") == "fail", "an early round car list cannot hide the joiner's car on a later list")
+
+local clearedCars = at(2, cars({}))
+clearedCars.clearOwnership = true
+roundCar = "7-14"
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), clearedCars}))
+local spectateKind, spectateDetail = verdict(results, "spectates the running round")
+assert(spectateKind == "fail" and spectateDetail:find("owned a round car when", 1, true),
+  "owning a car at spectate fails even if a later list clears it")
+
+roundCarError = "traffic read failed"
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), clearedCars}))
+spectateKind, spectateDetail = verdict(results, "spectates the running round")
+assert(spectateKind == "fail" and spectateDetail:find("traffic read failed", 1, true),
+  "a failed ownership read at spectate fails even if a later read succeeds")
+
+results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(17, cars({"1-12", "2-13"}))}))
+assert(verdict(results, "spectates the running round") == "pass", "a car list arriving 16 s after spectate still passes")
 
 results = runPart("you", joiner({at(1, MODE), at(1, spectate("running"))}))
 assert(verdict(results, "spectates the running round") == "fail", "no round car list fails")
@@ -1424,7 +1450,7 @@ local SAVED = {catchHoldSeconds = 7, roundTimeLimitSeconds = 1800, runnerCountdo
 local function panel(opts)
   opts = opts or {}
   local state = {phase = "idle", settings = SAVED, players = {{name = "Runner"}, {name = "Cop"}}, can = {go = false}}
-  local observedAt
+  local waitingSince, observedAt
   local copLeaves = opts.copLeaves
   local function push(listeners) listeners.cnr_panelState(state) end
   return {
@@ -1432,6 +1458,7 @@ local function panel(opts)
       assert(event == "cnr_panel", "panel events only")
       if data.action == "open" then
         if copLeaves and observedAt then state.players = {{name = "Runner", role = "runner", state = "ready"}} end
+        if opts.copMissing and observedAt then state.players[2].state = "missing" end
         push(listeners)
       elseif data.action == "settings" then
         listeners.cnr_panelReply({id = data.id, ok = not (opts.refuse and data.id == "latejoin-settings"), text = "ok"})
@@ -1444,12 +1471,15 @@ local function panel(opts)
         state.phase = "running"
         push(listeners)
       elseif data.action == "command" and data.text == "stop" then
+        assert(observedAt and observedAt > waitingSince, "stop must follow a poll without the observed signal")
         state.phase = "idle"
         push(listeners)
       end
     end,
     signaled = function(who, name, c)
       if who == "you" and name == "observed" and c.step == "runner / wait until you observed" then
+        waitingSince = waitingSince or c.t
+        if c.t == waitingSince then return false end
         observedAt = observedAt or c.t
         return true
       end
@@ -1465,6 +1495,9 @@ local function commands(sends)
   end
   return table.concat(list, ",")
 end
+local joinRequest = lj[ljIndex("runner / join you")]
+assert(joinRequest.role == "runner" and joinRequest.kind == "join" and joinRequest.target == "you" and joinRequest.timeout == 360,
+  "the runner requests a join for you with a 360 s timeout")
 local runnerResults, runnerSignals, runnerCtx, runnerSends = runPart("runner", panel())
 assert(verdict(runnerResults, "round goes on undisturbed") == "pass", "the runner passes the round check with itself and a cop in a running round")
 assert(commands(runnerSends) == "settings latejoin-settings,start Runner,go,stop,settings latejoin-restore,close",
@@ -1474,6 +1507,9 @@ for _, row in ipairs(runnerSends) do if row.data.id == "latejoin-restore" then r
 assert(restore.catchHoldSeconds == 7 and restore.roundTimeLimitSeconds == 1800 and restore.runnerCountdownSeconds == 3
   and restore.headStartSeconds == 7, "the runner restores the original settings")
 assert(not runnerSignals["setup-failed"], "a good setup does not signal failure")
+
+runnerResults = runPart("runner", panel({copMissing = true}))
+assert(verdict(runnerResults, "round goes on undisturbed") == "pass", "a cop missing vehicle parts still counts in the round")
 
 runnerResults = runPart("runner", panel({copLeaves = true}))
 assert(verdict(runnerResults, "round goes on undisturbed") == "fail", "a round that lost its cop fails the round check")

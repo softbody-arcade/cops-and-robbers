@@ -2,7 +2,7 @@ local CHECK = "spectates the running round"
 local ROUND_CHECK = "round goes on undisturbed"
 local JOIN_WINDOW = 240
 local SPECTATE_WINDOW = 60
-local CARS_WINDOW = 15
+local CHECK_TIMEOUT = 315
 
 local function command(ctx, text)
   ctx.send("cnr_panel", {action = "command", text = text})
@@ -16,6 +16,10 @@ local function ownId()
   local pid = MPConfig and MPConfig.getPlayerServerID and MPConfig.getPlayerServerID()
   if pid == nil or tostring(pid) == "" or tonumber(pid) == nil or tonumber(pid) < 0 then return nil end
   return tostring(pid)
+end
+
+local function roundCar(pid)
+  return require("copsAndRobbers/traffic").roundCar(pid)
 end
 
 local function ownsIn(keys, pid)
@@ -34,8 +38,8 @@ end
 local function rolesIn(ctx)
   local runner, cops = nil, 0
   for _, row in ipairs(ctx.state.panel and ctx.state.panel.players or {}) do
-    if row.role == "runner" and row.state ~= "missing" then runner = row.name end
-    if row.role == "cop" and row.state ~= "missing" then cops = cops + 1 end
+    if row.role == "runner" then runner = row.name end
+    if row.role == "cop" then cops = cops + 1 end
   end
   return runner, cops
 end
@@ -99,9 +103,14 @@ return function(helpers)
       end)
       ctx.listen("cnr_spectate", function(data)
         if s.spectate then return end
-        s.spectate = {at = ctx.t, phase = type(data) == "table" and data.phase or nil}
+        local ok, owned = pcall(function()
+          return roundCar(assert(ownId(), "your server player ID is not available"))
+        end)
+        s.spectate = {at = ctx.t, phase = type(data) == "table" and data.phase or nil,
+          owns = ok and owned ~= nil, ownsError = not ok and tostring(owned) or nil}
       end)
       ctx.listen("cnr_roundCars", function(data)
+        if not s.spectate then return end
         local keys = type(data) == "table" and data.keys
         if type(keys) ~= "table" then return end
         s.cars = {at = ctx.t, keys = keys}
@@ -215,14 +224,16 @@ return function(helpers)
       return "fail", string.format("the spectate message came %.0f s after the join", s.spectate.at - s.joinedAt)
     end
     if s.spectate.phase ~= "running" then return "fail", "the spectate message was for phase " .. tostring(s.spectate.phase) end
+    if s.spectate.ownsError then return "fail", "could not read the round cars at spectate: " .. s.spectate.ownsError end
+    if s.spectate.owns then return "fail", "you owned a round car when the spectate message arrived" end
     if ownsIn(s.cars.keys, pid) then return "fail", "the round cars include a car of yours" end
-    local ok, owned = pcall(function() return require("copsAndRobbers/traffic").roundCar(pid) end)
+    local ok, owned = pcall(roundCar, pid)
     if not ok then return "fail", "could not read the round cars: " .. tostring(owned) end
     if owned ~= nil then return "fail", "you own a round car while spectating" end
     return "pass", string.format("spectate in phase running %.1f s after the join, no round car", s.spectate.at - s.joinedAt)
   end
-  poll("you", "check spectating", JOIN_WINDOW + SPECTATE_WINDOW + CARS_WINDOW,
-    "Checking that the server sent you a spectate message for the running round within a minute of your join, and that the round cars it sent include none of yours.",
+  poll("you", "check spectating", CHECK_TIMEOUT,
+    "Checking for a running-round spectate message within a minute of your join, then waiting until the check times out for a subsequent round car list with none of your cars.",
     function(ctx)
       local s = ctx.state
       if ctx.signaled("runner", "setup-failed") then
@@ -243,18 +254,16 @@ return function(helpers)
         end
         return
       end
-      if not s.cars then
-        if ctx.t - s.spectate.at > CARS_WINDOW then
-          ctx.fail(CHECK, "no round car list within " .. CARS_WINDOW .. " s of the spectate message")
-          return true
-        end
-        return
-      end
+      if not s.cars then return end
       local kind, detail = judge(ctx)
       ctx[kind](CHECK, detail)
       return true
     end, nil,
-    function(ctx) ctx.fail(CHECK, "the join, spectate message or round car list did not arrive in time") end)
+    function(ctx)
+      local s = ctx.state
+      local missing = not s.joinedAt and "join confirmation" or not s.spectate and "spectate message" or "round car list after spectate"
+      ctx.fail(CHECK, "no " .. missing .. " before the check timed out")
+    end)
 
   local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
   add(helpers.on("you", look), "Takes a screenshot of the spectator view for the agent to judge after the run.")
