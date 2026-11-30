@@ -57,7 +57,7 @@ end
 local function recoveryMessage(path, staged, held)
   return "pending station save: stop other writers and check " .. path .. "; restore from "
     .. held .. " if the primary is missing, or archive the displaced file if the primary exists; "
-    .. "remove " .. staged .. " after recovery"
+    .. "compare the primary with the complete staged data in " .. staged .. " before removing any recovery files"
 end
 
 function store.pendingConditional(path)
@@ -88,7 +88,11 @@ local function writeConditional(path, content, expected)
   local moveAttempted = false
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
-      if not moveAttempted then return true end
+      if not moveAttempted then
+        local _, readErr, code = store.read(path)
+        if code == 2 then return true end
+        return nil, readErr or "check the primary against the complete staged station file"
+      end
       local moved, readErr, code = store.read(held)
       if code == 2 then return true end
       if not moved then return nil, readErr end

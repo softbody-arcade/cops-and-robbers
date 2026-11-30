@@ -2428,6 +2428,30 @@ test("station discovery keeps a host edit made immediately after publication", f
   assertEq(displaced, original)
 end)
 
+test("partial first station publication retains the complete staged data", function()
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  local staged = path .. ".station-save"
+  local copy, intended = FS.Copy
+  FS.Copy = function(from, to)
+    if to == path then
+      intended = assert(readFileAt(from))
+      writeStationFixture(to, intended:sub(1, 8))
+      return false, "file too large"
+    end
+    return copy(from, to)
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local kept = readFileAt(staged)
+  local primary = readFileAt(path)
+  local logged = env.logHas(staged)
+  env.cleanup()
+  assert(intended and #intended > 8)
+  assertEq(primary, intended:sub(1, 8))
+  assertEq(kept, intended)
+  assertEq(logged, true)
+end)
+
 test("station startup reports interrupted replacement and discovery retains its files", function()
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
