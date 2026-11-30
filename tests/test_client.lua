@@ -6473,6 +6473,7 @@ for _, loss in ipairs({"destruction", "failed repaint", "pending disappearance"}
         env.M.onVehicleDestroyed(100)
       end
       env.player = env.addObject(100, vec3(10, 0, 0))
+      env.ownCars = { [env.player.id] = true }
       env.tick(2, 0.25)
       assertEq(env.lastSent("cnr_sight").seen, false)
       assertEq(#rays, before)
