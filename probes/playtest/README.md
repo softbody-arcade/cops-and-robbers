@@ -20,18 +20,23 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_all")
 |---|---|
 | `cnr_all` | Every area below, in this order, with the map change last |
 | `cnr_weather` | #73 extension loading, rain under a roof, rain, weather changes, rain cleanup, thunderstorm and lightning, prep sky |
-| `cnr_reload` | #73 mid-round reload of the extensions |
-| `cnr_rig` | #12 spectating and driving with a truck and trailer rig, with traffic |
+| `cnr_reload` | #73 storm unload, #110 preference compatibility and unload during a helicopter round with traffic |
+| `cnr_rig` | #12 spectating and driving with a truck and trailer rig, plus #110 return of both cars, the hitch and the seat |
 | `cnr_throttle` | #12 throttle hold until the cops are released |
-| `cnr_helicopter` | #12 helicopter at dusk |
-| `cnr_howtoplay` | #12 How to play layout |
+| `cnr_helicopter` | #12 helicopter at dusk, plus #110 model, light and sound cleanup |
+| `cnr_howtoplay` | #12 How to play layout, plus #110 first-join help, Close and placement across a rejoin |
 | `cnr_sight` | #12 daylight and night sight, each check in its own short round |
-| `cnr_night` | #12 night sight only: the dark spot (lamps off, then on) and the lit spot |
+| `cnr_night` | #12 dark and lit sight spots, plus #110 automatic headlights and the cop light bar |
+| `cnr_traffic` | #110 freeze before GO, release, headlights at night and cleanup for three traffic cars |
+| `cnr_locks` | #110 action filters, the bound Reset button and unlock after the round |
+| `cnr_cars` | #110 placement, freeze, paint, evolving rebuild, saved modes and explosion on catch |
 | `cnr_mapchange` | #73 mission cleanup after leaving for Gridmap; runs after the restore |
 
 `cnr_lib` is the shared code the suites above load; it is not a suite and refuses to run on its own. On West Coast USA the suites place your car (and the AI cars they need) at fixed spots, wait until everything stands still, and check what they can themselves, so you only look and listen: the daylight sight checks (look back at the runner, turn to the side, look at the runner behind an embankment; the suite reads the sight lines, and checks that the frozen AI stays put), rain under a garage roof and in the open (you answer whether the rain is quiet, then whether it comes back), and the helicopter at dusk (you start downtown next to the tallest tower with the AI runner 80 m ahead). Night sight asks nothing: the suite places a frozen AI cop at a distance where only lit or lamp-on sight can reach, toggles your headlights, and checks the cop's sight lines; under the street lamp the cop starts facing away and is then turned toward you. It records a SKIP when the computed ranges leave no such distance, when the line of sight is blocked, or when a check cannot start from out of sight. On West Coast USA the rig area first moves you into the right-hand lane of the drag strip and spawns the truck 25 m ahead of you; it then tries to couple the spawned trailer to the truck itself and gets you into the truck, then asks you to drive a little so the rig stands at an angle; only if the coupling does not happen within ten seconds does it ask you to hitch by hand. Either way the suite checks that truck and trailer stand at least 10 degrees apart before the round. On any other level the suites keep the old prompts and ask you to drive to a suitable spot.
 
 Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks; the rig area asks it first, and passes by itself when a car is present. The optional `cnrCopSightProbe` adds sight range readings. The map-change check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
+
+For the #110 checks, leave room for three traffic cars in BeamNG's vehicle limit. Have an evolving build available before running the cars area. The night area needs a cop car with a siren for the two light-bar states. In the How to play area, rejoin from the multiplayer menu without closing BeamNG so the suite can continue. Use a disposable layout or return the moved HUD to its previous position after the check.
 
 To run one area, use its suite name:
 
@@ -51,7 +56,11 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
 make playtest SUITE=cnr_110_gaps SHA=<reviewed 40-character commit>
 ```
 
-`cnr_110_gaps.clients.json` declares two roles: `first` is the maintainer's game, the runner; `second` is an extra guest client on the same machine, the cop who rejoins as a late joiner. On rejoin, its part resumes as soon as the `copsAndRobbers` extension loads, so it sees its own spectator entry. Every client runs the whole suite with its own `ctx.role`, and every step skips itself on the client it isn't for. The run fails when one of the required checks (1, 2, 3a, 3b and both lines of check 4) ends without a PASS or FAIL line.
+On builds with the step 3b manager services, the suite runs the release phase. First, both clients participate in a normal round to check the opposing name tags, inspect the minimap and check that the tags return. The second round follows the same rejoin and New car route as the baseline. The guest confirms cycling and return of the seat or free camera. Release check 12 repeats only gaps 2 and 3b. A completed re-pick with a recorded cleanup call and zero removal targets can pass 3b on the release build.
+
+On older builds, the suite runs the baseline checks below. Gaps 2 and 3b were confirmed. Gaps 1, 3a and 4 are tracked in #144, #145 and #146. [Baseline verdicts and decisions](https://github.com/softbody-arcade/cops-and-robbers/issues/110)
+
+`cnr_110_gaps.clients.json` declares two roles: `first` is the maintainer's game, the runner; `second` is an extra guest client on the same machine, the cop who rejoins as a late joiner. On rejoin, its part resumes as soon as the `copsAndRobbers` extension loads, so it sees its own spectator entry. Every client runs the whole suite with its own `ctx.role`, and every step skips itself on the client it isn't for. The baseline run requires a PASS or FAIL for checks 1, 2, 3a, 3b and both lines of check 4. The release run requires a verdict for each role's tag and minimap checks, the spectator prompt and both gap rechecks.
 
 `cnr_110_gaps` checks four cleanup gaps on the current code (light bar, seat, `isTraffic` and the recovery patch). Each check keeps one evidence record of its precondition and its observation. A PASS or a FAIL needs every item of that record as a value the suite really read: a reply from the same car, a count from `getOwnMap()`, a call that ran, an event received in a known order. Anything else (a missing API, a nil reading, an empty list, an unknown order, a call that returned early) gives a NOTE containing "inconclusive" with the reason, never a pass.
 

@@ -1,3 +1,64 @@
+local HELP_FILE = "settings/cnr_help_seen.json"
+local MODES_FILE = "/settings/cnr_vehicle_modes.json"
+local HELI_OBJECTS = {"cnr_heli_light", "cnr_heli_sound", "cnr_heli_van"}
+
+local function restoreFile(path, saved)
+  if saved.contents ~= nil then
+    writeFile(path, saved.contents)
+    assert(readFile(path) == saved.contents, "could not restore " .. path)
+  elseif FS:fileExists(path) then
+    FS:removeFile(path)
+    assert(not FS:fileExists(path), "could not remove " .. path)
+  end
+end
+
+local function backupFile(path)
+  local contents = readFile(path)
+  assert(contents ~= nil or not FS:fileExists(path), "could not read " .. path)
+  return {contents = contents}
+end
+
+local function legacyPreferences(decoded)
+  local prefs = {headlights = true, siren = false, beam = true, sound = true, model = true, lightning = true, hudHidden = false}
+  for key in pairs(prefs) do
+    if type(decoded[key]) == "boolean" then prefs[key] = decoded[key] end
+  end
+  local route = decoded.route
+  prefs.route = (route == "always" or route == "never") and route or "sight"
+  return prefs
+end
+
+local function trafficData()
+  return gameplay_traffic and gameplay_traffic.getTrafficData and gameplay_traffic.getTrafficData()
+end
+
+local function helicopterObjects(present, warm)
+  for _, name in ipairs(HELI_OBJECTS) do
+    if (scenetree.findObject(name) ~= nil) ~= present then return false end
+  end
+  return not warm or scenetree.findObject("cnr_heli_van_warm") == nil
+end
+
+local function blocked(action)
+  local filter = core_input_actionFilter
+  if filter and filter.isActionBlocked then return filter.isActionBlocked(action) == true end
+end
+
+local function unlocked()
+  local filter = core_input_actionFilter
+  if not (filter and filter.getGroup and filter.isActionBlocked) then return nil end
+  for _, group in ipairs({"cnr_locked", "cnr_parts", "cnr_lightbar", "cnr_resetKey"}) do
+    for _, action in ipairs(filter.getGroup(group) or {}) do
+      if blocked(action) then return false end
+    end
+  end
+  return true
+end
+
+local function observed(ctx, name, ok, detail)
+  if ok == nil then ctx.skip(name, detail) else ctx.check(name, ok, detail) end
+end
+
 local function command(ctx, text)
   ctx.send("cnr_panel", {action = "command", text = text})
 end
@@ -60,6 +121,14 @@ end
 
 local restoredRig, trailerOf
 
+local function restorePanel(saved)
+  if not saved.open then
+    arcade.apps.close("panel")
+  elseif not arcade.apps.isOpen("panel") then
+    arcade.ui({action = "toggleApp", name = "panel"})
+  end
+end
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -75,6 +144,8 @@ local function cleanup(ctx, continuing)
   undo("originalLog", function(fn) _G.log = fn end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
+  undo("helpBackup", function(saved) restoreFile(HELP_FILE, saved) end)
+  undo("vehicleProbe", function(previous) _G.cnrReleaseVehicleReading = previous.value end)
   undo("unloaded", function()
     extensions.load("arcade")
     require("copsAndRobbers/hudfeed").connect(true)
@@ -82,6 +153,11 @@ local function cleanup(ctx, continuing)
   end)
   undo("reloadRoute", function(value) arcade.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
+  undo("panelLayout", restorePanel)
+  undo("localSettings", function(values)
+    for key, value in pairs(values) do arcade.ui({action = "setting", key = key, value = value}) end
+  end)
+  undo("paintBackup", function(saved) arcade.ui({action = "color", hex = saved.hex}) end)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
   undo("sittingOut", function() sitOut(false) end)
@@ -90,6 +166,10 @@ local function cleanup(ctx, continuing)
     if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
+  undo("modesBackup", function(saved)
+    restoreFile(MODES_FILE, saved)
+    arcade.cars.load()
+  end)
   if not s.rigComplete then
     local tracked = false
     for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
@@ -439,7 +519,7 @@ end
 
 return function(helpers, areas)
   if type(areas) ~= "table" then
-    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_mapchange)", 0)
+    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_traffic, cnr_locks, cnr_cars, cnr_mapchange)", 0)
   end
   local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance, lastSightState = lastSightState}
   local group = "preflight"
@@ -709,6 +789,84 @@ return function(helpers, areas)
   end, false, true)
 
 
+  local function localSetting(ctx, key, value)
+    local s = ctx.state
+    s.localSettings = s.localSettings or {}
+    if s.localSettings[key] == nil then s.localSettings[key] = arcade.prefs.values()[key] end
+    arcade.ui({action = "setting", key = key, value = value})
+  end
+
+  local function vehicleRead(label, description, ids, expression, matches)
+    local token, replies, nextRead
+    poll(label, 15, description, function(ctx)
+      local targets = ids(ctx)
+      if ctx.elapsed() >= 14 then
+        local complete = targets and #targets > 0
+        for _, id in ipairs(targets or {}) do
+          if replies[id] == nil then complete = false end
+        end
+        if complete then ctx.check(label, false, "vehicle readings did not reach the expected state")
+        else ctx.skip(label, "required vehicles or vehicle Lua replies were unavailable") end
+        return true
+      end
+      if not targets or #targets == 0 then return end
+      local all = true
+      for _, id in ipairs(targets) do
+        if replies[id] == nil or not matches(replies[id], ctx) then all = false end
+      end
+      if all then ctx.pass(label, #targets .. " vehicle Lua replies matched") return true end
+      if ctx.t < nextRead then return end
+      nextRead = ctx.t + 0.5
+      for _, id in ipairs(targets) do
+        local object = be:getObjectByID(id)
+        if object then
+          local callback = string.format("if cnrReleaseVehicleReading then cnrReleaseVehicleReading(%q,%d,", token, id)
+          object:queueLuaCommand("local value = (" .. expression .. "); obj:queueGameEngineLua(" ..
+            string.format("%q", callback) .. " .. tostring(value) .. ' ) end')")
+        end
+      end
+    end, function(ctx)
+      token, replies, nextRead = tostring({}), {}, 0
+      if not ctx.state.vehicleProbe then ctx.state.vehicleProbe = {value = _G.cnrReleaseVehicleReading} end
+      _G.cnrReleaseVehicleReading = function(key, id, value)
+        if key == token then replies[id] = value end
+      end
+    end)
+  end
+
+  local function placedRoundCar(ctx)
+    local car = arcade.cars.roundCar()
+    return car and not arcade.cars.pending() and be:getObjectByID(car) and {car} or nil
+  end
+
+  local function trafficIds()
+    local ids = {}
+    for id, entry in pairs(trafficData() or {}) do
+      if entry.isAi and be:getObjectByID(id) then ids[#ids + 1] = id end
+    end
+    return ids
+  end
+
+  local function checkNoTraffic(ctx)
+    local data = trafficData()
+    if type(data) ~= "table" then return ctx.skip("traffic cleared", "gameplay_traffic.getTrafficData unavailable") end
+    ctx.check("traffic cleared", not next(data), "gameplay_traffic.getTrafficData")
+  end
+
+  local function waitHelicopter()
+    poll("helicopter objects live", 32, "Waiting up to 30 seconds for the helicopter light, sound and model to appear.", function(ctx)
+      if helicopterObjects(true) then
+        ctx.state.heliSeen = true
+        ctx.pass("helicopter objects live", table.concat(HELI_OBJECTS, ", "))
+        return true
+      end
+      if ctx.elapsed() >= 30 then
+        ctx.fail("helicopter objects live", "light, sound and model were not all present")
+        return true
+      end
+    end, function(ctx) ctx.state.heliSeen = nil end)
+  end
+
   local function requireStorm(ctx)
     local phase, weather = ctx.state.panel.phase, arcade.conditions.weather()
     assert(phase == "running" and weather == "thunderstorm",
@@ -914,8 +1072,7 @@ return function(helpers, areas)
       arcade.ui({action = "setting", key = "route", value = changed})
       local readOk, written = pcall(jsonReadFile, prefs.FILE)
       assert(readOk and type(written) == "table" and written.route == changed, "could not save test route preference")
-      local expected = {}
-      for key in pairs(current) do expected[key] = written[key] end
+      local expected = legacyPreferences(written)
       ctx.state.reloadPreferences = expected
       ctx.state.unloaded = true
       extensions.unload("arcade")
@@ -928,6 +1085,7 @@ return function(helpers, areas)
       checkDry(ctx, "grip after unload")
       checkEnvironment(ctx, "environment after unload")
       checkHandlers(ctx, false)
+
     end)
     ask("storm vanished", "Did the storm vanish cleanly, without errors on screen?", "Check that the storm disappeared without errors, then answer within five minutes.")
     run("reload arcade", "Reloading the arcade extension and reconnecting the HUD.", function(ctx)
@@ -942,23 +1100,15 @@ return function(helpers, areas)
     end)
     run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
       local live = arcade and arcade.prefs
-      local loadedPrefs, source
-      if live then
-        loadedPrefs, source = live.values(), "reloaded arcade preferences"
-      else
-        local ok, saved = pcall(jsonReadFile, "settings/cnr_settings.json")
-        if ok then loadedPrefs = saved end
-        source = "saved settings file"
-      end
+      if not live then return ctx.skip("local preferences kept after reload", "arcade preferences unavailable after reload") end
+      local loadedPrefs, source = live.values(), "reloaded arcade preferences versus the 2.18.0 loader"
       assert(type(loadedPrefs) == "table", "could not read preferences from " .. source)
       local expected, differences = ctx.state.reloadPreferences, {}
       for key, value in pairs(expected) do
         if loadedPrefs[key] ~= value then differences[#differences + 1] = key end
       end
-      if live then
-        for key in pairs(loadedPrefs) do
-          if expected[key] == nil then differences[#differences + 1] = key end
-        end
+      for key in pairs(loadedPrefs) do
+        if expected[key] == nil then differences[#differences + 1] = key end
       end
       table.sort(differences)
       ctx.check("local preferences kept after reload", #differences == 0,
@@ -975,6 +1125,98 @@ return function(helpers, areas)
     run("check player car after reload", "Checking for the known missing-car issue after the reload.", function(ctx)
       if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
     end)
+
+    group = "#110 reload"
+    run("enable helicopter effects", "Enabling the helicopter model, sound and beam for the unload check.", function(ctx)
+      for _, key in ipairs({"model", "sound", "beam"}) do localSetting(ctx, key, true) end
+      localSetting(ctx, "route", "always")
+    end)
+    settings({weather = "clear", weatherChanges = false, timeOfDay = "night", dayLength = "off",
+      helicopter = true, helicopterArrivalSeconds = 0, helicopterUpSeconds = 120, trafficPerPlayer = 3, trafficRunnerOnly = false})
+    practice("cop", false)
+    go()
+    waitHelicopter()
+    run("unload with helicopter and traffic", "Recording the chase effects and unloading arcade while the helicopter and traffic are active.", function(ctx)
+      local s, ai = ctx.state, {}
+      for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do ai[#ai + 1] = entry.obj:getID() end
+      local car = arcade.cars.roundCar()
+      local object = car and be:getObjectByID(car)
+      s.reloadRelease = {ai = ai, car = car, disposable = object and arcade.cars.isDisposable(object)}
+      local minimap = ui_apps_minimap_vehicles
+      local draw = minimap and minimap.drawOtherVehicles
+      if type(draw) == "function" then
+        local index = 1
+        while true do
+          local key, value = debug.getupvalue(draw, index)
+          if not key then break end
+          if key == "original" and type(value) == "function" then s.reloadRelease.minimap = value break end
+          index = index + 1
+        end
+      end
+      if helicopterObjects(true) and #trafficIds() > 0 then
+        ctx.pass("release unload setup", "helicopter and traffic were active at unload")
+      else
+        ctx.skip("release unload setup", "helicopter and traffic were not both active at unload")
+      end
+      s.unloaded = true
+      extensions.unload("arcade")
+    end)
+    wait(2, "cleanup settle", "Waiting two seconds for the engine to finish the unload cleanup.")
+    run("inspect effects after unload", "Checking the engine scene, action groups, traffic, tags, minimap and layout after unloading.", function(ctx)
+      local before = ctx.state.reloadRelease
+      ctx.check("extensions unloaded during helicopter round", not loaded("arcade") and not loaded("copsAndRobbers"))
+      remainingObjects(ctx, true)
+      checkNoTraffic(ctx)
+      observed(ctx, "action groups cleared on unload", unlocked(), "engine action filter")
+      local vehicles = MPVehicleGE and MPVehicleGE.getVehicles and MPVehicleGE.getVehicles()
+      local clean = type(vehicles) == "table" and true or nil
+      for _, entry in pairs(vehicles or {}) do if entry.hideNametag then clean = false end end
+      observed(ctx, "name tags cleared on unload", clean, "BeamMP vehicle entries")
+      local minimap = ui_apps_minimap_vehicles
+      if before.minimap and minimap then
+        ctx.check("minimap unwrapped on unload", minimap.drawOtherVehicles == before.minimap)
+      else
+        ctx.skip("minimap unwrapped on unload", "the wrapped minimap function was unavailable before unload")
+      end
+      local route = core_groundMarkers and core_groundMarkers.currentlyHasTarget
+      if route then ctx.check("route cleared on unload", not route())
+      else ctx.skip("route cleared on unload", "ground marker API unavailable") end
+      local layout = ui_appLayouts and ui_appLayouts.getCurrentLayout and ui_appLayouts.getCurrentLayout()
+      if layout and type(layout.apps) == "table" then
+        local autoPlaced = false
+        for _, app in ipairs(layout.apps) do
+          if app.settings and app.settings.cnrAutoPlaced then autoPlaced = true break end
+        end
+        ctx.check("auto-placed apps cleared on unload", not autoPlaced)
+      else
+        ctx.skip("auto-placed apps cleared on unload", "current app layout unavailable")
+      end
+      for _, id in ipairs(before.ai) do
+        ctx.check("AI car " .. id .. " cleared on unload", be:getObjectByID(id) == nil)
+      end
+      if before.disposable then
+        ctx.check("disposable round car removed on unload", be:getObjectByID(before.car) == nil)
+      end
+    end)
+    when(function(ctx) return ctx.state.reloadRelease and not ctx.state.reloadRelease.disposable end, function()
+      vehicleRead("round car released on unload", "Reading the surviving round car's freeze state, recovery patch and light bar.", function(ctx)
+        local id = ctx.state.reloadRelease.car
+        return id and be:getObjectByID(id) and {id} or nil
+      end, "electrics.values.freezeState == false and cnrOrig == nil and (electrics.values.lightbar or 0) == 0",
+        function(value) return value == true end)
+    end)
+    run("reload after helicopter", "Reloading arcade and verifying the game and event handlers returned.", function(ctx)
+      extensions.load("arcade")
+      assert(loaded("arcade") and loaded("copsAndRobbers"), "both extensions should reload")
+      ctx.state.unloaded = nil
+      checkHandlers(ctx, true)
+      require("copsAndRobbers/hudfeed").connect(true)
+    end)
+    finishRound("stop")
+    group = "#110 reloaded game"
+    practice("cop", true, "practice after helicopter reload")
+    go()
+    finishRound("end")
   end
 
   areas_.rig = function()
@@ -1084,6 +1326,19 @@ return function(helpers, areas)
       if ctx.t - ctx.state.coupledAt < 1 then return end
       ctx.state.coupledAt = nil
       ctx.pass("restored coupling", truck:getID() .. " -> " .. trailer:getID())
+      local towId, trailerId = truck:getID(), trailer:getID()
+      local couplers = core_vehicles.attachedCouplers
+      if type(couplers) == "table" then
+        local hitched = false
+        for _, pair in ipairs(couplers) do
+          if (pair[1] == towId and pair[2] == trailerId) or (pair[1] == trailerId and pair[2] == towId) then hitched = true end
+        end
+        ctx.check("restored rig engine hitch", hitched)
+      else
+        ctx.skip("restored rig engine hitch", "core_vehicles.attachedCouplers unavailable")
+      end
+      local seat = be:getPlayerVehicle(0)
+      ctx.check("restored rig seat", seat ~= nil and seat:getID() == towId)
       checkPose(ctx, "restored truck", truck, ctx.state.truckPose)
       checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
       return true
@@ -1189,8 +1444,11 @@ return function(helpers, areas)
     when(noSpots, function()
       ask("drive downtown", "Drive downtown, near a hillside, then Pass.", "Drive downtown near a hillside, then press Pass within five minutes.")
     end)
+    run("enable helicopter effects", "Enabling the helicopter light, sound and model.", function(ctx)
+      for _, key in ipairs({"beam", "sound", "model"}) do localSetting(ctx, key, true) end
+    end)
     settings({weather = "clear", timeOfDay = "sunset", dayLength = "fast", helicopter = true,
-      helicopterArrivalSeconds = 0, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 0, headStartSeconds = 0})
+      helicopterArrivalSeconds = 0, helicopterUpSeconds = 360, helicopterRefuelSeconds = 0, runnerCountdownSeconds = 0, headStartSeconds = 0})
     practice("cop", false)
     go()
     when(onSpots, function()
@@ -1200,14 +1458,95 @@ return function(helpers, areas)
         placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot}, {obj = aiRunner(), spot = spot, ahead = 80}})
       end)
     end)
+    waitHelicopter()
+    when(function(ctx) return ctx.state.heliSeen end, function()
+      ask("helicopter light sound and model", "Can you see the helicopter model and its light, and hear its rotor?", "Watch and listen to the helicopter and answer within five minutes.")
+    end)
     ask("roof and hillside clearance", "Chase toward the hillside and over roofs: does the helicopter clear roofs and slopes smoothly, then settle back?", "Chase near roofs and the hillside and answer about helicopter clearance within five minutes.")
     ask("searchlight at dusk", "At dusk, do the searchlight, glare and beam brighten together over about one second?", "Watch the helicopter searchlight at dusk and answer about its transition within five minutes.")
     ask("HUD readability", "Are the HUD and announcements readable, with no clipped text, and no invisible area swallowing clicks?", "Inspect the HUD and announcements and answer about readability and clicks within five minutes.")
     finishRound("stop")
+    run("helicopter cleanup", "Checking the light, sound emitter, model and warm-up object are gone.", function(ctx)
+      ctx.check("helicopter objects cleared", helicopterObjects(false, true))
+    end)
   end
 
   areas_.howtoplay = function()
     group = "#12 How to play"
+    run("reset help flag", "Saving the help flag and reloading arcade for a first-join check.", function(ctx)
+      local s = ctx.state
+      s.helpBackup = backupFile(HELP_FILE)
+      restoreFile(HELP_FILE, {})
+      s.unloaded = true
+      ctx.listen("cnr_mode", function() s.modeCount = (s.modeCount or 0) + 1 end)
+      extensions.unload("arcade")
+      extensions.load("arcade")
+      assert(loaded("arcade") and loaded("copsAndRobbers"), "could not reload the extensions")
+      s.unloaded = nil
+    end)
+    poll("first rejoin", 302, "Rejoin the multiplayer server without restarting BeamNG. Waiting up to five minutes for cnr_mode and the apps.", function(ctx)
+      local s = ctx.state
+      if (s.modeCount or 0) > 0 and arcade.apps.placed() and arcade.apps.isOpen("howto") then
+        s.helpFirst = true
+        ctx.check("apps placed on first join", arcade.apps.isOpen("hud") and arcade.apps.isOpen("announce"))
+        ctx.pass("How to play opens on first join")
+        return true
+      end
+      if ctx.elapsed() >= 300 then
+        if (s.modeCount or 0) > 0 and arcade.apps.placed() then
+          ctx.fail("How to play opens on first join", "cnr_mode arrived but the app did not open")
+        else
+          ctx.skip("first rejoin", "cnr_mode or the layout was unavailable")
+        end
+        return true
+      end
+    end)
+    when(function(ctx) return ctx.state.helpFirst end, function()
+      ask("close How to play", "Move the HUD and save its position. Then click Close on How to play. Did Close dismiss it?", "Move and save the HUD, then use the How to play Close button within five minutes.")
+      poll("second rejoin", 302, "Rejoin the same server again without restarting BeamNG. Waiting for the next cnr_mode and layout.", function(ctx)
+        local s = ctx.state
+        if not s.closedHelp then
+          ctx.skip("How to play opens only once", "Close did not save the help flag")
+          return true
+        end
+        if (s.modeCount or 0) > s.firstMode and arcade.apps.placed() then
+          s.helpRejoined = true
+          ctx.check("How to play opens only once", not arcade.apps.isOpen("howto") and arcade.apps.helpSeen())
+          return true
+        end
+        if ctx.elapsed() >= 300 then ctx.skip("second rejoin", "cnr_mode or the layout was unavailable") return true end
+      end, function(ctx)
+        ctx.state.firstMode = ctx.state.modeCount
+        ctx.state.closedHelp = arcade.apps.helpSeen() and not arcade.apps.isOpen("howto")
+      end)
+      when(function(ctx) return ctx.state.helpRejoined end, function()
+        ask("moved app after rejoin", "Is the HUD still in the saved position after rejoining?", "Compare the HUD position after rejoining and answer within five minutes.")
+      end)
+    end)
+    run("restore help flag", "Restoring the original How to play flag.", function(ctx)
+      restoreFile(HELP_FILE, ctx.state.helpBackup)
+      ctx.state.helpBackup = nil
+      ctx.send("cnr_panel", {action = "open"})
+    end)
+    poll("host panel ready", 12, "Opening the Host Panel and waiting up to ten seconds for its layout entry.", function(ctx)
+      if arcade.apps.isOpen("panel") then
+        ctx.state.closePanelReady = true
+        return true
+      end
+      if ctx.elapsed() >= 10 then ctx.skip("Host Panel Close", "the panel did not appear in the layout") return true end
+    end, function(ctx)
+      local open = arcade.apps.isOpen("panel")
+      ctx.state.panelLayout = {open = open}
+      if not open then arcade.ui({action = "toggleApp", name = "panel"}) end
+    end)
+    when(function(ctx) return ctx.state.closePanelReady end, function()
+      ask("Host Panel Close", "Click Close on the Host Panel. Did the panel disappear?", "Try the Host Panel's Close button and answer within five minutes.")
+    end)
+    run("restore panel and subscription", "Returning the Host Panel to its earlier state and reopening the suite's host subscription.", function(ctx)
+      restorePanel(ctx.state.panelLayout)
+      ctx.state.panelLayout = nil
+      ctx.send("cnr_panel", {action = "open"})
+    end)
     ask("saved layout", "In the BeamNG layout editor, enlarge the HUD and move and resize How to play. Save, close and reopen How to play: does it return to the saved rectangle?", "Resize and save the HUD layout, reopen How to play, and answer within ten minutes.", 600)
   end
 
@@ -1452,6 +1791,175 @@ return function(helpers, areas)
         watch("lit, lamps off: cop must see", "Waiting up to five seconds for the cop to see you under the street lamp.", true, "lit, lamps off: cop in sight")
       end)
     end)
+
+    group = "#110 night lights"
+    run("enable headlights and siren", "Enabling automatic headlights and the siren for a cop practice.", function(ctx)
+      localSetting(ctx, "headlights", true)
+      localSetting(ctx, "siren", true)
+    end)
+    settings({timeOfDay = "night", dayLength = "off", weather = "clear", weatherChanges = false, sirensAllowed = true})
+    practice("cop", false)
+    vehicleRead("cop headlights after placement", "Reading the placed cop car's headlights at night before GO.",
+      placedRoundCar, "electrics.values.lights_state", function(v) return v == 1 end)
+    local sirenSignal = "v.data.soundscape and v.data.soundscape.siren and electrics.values.lightbar or nil"
+    vehicleRead("cop light bar before release", "Reading the light bar in a cop car with a siren before release.", function(ctx)
+      local ids = placedRoundCar(ctx)
+      ctx.state.lightCar = ids
+      return ids
+    end, sirenSignal, function(v) return v == 1 end)
+    go()
+    vehicleRead("cop siren after release", "Reading the same siren-capable car after the cops are released.", function(ctx)
+      return ctx.state.releaseSeen and ctx.state.lightCar
+    end, sirenSignal, function(v) return v == 2 end)
+    finishRound("stop")
+    vehicleRead("cop light bar after round", "Reading the light bar on the same cop car after round end.", function(ctx)
+      return ctx.state.lightCar
+    end, sirenSignal, function(v) return v == 0 end)
+  end
+
+  areas_.traffic = function()
+    group = "#110 traffic"
+    settings({trafficPerPlayer = 3, trafficRunnerOnly = false, timeOfDay = "night", dayLength = "off", weather = "clear", weatherChanges = false})
+    practice("runner", false)
+    vehicleRead("traffic frozen before GO", "Reading the freeze state of three traffic cars before GO.", function(ctx)
+      local ids = trafficIds()
+      if #ids < 3 then return end
+      ctx.state.heldTraffic = ids
+      return ids
+    end, "electrics.values.freezeState", function(value) return value == true end)
+    when(function(ctx) return ctx.state.heldTraffic ~= nil end, function()
+      ask("traffic headlights", "Do the traffic cars have their headlights on?", "Look at the traffic in the night setup and answer within five minutes.")
+    end)
+    go()
+    vehicleRead("traffic unfrozen after GO", "Reading the same traffic cars after GO.", function(ctx)
+      return ctx.state.heldTraffic
+    end, "electrics.values.freezeState", function(value) return value == false end)
+    finishRound("stop")
+    run("traffic cleanup", "Checking that the engine traffic table is empty after the round.", checkNoTraffic)
+  end
+
+  areas_.locks = function()
+    group = "#110 locks"
+    practice("runner", false)
+    go()
+    awaitAI("cop", "Waiting up to 15 seconds for the chase to begin and the AI cops to be released.")
+    run("check action groups", "Reading the action filter during the chase.", function(ctx)
+      observed(ctx, "vehicle selection locked", blocked("vehicle_selector"), "engine action filter")
+      observed(ctx, "native reload locked", blocked("reload_vehicle"), "engine action filter")
+    end)
+    ask("reset through game rules", "Use your bound Reset button. Does it reset you under the game's reset rules, with the reset feedback in the HUD?", "Try the bound Reset button during the chase and answer within five minutes.")
+    finishRound("stop")
+    run("check action groups released", "Reading the action filter after the round.", function(ctx)
+      observed(ctx, "action groups released", unlocked(), "engine action filter")
+    end)
+  end
+
+  areas_.cars = function()
+    group = "#110 cars first round"
+    run("check existing build", "Checking for an existing evolving build to use in two practices.", function(ctx)
+      ctx.state.hasBuild = type(ctx.state.panel.build) == "table"
+      if not ctx.state.hasBuild then ctx.skip("evolving rebuild", "an existing evolving build is required") end
+      ctx.state.modesBackup = backupFile(MODES_FILE)
+    end)
+    settings(function(s)
+      return {carMode = s.hasBuild and "evolving" or "random", explodeOnCatch = true, catchHoldSeconds = 3,
+        helicopter = false, trafficPerPlayer = 0, weather = "clear", weatherChanges = false}
+    end)
+    practice("runner", false)
+    vehicleRead("round car placed and frozen", "Waiting for arcade to place the round car and reading its vehicle Lua freeze state.",
+      placedRoundCar, "electrics.values.freezeState", function(value) return value == true end)
+    run("change paint", "Saving your paint preference and sending a different colour through the HUD bridge.", function(ctx)
+      local setter = require("copsAndRobbers/hudfeed").color
+      local index = 1
+      while true do
+        local key, value = debug.getupvalue(setter, index)
+        if not key then ctx.skip("paint changes", "could not read the original paint preference") return end
+        if key == "color" then
+          ctx.state.paintBackup = {hex = value}
+          local hex = value and value:upper() == "#FF0088" and "#00CCFF" or "#FF0088"
+          arcade.ui({action = "color", hex = hex})
+          ctx.note("Test paint requested: " .. hex)
+          return
+        end
+        index = index + 1
+      end
+    end)
+    when(function(ctx) return ctx.state.paintBackup ~= nil end, function()
+      ask("paint changes", "Did your placed car visibly change to the test colour?", "Inspect the car's paint in preparation and answer within five minutes.")
+    end)
+    when(function(ctx) return ctx.state.hasBuild end, function()
+      poll("evolving rebuild", 62, "Applying the evolving build and waiting up to a minute for the rebuild and car placement.", function(ctx)
+        local s = ctx.state
+        if s.rebuild and s.panel.phase == "ready" and placedRoundCar(ctx) then
+          ctx.pass("evolving rebuild", "rebuild " .. tostring(s.rebuild))
+          return true
+        end
+        if ctx.elapsed() >= 60 then
+          ctx.skip("evolving rebuild", "no completed rebuild was observed")
+          return true
+        end
+      end, function(ctx)
+        ctx.listen("cnr_rebuild", function(data) ctx.state.rebuild = data.rebuild end)
+        arcade.ui({action = "apply"})
+      end)
+    end)
+    run("mark catch", "Listening for the car explosion on a real catch. Stay still after GO.", function(ctx)
+      ctx.listen("cnr_roundEnd", function(data) ctx.state.carRoundEnd = data end)
+      ctx.state.expectedRoundEnd = true
+    end)
+    go()
+    poll("vehicle modes saved", 22, "Waiting up to 20 seconds for a mode sample from the first practice car.", function(ctx)
+      local ids = placedRoundCar(ctx)
+      local car = ids and be:getObjectByID(ids[1])
+      local saved = jsonReadFile(MODES_FILE)
+      local model = car and car:getJBeamFilename()
+      if model and type(saved) == "table" and type(saved.byModel) == "table" and saved.byModel[model] then
+        ctx.state.modeModel = model
+        ctx.state.modeEntry = saved.byModel[model]
+        return true
+      end
+      if ctx.elapsed() >= 20 or ctx.state.carRoundEnd then
+        ctx.skip("vehicle modes saved", "no modes entry was available for the first round car")
+        return true
+      end
+    end)
+    poll("wait for catch", 242, "Stay still while the AI cops try to catch the runner, for up to four minutes.", function(ctx)
+      local ended = ctx.state.carRoundEnd
+      if ended and ended.reason == "caught" and ended.explode == true then
+        ctx.state.explosion = true
+      elseif ended or ctx.elapsed() >= 240 then
+        ctx.skip("explosion on catch", "a catch with explode enabled did not arrive")
+      else
+        return
+      end
+      return true
+    end)
+    when(function(ctx) return ctx.state.explosion end, function()
+      ask("explosion on catch", "Did the runner's car explode when caught?", "Answer based on the catch you just watched.")
+    end)
+    finishRound("stop")
+
+    group = "#110 cars second round"
+    practice("runner", false)
+    poll("vehicle modes kept across rounds", 32, "Waiting for the second placed car, then reading the modes file again.", function(ctx)
+      local s = ctx.state
+      if not s.modeModel then
+        ctx.skip("vehicle modes kept across rounds", "the first car had no recorded modes")
+        return true
+      end
+      local ids = placedRoundCar(ctx)
+      local car = ids and be:getObjectByID(ids[1])
+      if not car and ctx.elapsed() < 30 then return end
+      local saved = jsonReadFile(MODES_FILE)
+      local entry = type(saved) == "table" and type(saved.byModel) == "table" and saved.byModel[s.modeModel]
+      if car then
+        ctx.check("vehicle modes kept across rounds", entry ~= nil and serialize(entry) == serialize(s.modeEntry), s.modeModel)
+      else
+        ctx.skip("vehicle modes kept across rounds", "the second car was not placed")
+      end
+      return true
+    end)
+    finishRound("stop")
   end
 
   areas_.sight = function()

@@ -468,7 +468,7 @@ From a read-only inventory, not yet confirmed in game:
 |---|---|---|
 | 1. A runner's light-bar signal isn't cleared at round end | `endRound` sends `set_lightbar_signal(0)` only for a cop (`main:684`) | The runner's signal is forced to 0 every patch tick (`main:879-880`) and its keys are locked, so this may not happen |
 | 2. The seat isn't returned after camera cycling | Cycling enters other cars (`main:1117`); at round end the player is re-seated only by the first restored parked car (`spectator.lua:145`) | Happens only for a spectator with no own car to put back |
-| 3. `isTraffic` is written on the own car | `deleteTraffic` calls `setDynDataFieldbyName(..., "isTraffic", 0, "")` on the seated car from `getPlayerVehicle(0)`, whether it's the player's own or not (`traffic.lua:101-104`). It runs at traffic start and at stop | The write is deliberate for the own car (`docs/DEPENDENCIES.md`: it keeps a lobby traffic car reused as the round car from being deleted). The open question is a spectator seated in another player's car, who gets the write too. A fix, if needed, limits it to own cars |
+| 3. `isTraffic` is written on the own car | `deleteTraffic` calls `setDynDataFieldbyName(..., "isTraffic", 0, "")` on the seated car from `getPlayerVehicle(0)`, whether it's the player's own or not (`traffic.lua:101-104`). It runs at traffic start and at stop | The baseline tested the earlier assumption that an own lobby traffic car could be reused in a round. The code review found that round car selection excludes lobby traffic cars. The baseline confirmed that cleanup reached a spectator's foreign seat |
 | 4. The recovery patch isn't removed from other cars | The unpatch goes only to the seated car when the locks are released (`inputs.lua:186`) | Happens only if a patched own car survives a seat change |
 
 - **Checked in game first,** by the playtest suite `cnr_110_gaps` (see "In-game checks"). It runs on develop after #73 merges, before any code moves.
@@ -550,7 +550,9 @@ No new engine path is needed. The in-game checks confirm the assumptions this st
 - **Gap 3b.** Traffic cleanup calls `removeTraffic` and clears `isTraffic` on the seated car only when the local player owns it.
 - **The manager's safety net now also covers** traffic, parked cars, locks, tags, apps and the route, round cars, AI cars, headlights and the registry. Players see nothing unless the game's own cleanup fails.
 - **The manager ignores traffic, round-car and parking messages while no game is attached.** Today they reach no handler then either, since the game handles them.
-- **A cop's patched car that survives a seat change** gets its recovery patch removed and its light bar switched off at round end, but only if gap 4 is confirmed in game. Otherwise a normal round keeps today's behaviour, and only the manager's failure path undoes those cars.
+- **Gap 1** was inconclusive in the baseline playtest. The runner's light-bar input was blocked. [#144](https://github.com/softbody-arcade/cops-and-robbers/issues/144)
+- **Gap 3a** was inconclusive in the baseline playtest. The suite did not recognise the lobby traffic car. The code review found that round car selection excludes lobby traffic cars. [#145](https://github.com/softbody-arcade/cops-and-robbers/issues/145)
+- **Gap 4** was inconclusive in the baseline playtest. The cop's switch input was blocked, so the recovery patch could only be observed on the seated car. Normal round end keeps the seated-car cleanup. [#146](https://github.com/softbody-arcade/cops-and-robbers/issues/146)
 - **A failed game cleanup** now always ends in the manager's resets, including at server leave and when the game is unloaded by itself.
 - **A stale game left loaded** is unloaded before a fresh load.
 - **Unknown keys in `cnr_settings.json`** are kept instead of dropped. Only a hand-edited file notices this.
@@ -630,7 +632,7 @@ The checks:
 2. **Seat (two clients):**
    - **Setup:** the late joiner from the route above, with no own car to park, cycles to the runner's round car.
    - **Observation:** at the round's end, which car the late joiner sits in, or whether the free camera is on.
-3. **`isTraffic`.** The write is deliberate for the player's own car. A player who switched into a lobby traffic car gets that object reused as their round car, and the write keeps traffic cleanup from deleting it (`docs/DEPENDENCIES.md`, traffic). The questions are whether that protection holds, and whether the write reaches a car that isn't the player's own.
+3. **`isTraffic`.** The baseline investigated whether the own-car protection applied to a reused lobby traffic car and whether the write reached someone else's car. Task 2 found that the round car picker excludes lobby traffic.
    - **3a, the protection:**
      - **Setup:** a practice with traffic, in a lobby traffic car the player switched into. Lobby switching is off by default (`trafficEnableSwitching`), and the suite asks the human to turn it on.
      - **Observation:** the round car survives traffic start and stop.
@@ -648,7 +650,7 @@ Whenever a check can't confirm that it's reading the same car, or the state it s
 
 The plan gives the exact setups. The results go on #110.
 
-**`cnr_110`:** the release playtest, two clients, on the reviewed head. The suite runs on the maintainer's client and asks the human what the second client shows:
+**Release playtest.** run `cnr_all` and the release phase of `cnr_110_gaps` on the reviewed head. The release phase uses two clients and repeats baseline gaps 2 and 3b.
 1. **The mod loads:** `arcade` has loaded the game, every event reaches one handler, and the panel and HUD work.
 2. **Traffic:** it spawns held, is released at go, has its lights on at night, and is gone at round end.
 3. **Spectating,** in two parts:
@@ -657,20 +659,21 @@ The plan gives the exact setups. The results go on #110.
 4. **Name tags:** as runner, the cops' tags and minimap marks are hidden. As cop with the runner hidden, the runner's are hidden. All return at round end.
 5. **Locks and resets:** blocked actions stay blocked, the reset button resets through the game's rules, and everything is released at round end.
 6. **Cars:** placement, freeze, paint, a rebuild, vehicle modes kept across rounds, and the explosion on catch.
-7. **Headlights and the light bar:** auto headlights at night, a cop's lights and siren, and both off after the round.
+7. **Headlights and the light bar:** automatic low beam after placement at night, a cop's light bar during preparation, lights and siren after release, and the light bar off after the round.
 8. **The helicopter:** light, sound and model show in a helicopter round, and nothing is left at its end.
-9. **Apps:** placed on first load, a moved app keeps its place, How to play opens once, and the panel's Close works.
+9. **Apps:** placed on first load, a moved app keeps its place, How to play opens once, and the Host Panel's Close works.
 10. **Player settings:** a change persists across a rejoin, and the file still reads in the old version.
 11. **Reloading mid-round:** unload `arcade` during a helicopter round with traffic. Nothing from the list under "The safety net" remains, and the reload works.
 12. **The confirmed gaps** stay fixed.
 
-Two clients are needed for check 4 and the first part of check 3, through the route above. A two-client runner is arcade-base#43's. Until it exists, the suite asks the human at the second client.
+The two-client release phase first runs a normal round for check 4, then starts a fresh round for the late joiner in check 3 and the two confirmed gaps. Use the arcade-base multi-client runner.
 
 ## Where this differs from the authority
 
 - **Who drives the services in a round:** the base spec has the manager set things up for a round and undo them after. In 2.x the game drives them through the services (#73's decision 2), and the manager's resets are a safety net at its own points.
 - **Round end isn't a manager reset point** in 2.x, as in #73. Round end stays in the game's `endRound`.
 - **The apps' content** stays the game's until step 4.
+- **Release checks** follow the area split approved on #110. `cnr_all` includes the checks in the weather, traffic, rig, locks, cars, night, helicopter, How to play and reload areas. Name tags, late-joiner spectating and the confirmed gap rechecks run in the two-client release phase of `cnr_110_gaps`.
 - **Parked cars on a failure** are dropped, not put back, as today (#124).
 
 ## Choices left to the builder

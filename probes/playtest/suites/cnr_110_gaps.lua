@@ -24,6 +24,31 @@ local REQUIRED = {
   second = {"check 2 seat after the round", "check 3b removeTraffic targets"},
 }
 
+local RELEASE_REQUIRED = {
+  first = {"release / cop tags hidden", "release / cop minimap marks hidden", "release / cop tags cleared"},
+  second = {"release / runner tag hidden", "release / runner minimap mark hidden", "release / runner tag cleared",
+    "release / late spectator cycling and return", "check 12 gap 2 seat after the round", "check 12 gap 3b removeTraffic targets"},
+}
+
+local function service(key, legacy)
+  local manager = arcade
+  if manager and manager[key] then return manager[key] end
+  return require(legacy)
+end
+
+local function minimapCleared()
+  local minimap = ui_apps_minimap_vehicles
+  local draw = minimap and minimap.drawOtherVehicles
+  if type(draw) ~= "function" then return nil end
+  local index = 1
+  while true do
+    local name, value = debug.getupvalue(draw, index)
+    if not name then return true end
+    if name == "target" then return value == nil end
+    index = index + 1
+  end
+end
+
 local function role(ctx)
   return ctx.role == "second" and "second" or "first"
 end
@@ -103,7 +128,7 @@ end
 
 local function spectatorState()
   local state = {}
-  local ok, module = pcall(require, "copsAndRobbers/spectator")
+  local ok, module = pcall(service, "spectate", "copsAndRobbers/spectator")
   if not ok or type(module) ~= "table" then return state end
   if type(module.spot) == "function" then
     local read, pos = pcall(module.spot)
@@ -119,7 +144,7 @@ end
 local function roundCarOf(id)
   if id == nil then return nil, nil end
   local ok, owner, current, key = pcall(function()
-    local owners = require("copsAndRobbers/traffic").roundCarOwners()
+    local owners = service("traffic", "copsAndRobbers/traffic").roundCarOwners()
     for key, vehicle in pairs(MPVehicleGE.getVehicles()) do
       if tonumber(vehicle.gameVehicleID) == id then
         local who = tostring(key):match("^(%d+)%-")
@@ -165,7 +190,7 @@ local function noteRegistration(c, key)
 end
 
 local function currentRegistration(ctx, c)
-  local key = try(function() return require("copsAndRobbers/traffic").roundCarOwners()[myPid()] end)
+  local key = try(function() return service("traffic", "copsAndRobbers/traffic").roundCarOwners()[myPid()] end)
   if noteRegistration(c, key) then c.registeredAt = ctx.t end
 end
 
@@ -461,7 +486,7 @@ local function verdict2(w)
   return "inconclusive", detail .. "; neither a returned seat nor a seat in another player's car was read"
 end
 
-local function verdict3b(w)
+local function verdict3b(w, release)
   local repicks = findRepicks(w)
   if #repicks == 0 then return "inconclusive", "no confirmed New car re-pick (" .. REPICK .. ")" end
   local targets, seats, foreign, reasons = {}, {}, {}, {}
@@ -501,7 +526,7 @@ local function verdict3b(w)
   if #reasons > 0 then return "inconclusive", detail .. "; " .. table.concat(reasons, "; ") end
   local problem = watchProblem(w)
   if problem then return "inconclusive", problem end
-  if #targets == 0 then return "inconclusive", detail .. ", so nothing shows which cars the cleanup targets" end
+  if #targets == 0 and not release then return "inconclusive", detail .. ", so nothing shows which cars the cleanup targets" end
   return "pass", detail
 end
 
@@ -537,8 +562,12 @@ local function onSide(side, step)
   end
 end
 
-return function(helpers)
-  local steps = {cleanup = cleanup, required = REQUIRED}
+return function(helpers, release)
+  if release == nil then
+    local manager = rawget(_G, "arcade")
+    release = manager and manager.traffic and manager.spectate and manager.locks and manager.cars
+  end
+  local steps = {cleanup = cleanup, required = release and RELEASE_REQUIRED or REQUIRED}
   local switchStep = helpers.input("vehicle switch", "switch_next_vehicle")
   local lightBarStep = helpers.input("light-bar key", "toggle_lightbar_signal")
 
@@ -770,7 +799,7 @@ return function(helpers)
   local function recordRemovals(ctx, g)
     local traffic = gameplay_traffic
     local originalRemove = traffic and traffic.removeTraffic
-    local module = require("copsAndRobbers/traffic")
+    local module = service("traffic", "copsAndRobbers/traffic")
     local originalOwn = module.removeOwn
     local current
     g.removeCalls, g.cleanups = {}, {}
@@ -875,31 +904,151 @@ return function(helpers)
     end
   end
 
-  poll("first", "round / start", 120, "Waiting for the second client to load, then starting a normal round with you as the runner. The suite waits up to two minutes for preparation.", function(ctx)
-    local g = gap(ctx)
-    if not g.roundSent then
-      if phase(ctx) ~= "idle" or not (ctx.signaled and ctx.signaled("second", "in-game")) then return end
-      g.round = true
-      g.roundSent = true
-      command(ctx, "start " .. MPConfig.getNickname())
-      return
+  local function startNormal(name, label)
+    poll("first", name, 120, "Waiting for the second client to load, then starting a normal round with you as the runner. The suite waits up to two minutes for preparation.", function(ctx)
+      local g = gap(ctx)
+      if not g.roundSent then
+        if phase(ctx) ~= "idle" or not (ctx.signaled and ctx.signaled("second", "in-game")) then return end
+        g.round = true
+        g.roundSent = true
+        command(ctx, "start " .. MPConfig.getNickname())
+        return
+      end
+      local p = phase(ctx)
+      if p == "prep" or p == "ready" then
+        g.normalRound = true
+        g.normalFrom = seatedId()
+        ctx.pass("normal round start", "phase " .. p)
+        return true
+      end
+    end, function(ctx) gap(ctx).roundSent = false end, function(ctx)
+      local g = gap(ctx)
+      g.normal.unplaced = true
+      if ctx.signaled and ctx.signaled("second", "in-game") then
+        ctx.note(label .. " inconclusive: the normal round did not reach preparation")
+      else
+        ctx.note(label .. " inconclusive: the second client's in-game signal did not arrive within two minutes")
+      end
+    end)
+  end
+
+  if release then
+    local function tagRound()
+      settingsStep("release / tag settings", "Setting a short sight range so the cop starts out of sight of the runner.", function()
+        return {sightMaxMeters = 1, trafficPerPlayer = 0}
+      end)
+      for _, side in ipairs({"first", "second"}) do
+        act(side, "release / listen for tags on " .. side, "Listening for runner visibility and round end before the name tag round.", function(ctx)
+          local g = gap(ctx)
+          g.tags = {}
+          ctx.listen("cnr_roundSetup", function(data)
+            if not g.tags.ended then g.tags.runner = data.runnerId or data.runner end
+          end)
+          ctx.listen("cnr_runnerShown", function(data)
+            if not g.tags.ended then g.tags.runnerHidden = data.shown == false end
+          end)
+          ctx.listen("cnr_roundEnd", function() g.tags.ended = true end)
+        end)
+      end
+      startNormal("release / start name tag round", "check 4")
+      goStep("release / go for tags", "Starting the name tag round while both clients are still participants.", "normal", 0)
+      local function tagCheck(side, hidden, prompt, cleared, isRunner)
+        poll(side, hidden, 32, "Waiting up to 30 seconds for the other participant's tag to be hidden.", function(ctx)
+          local g = gap(ctx)
+          local traffic = arcade.traffic
+          local owners = try(traffic.roundCarOwners)
+          local vehicles = try(MPVehicleGE and MPVehicleGE.getVehicles)
+          local localPid = myPid()
+          local ready = isRunner and phase(ctx) == "running" or not isRunner and g.tags.runnerHidden
+          if ready and not g.tags.ended and type(owners) == "table" and type(vehicles) == "table" and localPid ~= nil then
+            local keys, allHidden = {}, true
+            for pid, key in pairs(owners) do
+              if tostring(pid) ~= tostring(localPid) and (isRunner or tostring(pid) == tostring(g.tags.runner)) then
+                local entry = vehicles[key]
+                if type(entry) == "table" then
+                  keys[key] = true
+                  if entry.hideNametag ~= true then allHidden = false end
+                end
+              end
+            end
+            if next(keys) then
+              g.tags.keys = keys
+              if allHidden then g.tags.hidden = true ctx.pass(hidden) return true end
+            end
+          end
+          if ctx.elapsed() >= 30 or g.tags.ended then
+            if g.tags.keys and not g.tags.ended then ctx.fail(hidden, "registered round vehicle still has a visible tag")
+            else ctx.skip(hidden, "the round vehicle or hidden-runner precondition was unavailable") end
+            return true
+          end
+        end)
+        local question = helpers.ask(prompt, isRunner and "Is the cop's minimap mark hidden?" or "Is the runner's minimap mark hidden?", 300)
+        local askPoll = question.poll
+        question.poll = function(ctx)
+          if not gap(ctx).tags.hidden or gap(ctx).tags.ended then
+            ctx.skip(prompt, "the name tag precondition was unavailable")
+            return true
+          end
+          if askPoll then return askPoll(ctx) end
+          return ctx.answer ~= nil
+        end
+        add(side, question, "Check the minimap on this client while the name tag is hidden and answer within five minutes.")
+        act(side, "release / tag inspection done on " .. side, "Signalling that this client finished the name tag inspection.", function(ctx)
+          signal(ctx, "inspected-tags")
+        end)
+        if isRunner then
+          poll("first", "release / wait for cop inspection", 340, "Giving the cop up to five minutes to inspect the minimap before ending the round.", function(ctx)
+            return ctx.signaled("second", "inspected-tags") or gap(ctx).tags.ended
+          end)
+          endStep("release tags", "Ending the name tag round before starting the late joiner round.", "normal")
+        end
+        poll(side, cleared, 42, "Waiting for round end, then checking that the previously hidden tags and minimap filtering have cleared.", function(ctx)
+          local tags = gap(ctx).tags
+          if tags.ended then
+            local vehicles = try(MPVehicleGE and MPVehicleGE.getVehicles)
+            if type(vehicles) == "table" and tags.hidden then
+              local checked = false
+              for key in pairs(tags.keys) do
+                local entry = vehicles[key]
+                if entry then
+                  checked = true
+                  if entry.hideNametag then
+                    if ctx.elapsed() >= 40 then ctx.fail(cleared, "the prior round car's tag stayed hidden") return true end
+                    return
+                  end
+                end
+              end
+              if checked then
+                local mapCleared = minimapCleared()
+                if mapCleared == true then ctx.pass(cleared) return true end
+                if ctx.elapsed() >= 40 then
+                  if mapCleared == false then ctx.fail(cleared, "the minimap still filters vehicles")
+                  else ctx.skip(cleared, "the minimap drawing function was unavailable") end
+                  return true
+                end
+              end
+            end
+          end
+          if ctx.elapsed() >= 40 then ctx.skip(cleared, "no previously hidden round car was readable after round end") return true end
+        end)
+      end
+      tagCheck("first", "release / cop tags hidden", "release / cop minimap marks hidden", "release / cop tags cleared", true)
+      tagCheck("second", "release / runner tag hidden", "release / runner minimap mark hidden", "release / runner tag cleared", false)
+      act("second", "release / tag round cleared", "Signalling that the cop finished checking tag cleanup.", function(ctx)
+        signal(ctx, "tag-round-cleared")
+      end)
+      poll("first", "release / wait for tag cleanup", 50, "Waiting for the cop to finish reading the tags after round end.", function(ctx)
+        return ctx.signaled("second", "tag-round-cleared")
+      end)
+      act("first", "release / reset round evidence", "Preparing a fresh normal round for the late joiner.", function(ctx)
+        local g = gap(ctx)
+        g.normal, g.normalRound = {}, nil
+      end)
     end
-    local p = phase(ctx)
-    if p == "prep" or p == "ready" then
-      g.normalRound = true
-      g.normalFrom = seatedId()
-      ctx.pass("normal round start", "phase " .. p)
-      return true
-    end
-  end, function(ctx) gap(ctx).roundSent = false end, function(ctx)
-    local g = gap(ctx)
-    g.normal.unplaced = true
-    if ctx.signaled and ctx.signaled("second", "in-game") then
-      ctx.note("check 2 and 3b inconclusive: the normal round did not reach preparation")
-    else
-      ctx.note("check 2 and 3b inconclusive: the second client's in-game signal did not arrive within two minutes")
-    end
-  end)
+    tagRound()
+  end
+
+  startNormal("round / start", "check 2 and 3b")
 
   local rejoin = helpers.request("round / rejoin the second client", "rejoin", "second",
     {resumeAt = "check 2 / install the watch"}, REJOIN_SECONDS)
@@ -1034,14 +1183,31 @@ return function(helpers)
   act("second", "check 2 / observe", "Checking where the late joiner sits after the round.", function(ctx)
     local w = gap(ctx).watch
     if type(w.events) ~= "table" then return ctx.note("check 2 inconclusive: this client never watched the round") end
-    report(ctx, "check 2 seat after the round", "check 2", verdict2(w))
+    report(ctx, release and "check 12 gap 2 seat after the round" or "check 2 seat after the round", "check 2", verdict2(w))
   end)
 
   act("second", "check 3b / observe", "Checking whether removeTraffic was called on another player's car in any confirmed re-pick.", function(ctx)
     local w = gap(ctx).watch
     if type(w.events) ~= "table" then return ctx.note("check 3b inconclusive: this client never watched the round") end
-    report(ctx, "check 3b removeTraffic targets", "check 3b", verdict3b(w))
+    report(ctx, release and "check 12 gap 3b removeTraffic targets" or "check 3b removeTraffic targets", "check 3b", verdict3b(w, release))
   end)
+
+  if release then
+    local question = helpers.ask("release / late spectator cycling and return",
+      "On the late-joining client, did vehicle cycling take you to the runner and did the game return your seat or free camera after the round?", 300)
+    local askPoll = question.poll
+    question.poll = function(ctx)
+      local w = gap(ctx).watch
+      if not (w.seatedRunner and w.after) then
+        ctx.skip(question.name, "the client did not establish the spectator setup and round end")
+        return true
+      end
+      if askPoll then return askPoll(ctx) end
+      return ctx.answer ~= nil
+    end
+    add("second", question, "Confirm what the second client showed during cycling and after round end.")
+    return steps
+  end
 
   practiceStep("check 1 / practice as runner", "Starting a runner practice and waiting up to 90 seconds for your placed round car.", "runner", "c1")
   goStep("check 1 / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c1", 0)
@@ -1134,7 +1300,7 @@ return function(helpers)
 
   act("first", "check 3a / record traffic start and stop", "Recording what traffic.start and traffic.stop really do on this client: the seat, whether your placed round car exists, and whether deleteVehicles and spawnTraffic ran.", function(ctx)
     local g = gap(ctx)
-    local module = require("copsAndRobbers/traffic")
+    local module = service("traffic", "copsAndRobbers/traffic")
     local originalStart, originalStop = module.start, module.stop
     local function observed(record, names, original, ...)
       local gt = gameplay_traffic

@@ -85,7 +85,7 @@ local function loadSuite(name, env, ...)
   return factory(helpers, ...)
 end
 
-local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
+local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
 local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
@@ -104,6 +104,7 @@ assert(not next(onDisk), "suite file not covered by the shape checks: " .. tostr
 
 for _, name in ipairs(suiteNames) do
   local plain = {assert = true, error = true, ipairs = true, type = true, tostring = true}
+  if name == "cnr_110_gaps" then plain.rawget, plain._G = true, true end
   local function unexpected(_, key)
     if plain[key] then return _G[key] end
     error(name .. " accessed global " .. key .. " while loading")
@@ -356,6 +357,7 @@ game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId 
 rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
   truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
+game.core_vehicles.attachedCouplers = {{101, 102, 0, 0}}
 local inspected = {}
 rigCtx.check = function(name) inspected[#inspected + 1] = name end
 rigCtx.pass = function(name) inspected[#inspected + 1] = name end
@@ -1165,7 +1167,7 @@ do
   local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
   local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
   local originalPrefs, originalUi, originalRead = game.arcade.prefs, game.arcade.ui, game.jsonReadFile
-  local prefs = {lightning = false, hudHidden = true, route = "never"}
+  local prefs = {headlights = true, siren = false, beam = true, sound = true, model = true, lightning = false, hudHidden = true, route = "never"}
   local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
   game.arcade.prefs = {FILE = "prefs.json", values = function() return prefs end}
   game.jsonReadFile = function(path)
@@ -1174,21 +1176,21 @@ do
   end
   game.arcade.ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end
   game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
-  local prefResult
+  local prefResult, prefSkipped
   local prefCtx = {state = {panel = {phase = "running"}}, t = 0, check = function(name, ok) assert(name == "local preferences kept after reload") prefResult = ok end,
-    fail = function(_, why) error(why) end, note = function() end}
+    fail = function(_, why) error(why) end, note = function() end, skip = function() prefSkipped = true end}
   reloadUnload.enter(prefCtx)
   assert(prefCtx.state.reloadRoute == "never" and savedPrefs.route == "always", "test a non-default route preference")
   prefCtx.state.unloaded = nil
   prefStep.enter(prefCtx)
   assert(prefResult == true, "compare loaded preferences with the saved file")
-  prefs = {lightning = false, hudHidden = false, route = "always"}
+  prefs.hudHidden = false
   prefStep.enter(prefCtx)
   assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")
   local manager = game.arcade
   game.arcade = nil
   prefStep.enter(prefCtx)
-  assert(prefResult == true, "fall back to the saved settings when arcade is absent")
+  assert(prefSkipped, "skip if no live preferences can be compared after reload")
   game.arcade = manager
   steps.cleanup(prefCtx, true)
   assert(savedPrefs.route == "never", "cleanup restores the route preference")
@@ -1485,8 +1487,8 @@ local function inconclusive(ctx, label, what)
   assert(#ctx.passes == 0, what .. ": an inconclusive check never passes")
 end
 
-local function newRun(world, name)
-  local suite = loadSuite("cnr_110_gaps", world.game)
+local function newRun(world, release)
+  local suite = loadSuite("cnr_110_gaps", world.game, release)
   local ctx = gapCtx()
   ctx.role = world.role
   gapStep(suite, "setup / client").enter(ctx)
@@ -2319,7 +2321,7 @@ local function watchRun(options)
   world.guardForeign = options.guardForeign
   if options.alreadySpectating then world.parkedFlag, world.seat = true, 76 end
   if options.mutate then options.mutate(world) end
-  local suite, ctx = newRun(world)
+  local suite, ctx = newRun(world, options.release)
   gapStep(suite, "check 2 / install the watch").enter(ctx)
   local traffic = world.game.gameplay_traffic
   local function spectate(phase, runnerId)
@@ -3089,6 +3091,50 @@ do
   end})
   drive(gapStep(suite, "check 3a / observe"), ctx)
   assert(#ctx.checks == 0 and hasNote(ctx, "check 3a inconclusive"), "a different registration between practice polls cannot pass")
+end
+
+do
+  local managerOnly = function(world)
+    world.game.arcade = {traffic = world.trafficModule, spectate = world.spectatorModule}
+    world.game.require = function(name) error("moved module requested: " .. name) end
+  end
+  local ctx = watchRun({release = true, guardForeign = true, mutate = managerOnly})
+  local result = byCheck(ctx)["check 12 gap 3b removeTraffic targets"]
+  assert(result and result.ok and result.detail:find("no removeTraffic call", 1, true),
+    "a confirmed release re-pick records the guarded no-removal path through the manager")
+  local foreign = watchRun({release = true, mutate = managerOnly})
+  assert(byCheck(foreign)["check 12 gap 3b removeTraffic targets"].ok == false,
+    "the release verdict still fails if the cleanup targets the other player's car")
+
+  local world = gapWorld("second")
+  managerOnly(world)
+  local release = loadSuite("cnr_110_gaps", world.game, true)
+  local reruns = {}
+  for _, check in ipairs(release.required.second) do
+    if check:match("^check 12") then reruns[#reruns + 1] = check end
+  end
+  assert(#reruns == 2 and reruns[1]:match("gap 2 ") and reruns[2]:match("gap 3b "),
+    "release requires precisely the confirmed gaps")
+  local ctx = gapCtx()
+  ctx.role = "second"
+  gapStep(release, "check 2 / install the watch").enter(ctx)
+  assert(ctx.state.gap.cleanups and ctx.state.gap.watch.start, "manager services supply the 3b recorder and spectator sample")
+  release.cleanup(ctx)
+end
+
+do
+  local loaded, restored, help = false, nil, nil
+  local env = setmetatable({
+    extensions = {load = function(name) assert(name == "arcade") loaded = true end},
+    require = function() return {connect = function() end} end,
+    arcade = {ui = function(msg) restored = msg.value end},
+    writeFile = function(_, value) help = value end, readFile = function() return help end,
+  }, {__index = _G})
+  local ctx = {state = {unloaded = true, reloadRoute = "never", helpBackup = {contents = "original"}},
+    note = function() end, fail = function(_, why) error(why) end}
+  loadSuite("cnr_reload", env).cleanup(ctx)
+  assert(loaded and restored == "never", "aborted unload reloads arcade before restoring route")
+  assert(help == "original", "aborted How to play check restores the help flag")
 end
 
 print("playtest suite shapes and regressions passed")
