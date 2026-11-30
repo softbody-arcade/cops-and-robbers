@@ -50,6 +50,125 @@ test("an edited layout counts as removed", function()
   assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
 end)
 
+test("a renamed mod layout keeps its user file after a failed removal", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
+  layouts.disk[layouts.name].title = "BeamMP"
+  placeApps(env)
+  FS.removeFile = function() error("file is busy") end
+  service(env).leave()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+  layouts.disk[layouts.name].title = "My BeamMP layout"
+  local removals = 0
+  FS.removeFile = function()
+    removals = removals + 1
+    layouts.disk[layouts.name] = nil
+    return 0
+  end
+  require("arcade/resets").reset()
+  assertEq(removals, 0)
+  assertEq(layouts.disk[layouts.name].title, "My BeamMP layout")
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a negative file removal result stays pending", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
+  placeApps(env)
+  local remove = FS.removeFile
+  FS.removeFile = function() return -1 end
+  service(env).leave()
+  assertEq(#env.removedFiles, 0)
+  FS.removeFile = remove
+  require("arcade/resets").reset()
+  assertEq(env.removedFiles[1], layouts.name)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a file removal reporting success without deleting the copy stays pending", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
+  placeApps(env)
+  local remove = FS.removeFile
+  FS.removeFile = function() return 0 end
+  service(env).leave()
+  assertEq(#env.removedFiles, 0)
+  FS.removeFile = remove
+  require("arcade/resets").reset()
+  assertEq(env.removedFiles[1], layouts.name)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a stock reset returning the filename without deleting the copy stays pending", function()
+  local layouts = fakeLayouts()
+  local current = layouts.api.getCurrentLayout
+  layouts.api.getCurrentLayout = function()
+    local layout = current()
+    layout.userFileExists = FS:fileExists(layout.filename)
+    return layout
+  end
+  local env = bootClient({ layouts = layouts, files = {
+    ["/settings/ui_apps/originalLayouts/beammp.uilayout.json"] = { apps = {} },
+  } })
+  local copyPresent = false
+  local exists, save = FS.fileExists, layouts.api.saveLayout
+  FS.fileExists = function(self, name)
+    if name == layouts.name then return copyPresent end
+    return exists(self, name)
+  end
+  layouts.api.saveLayout = function(layout)
+    if layout.filename == layouts.name then copyPresent = true end
+    return save(layout)
+  end
+  placeApps(env)
+  layouts.api.resetLayout = function(name) return name end
+  service(env).leave()
+  assertEq(copyPresent, true)
+  layouts.api.resetLayout = function(name)
+    if name == layouts.name then copyPresent = false end
+    return name
+  end
+  require("arcade/resets").reset()
+  assertEq(copyPresent, false)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a thrown layout enumeration is logged and retried at reset", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local available = layouts.api.getAvailableLayouts
+  local errors = {}
+  log = function(level, tag, msg)
+    if level == "E" and tag == "arcade" then errors[#errors + 1] = msg end
+  end
+  layouts.api.getAvailableLayouts = function() error("layout list is busy") end
+  service(env).leave()
+  assertEq(#layouts.disk[layouts.name].apps, 2)
+  assert(table.concat(errors, "\n"):find("layout list is busy", 1, true))
+  assert(#require("arcade/apps").pending() > 0)
+  layouts.api.getAvailableLayouts = available
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("retry removes the moved auto-placed HUD and keeps a manual HUD", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local save = layouts.api.saveLayout
+  layouts.api.saveLayout = function() error("layout is busy") end
+  service(env).leave()
+  local apps = layouts.disk[layouts.name].apps
+  apps[1].placement.left = "26%"
+  apps[#apps + 1] = { appName = "copsAndRobbersHud", placement = { left = "32%" } }
+  layouts.api.saveLayout = save
+  require("arcade/resets").reset()
+  apps = layouts.disk[layouts.name].apps
+  assertEq(#apps, 1)
+  assertEq(apps[1].appName, "copsAndRobbersHud")
+  assertEq(apps[1].placement.left, "32%")
+end)
+
 test("a failed user-file removal stays pending", function()
   local layouts = fakeLayouts()
   local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
@@ -160,26 +279,17 @@ test("apps reset also clears its timestamps", function()
   env.manager.game.setClock(100)
   apps.update()
   assertEq(apps.placed(), true)
-  env.engineHook("onGameStateUpdate", {})
-  require("arcade/resets").reset()
   env.manager.game.setClock(0)
-  env.engineHook("onWorldReadyState", 2)
-  env.manager.game.setClock(3)
-  apps.update()
-  assertEq(apps.placed(), true)
-  env.manager.game.setClock(100)
-  apps.update()
   env.engineHook("onGameStateUpdate", {})
   require("arcade/resets").reset()
-  env.manager.game.setClock(97)
+  env.manager.game.setClock(-2)
   env.engineHook("onWorldReadyState", 2)
-  env.manager.game.setClock(100)
+  env.manager.game.setClock(1)
   apps.update()
-  local layouts = env.layouts
-  layouts.current = layouts.other
-  env.manager.game.setClock(101)
+  assertEq(apps.placed(), false, "an old layout change must not force placement")
+  env.manager.game.setClock(2)
   apps.update()
-  assertEq(#layouts.disk[layouts.other].apps, 0)
+  assertEq(apps.placed(), true, "the placement interval should start at reset")
 end)
 
 test("apps leave and reset are idle when nothing is held", function()
@@ -198,7 +308,7 @@ test("apps leave is idle after the game's normal cleanup", function()
     env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "running" })
     env.fire("cnr_roundEnd", { reason = "called", runnerId = 1 })
     assertEq(#layouts.disk[layouts.name].apps, 2)
-    env.serverLeave()
+    assert(require("arcade/game").call("serverLeave"))
     assertEq(#layouts.disk[layouts.name].apps, 0)
     assertIdle(lines, apps.leave)
   end })

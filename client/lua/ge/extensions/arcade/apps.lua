@@ -20,13 +20,14 @@ local ORDER = { "hud", "announce", "howto", "panel", "board" }
 local PLACEMENT_INTERVAL = 2
 local PLACED_INTERVAL = 10
 local LAYOUT_SETTLE_SECONDS = 0.5
-local USER_LAYOUTS, ORIGINAL_LAYOUTS = "/settings/ui_apps/layouts/", "/settings/ui_apps/originalLayouts/"
+local USER_LAYOUTS = "/settings/ui_apps/layouts/"
 local PLACEMENT_DELAY = 3
 local PLACEMENTS_FILE = "settings/cnr_app_placements.json"
 local HELP_FILE = "settings/cnr_help_seen.json"
 local helpSeen = false
 local routeDrawn = false
 local pending = {}
+local pendingScan
 local savedPlacements
 
 local group = placement.group()
@@ -55,6 +56,13 @@ local function savePlacements()
   pcall(jsonWriteFile, PLACEMENTS_FILE, savedPlacements, true)
 end
 
+local function fromMod(filename)
+  if type(filename) ~= "string" or not FS.getFileOriginInfo then return false end
+  local ok, origin = pcall(FS.getFileOriginInfo, FS, filename)
+  local archive = ok and type(origin) == "table" and origin.archivePath
+  return type(archive) == "string" and archive ~= ""
+end
+
 local function placementEnv(name)
   local api = layoutsApi()
   if not api or not api.getCurrentLayout or not api.saveLayout
@@ -66,25 +74,15 @@ local function placementEnv(name)
     savedPlacements = savedPlacements and not APPS[name].sticky and savedPlacements[name],
     savePlacements = savePlacements,
     appExists = FS:fileExists(APPS[name].files[1]),
-    readLayout = function(filename)
-      local data = readJson(filename)
-      if data then data.filename = filename end
-      return data
-    end,
-    readOriginal = function(filename)
-      if type(filename) ~= "string" or filename:sub(1, #USER_LAYOUTS) ~= USER_LAYOUTS then return nil end
-      return readJson(ORIGINAL_LAYOUTS .. filename:sub(#USER_LAYOUTS + 1))
-    end,
-    fromMod = function(filename)
-      if type(filename) ~= "string" or not FS.getFileOriginInfo then return false end
-      local ok, origin = pcall(FS.getFileOriginInfo, FS, filename)
-      local archive = ok and type(origin) == "table" and origin.archivePath
-      return type(archive) == "string" and archive ~= ""
+    readLayout = readJson,
+    fromMod = fromMod,
+    copyGone = function(filename, kind)
+      return not FS:fileExists(filename) or (kind == "removeUserFile" and fromMod(filename))
     end,
     removeUserFile = function(filename)
       if type(filename) == "string" and filename:sub(1, #USER_LAYOUTS) == USER_LAYOUTS then
         local ok, result = pcall(FS.removeFile, FS, filename)
-        return ok and result ~= false
+        return ok and result == 0
       end
       return false
     end,
@@ -97,7 +95,13 @@ end
 
 local function leaveApp(state, env, closeLayout)
   local ok, operations = pcall(placement.leave, state, env, closeLayout)
-  if ok then keepPending(operations) end
+  if ok then
+    keepPending(operations)
+  else
+    local converted, message = pcall(tostring, operations)
+    log("E", "arcade", "could not scan layouts: " .. (converted and type(message) == "string" and message or "(error object could not be converted)"))
+  end
+  return ok
 end
 
 local function tickApp(name)
@@ -205,7 +209,11 @@ function M.clearRoute()
 end
 
 function M.pending()
-  return pending
+  if not pendingScan then return pending end
+  local operations = {}
+  for i, operation in ipairs(pending) do operations[i] = operation end
+  operations[#operations + 1] = pendingScan
+  return operations
 end
 
 local function retryPending()
@@ -230,30 +238,33 @@ end
 function M.leave()
   retryPending()
   if loadedAt then
-    loadedAt = nil
-    placed = false
+    local scanned = true
     for _, name in ipairs(ORDER) do
       local state = states[name]
       local env = placementEnv(name)
-      if env then leaveApp(state, env) end
-      state.active = false
-    end
-    local deferred = {}
-    local count = #pending
-    for i = 1, count do
-      local operation = pending[i]
-      local layout = operation.layout
-      if operation.kind == "remove" and not deferred[layout] then
-        deferred[layout] = true
-        if group.createdCopy[layout] then
-          pending[#pending + 1] = { kind = "resetCopy", layout = layout }
-        end
-        if group.hidMod[layout] then
-          pending[#pending + 1] = { kind = "removeUserFile", layout = layout, data = group.hidMod[layout] }
-        end
+      if env then
+        if not leaveApp(state, env) then scanned = false end
+      elseif pendingScan then
+        scanned = false
+      else
+        state.active = false
       end
     end
-    group.createdCopy, group.hidMod = {}, {}
+    if scanned then
+      loadedAt, placed, pendingScan = nil, false, nil
+      local count = #pending
+      for i = 1, count do
+        local operation = pending[i]
+        local copy = group.copies[operation.layout]
+        if operation.kind == "remove" and copy then
+          pending[#pending + 1] = copy
+          group.copies[operation.layout] = nil
+        end
+      end
+      group.copies = {}
+    else
+      pendingScan = { kind = "scan", layout = "list" }
+    end
   end
   if routeDrawn then M.clearRoute() end
 end
@@ -267,7 +278,7 @@ function M.update()
   local now = clock.now()
   local interval = placed and PLACED_INTERVAL or PLACEMENT_INTERVAL
   local due = now - lastPlacementCheck >= interval or (forcedCheckAt and now >= forcedCheckAt)
-  if loadedAt and now - loadedAt >= PLACEMENT_DELAY and due then
+  if loadedAt and not pendingScan and now - loadedAt >= PLACEMENT_DELAY and due then
     lastPlacementCheck = now
     forcedCheckAt = nil
     local all = true

@@ -33,7 +33,7 @@ end
 function fakeLayouts()
   local name = "/settings/ui_apps/layouts/beammp.uilayout.json"
   local other = "/settings/ui_apps/layouts/alternate.uilayout.json"
-  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name }
+  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name, userCopies = {} }
   L.api = {
     getCurrentLayout = function() return { filename = L.current, apps = L.disk[L.current].apps, userFileExists = true } end,
     setCurrentLayout = function() end,
@@ -41,7 +41,10 @@ function fakeLayouts()
       return { { filename = name, apps = L.disk[name].apps }, { filename = other, apps = L.disk[other].apps } }
     end,
     saveLayout = function(layout)
-      L.disk[layout.filename].apps = layout.apps
+      L.userCopies[layout.filename] = true
+      local persisted = deepcopy(layout)
+      persisted.filename = nil
+      L.disk[layout.filename] = persisted
       local last = layout.apps[#layout.apps]
       if last then L.added[#L.added + 1] = last.placement end
       return true
@@ -332,12 +335,22 @@ function bootClient(opts)
   }
   installExtensions(env)
   _G.FS = {
-    fileExists = function() return true end,
+    fileExists = function(_, path)
+      if opts.layouts and opts.layouts.disk[path] then
+        return opts.layouts.userCopies[path] == true or (opts.origins or {})[path] ~= nil
+      end
+      return true
+    end,
     removeFile = function(_, path)
       env.removedFiles[#env.removedFiles + 1] = path
       env.files[path] = nil
+      if opts.layouts then opts.layouts.userCopies[path] = nil end
+      return 0
     end,
-    getFileOriginInfo = function(_, path) return { archivePath = (opts.origins or {})[path] } end,
+    getFileOriginInfo = function(_, path)
+      if opts.layouts and opts.layouts.userCopies[path] then return {} end
+      return { archivePath = (opts.origins or {})[path] }
+    end,
   }
   env.files = deepcopy(opts.gameFiles or {})
   env.materials = {}
@@ -441,7 +454,12 @@ function bootClient(opts)
     _G.freeroam_bigMapMode = { teleportToPoi = function() end }
     _G.core_groundMarkers = { setPath = function(path) env.route = path end }
     _G.ui_apps_minimap_vehicles = { drawOtherVehicles = function() end }
-    if opts.layouts then opts.layouts.api.resetLayout = opts.layouts.api.resetLayout or function() end end
+    if opts.layouts then
+      opts.layouts.api.resetLayout = opts.layouts.api.resetLayout or function(name)
+        opts.layouts.userCopies[name] = nil
+        return name
+      end
+    end
     env.directories = {}
     function FS.findFiles(_, dir, pattern)
       local lua = "^" .. pattern:gsub("[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"):gsub("%*", ".*") .. "$"
