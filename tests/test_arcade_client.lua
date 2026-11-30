@@ -331,7 +331,7 @@ test("reset deletes live lightning before restoring the saved sky", function()
 end)
 
 local gameEvents = {
-  "cnr_planStart", "cnr_pickVehicle", "cnr_roundSetup", "cnr_spectate", "cnr_parkBystanderCars",
+  "cnr_planStart", "cnr_pickVehicle", "cnr_roundSetup", "cnr_spectate",
   "cnr_release", "cnr_heli", "cnr_countdown", "cnr_runnerGo", "cnr_paint", "cnr_penalty", "cnr_setupAI",
   "cnr_runnerShown", "cnr_notice", "cnr_top", "cnr_autoNext",
   "cnr_mode", "cnr_rules", "cnr_lobby", "cnr_myColor", "cnr_sitOut", "cnr_lastSeen", "cnr_nearestCop",
@@ -339,7 +339,7 @@ local gameEvents = {
   "cnr_state", "cnr_roundEnd", "cnr_requestStations", "cnr_boardState", "cnr_panelState", "cnr_stationList",
   "cnr_panelReply",
 }
-local managerEvents = { "cnr_sky", "cnr_lightningPositions", "cnr_lightningClock", "cnr_trafficStart", "cnr_roundCars" }
+local managerEvents = { "cnr_sky", "cnr_lightningPositions", "cnr_lightningClock", "cnr_trafficStart", "cnr_roundCars", "cnr_parkBystanderCars" }
 
 local function assertHandlers(env, count, checkSources)
   for source, events in pairs({ copsAndRobbers = gameEvents, arcade = managerEvents }) do
@@ -1318,11 +1318,8 @@ local function bootWithHook(name, hook)
 end
 
 local vehicleCallbacks = {
-  { "onVehicleSpawned", "vehicleSpawned", 201 },
-  { "onBeforeVehicleReplaced", "vehicleReplaced", 202 },
   { "onVehicleDestroyed", "vehicleDestroyed", 203 },
   { "onVehicleResetted", "vehicleResetted", 204 },
-  { "onVehicleCycleSwitchPerformedByUser", "vehicleCycled", -1, 0, 205 },
 }
 
 test("each engine vehicle callback reaches the game once through arcade", function()
@@ -1345,9 +1342,15 @@ test("without hooks the callbacks change nothing", function()
   env.manager.game.detach()
   local errors = recordErrors()
   local sent, triggers, spawned = #env.sent, #env.triggers, #env.spawned
-  for _, callback in ipairs(vehicleCallbacks) do
+  for _, callback in ipairs({
+    { "onVehicleSpawned", 201 },
+    { "onBeforeVehicleReplaced", 202 },
+    { "onVehicleDestroyed", 203 },
+    { "onVehicleResetted", 204 },
+    { "onVehicleCycleSwitchPerformedByUser", -1, 0, 205 },
+  }) do
     assertEq(type(env.manager[callback[1]]), "function", callback[1])
-    env.engineHook(callback[1], table.unpack(callback, 3))
+    env.engineHook(callback[1], table.unpack(callback, 2))
   end
   assertEq(#env.sent, sent)
   assertEq(#env.triggers, triggers)

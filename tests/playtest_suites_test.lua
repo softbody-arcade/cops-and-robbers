@@ -187,13 +187,13 @@ do
   local function addHandler(event, source)
     eventTriggers[event] = {{source = source}}
   end
-  for event in ([[planStart pickVehicle roundSetup spectate parkBystanderCars release heli countdown runnerGo
+  for event in ([[planStart pickVehicle roundSetup spectate release heli countdown runnerGo
     paint penalty setupAI runnerShown notice top autoNext mode rules lobby myColor sitOut lastSeen nearestCop
     spotted requestSetup rebuild applied queued penaltyEnd state roundEnd requestStations boardState panelState
     stationList panelReply]]):gmatch("%S+") do
     addHandler("cnr_" .. event, "copsAndRobbers")
   end
-  for _, event in ipairs({"sky", "lightningPositions", "lightningClock", "trafficStart", "roundCars"}) do
+  for _, event in ipairs({"sky", "lightningPositions", "lightningClock", "trafficStart", "roundCars", "parkBystanderCars"}) do
     addHandler("cnr_" .. event, "arcade")
   end
   local env = setmetatable({

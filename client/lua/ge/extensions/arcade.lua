@@ -8,11 +8,13 @@ local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
 local tags = require("arcade/tags")
 local locks = require("arcade/locks")
+local spectate = require("arcade/spectate")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
 
 resets.add("tags", tags)
+resets.add("spectate", spectate)
 resets.add("world", world)
 resets.add("traffic", traffic)
 resets.add("locks", locks)
@@ -35,7 +37,7 @@ local conditions = {
   roof = { new = roof.new, step = roof.step },
 }
 local M = {
-  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks,
+  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate,
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
 M.game = {
@@ -172,6 +174,7 @@ function M.onExtensionLoaded()
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart)
     registerEvent("cnr_roundCars", onRoundCars)
+    registerEvent("cnr_parkBystanderCars", spectate.onParkBystanderCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end
@@ -194,16 +197,17 @@ function M.onBeamMPServerLeave()
 end
 
 function M.onVehicleSpawned(id)
-  game.call("vehicleSpawned", id)
+  spectate.vehicleSpawned(id)
 end
 
 function M.onBeforeVehicleReplaced(id)
-  game.call("vehicleReplaced", id)
+  spectate.forgetVehicle(id)
   locks.forget(id)
   world.vehicleGone(id)
 end
 
 function M.onVehicleDestroyed(id)
+  spectate.forgetVehicle(id)
   game.call("vehicleDestroyed", id)
   locks.forget(id)
   world.vehicleGone(id)
@@ -214,7 +218,15 @@ function M.onVehicleResetted(id)
 end
 
 function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
-  game.call("vehicleCycled", dir, player, vehId)
+  if (player or 0) ~= 0 then return end
+  local spectatingOK, spectating = game.call("spectating")
+  if not spectatingOK or spectating ~= true then return end
+  local ok, ids = game.call("watchable")
+  local id = spectate.cycleTarget(ok and ids or {}, spectate.watched(), vehId, dir)
+  local target = id and getObjectByID(id)
+  if target and be and be.enterVehicle then be:enterVehicle(0, target) end
+  local cmds = rawget(_G, "commands")
+  if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
 end
 
 function M.ui(msg)

@@ -15,7 +15,6 @@ local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
-local spectator = require("copsAndRobbers/spectator")
 
 local CLIENT_VERSION = "2.18.0"
 local LIGHTS_OFF = "electrics.set_lightbar_signal(0)"
@@ -36,7 +35,6 @@ local sendServer, ownVehicle = game.sendServer, game.ownVehicle
 local clock = 0
 local active = false
 local spectating = false
-local watchedId
 local role
 local frozen = false
 local resetAllowed = false
@@ -52,7 +50,7 @@ local infoParts
 local infoSeenAt
 local pendingPlacement
 local personalCarId
-local parkingBystander, nextCarCleanup, pendingAISetup, drivingPractice
+local nextCarCleanup, pendingAISetup, drivingPractice
 local rebuildId
 local suppressResetUntil = 0
 local lastPose
@@ -130,6 +128,11 @@ local function trafficService()
   return m and m.traffic
 end
 
+local function spectateService()
+  local m = manager()
+  return m and m.spectate
+end
+
 local function retireRoundCar(id)
   personalCarId, pendingPlacement, nextCarCleanup = nil, nil, nil
   if active and not drivingPractice then
@@ -173,7 +176,9 @@ local function startStatus()
 end
 
 local function watchCenter()
-  local pos, dir = spectator.spot()
+  local spectate = spectateService()
+  local pos, dir
+  if spectate then pos, dir = spectate.spot() end
   if pos then return pos, dir end
   local cam = rawget(_G, "core_camera")
   local at = cam and cam.getPosition and cam.getPosition()
@@ -183,9 +188,11 @@ end
 
 local function onPlanStart(data)
   local d = jsonDecode(data) or {}
-  local pos, dir = spectator.spot()
+  local spectate = spectateService()
+  local pos, dir
+  if spectate then pos, dir = spectate.spot() end
   if not pos then
-    local own = spectator.personalCar()
+    local own = spectate and spectate.personalCar()
     if own and not ai.nameOf(own:getID()) then
       pos, dir = own:getPosition(), own:getDirectionVector()
     else
@@ -194,12 +201,6 @@ local function onPlanStart(data)
   end
   local slots = startGrid.plan(d, pos, dir)
   sendServer("cnr_startGrid", { id = d.id, slots = slots })
-end
-
-local function leaveWatchedAI()
-  local watched = getPlayerVehicle(0)
-  local cmds = rawget(_G, "commands")
-  if watched and ai.nameOf(watched:getID()) and cmds and cmds.setFreeCamera then cmds.setFreeCamera() end
 end
 
 local function onSetupAI(data)
@@ -215,7 +216,8 @@ local function onSetupAI(data)
     center, heading = watchCenter()
     if d.aiOnly == true then
       if locks then locks.lock(true, true, true, true) end
-      leaveWatchedAI()
+      local spectate = spectateService()
+      if spectate then spectate.leaveWatched(ai.nameOf) end
     end
   end
   if locks then locks.lockSpawns(false) end
@@ -318,9 +320,11 @@ end
 
 local function onRoundSetup(data)
   local d = jsonDecode(data) or {}
-  spectating, parkingBystander, pendingAISetup = false, false, nil
+  local spectate = spectateService()
+  spectating, pendingAISetup = false, nil
+  if spectate then spectate.stopBystander() end
   drivingPractice = d.practice == true
-  spectator.drop()
+  if spectate then spectate.drop() end
   hudfeed.clearRound()
   hudfeed.clearResult()
   setHeli(d.heli)
@@ -354,7 +358,7 @@ local function onRoundSetup(data)
   checkBinding(true)
 
   if d.practice then ai.remove() end
-  local personal = personalCarId and getObjectByID(personalCarId) or spectator.personalCar()
+  local personal = personalCarId and getObjectByID(personalCarId) or (spectate and spectate.personalCar())
   local seated = getPlayerVehicle(0)
   if not personal and seated and seated:getJBeamFilename() == "unicycle" then personal = ownVehicle() end
   enterCar(personal)
@@ -394,8 +398,9 @@ end
 local function onSpectate(data)
   local d = jsonDecode(data) or {}
   if active then return end
+  local spectate = spectateService()
   if spectating then
-    leaveWatchedAI()
+    if spectate then spectate.leaveWatched(ai.nameOf) end
     ai.remove()
   end
   hudfeed.clearRound()
@@ -412,7 +417,7 @@ local function onSpectate(data)
   end
   local traffic = trafficService()
   if traffic then traffic.removeOwn() end
-  spectator.park()
+  if spectate then spectate.park() end
   nextCarCleanup = clock + 1
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
@@ -426,25 +431,6 @@ local function onSpectate(data)
   elseif phase == "running" then
     startStatus()
     chaseStart = clock - (tonumber(d.chaseElapsed) or 0)
-  end
-end
-
-local function restoreParkedCars()
-  if not spectator.restore() then
-    hudfeed.event("Your car could not be put back", clock, "warn")
-  end
-end
-
-local function onParkBystanderCars(data)
-  if active or spectating then return end
-  local d = jsonDecode(data) or {}
-  if d.on == true and not parkingBystander then
-    parkingBystander = true
-    spectator.park()
-    nextCarCleanup = clock + 1
-  elseif d.on == false and parkingBystander then
-    parkingBystander, nextCarCleanup = false, nil
-    restoreParkedCars()
   end
 end
 
@@ -700,28 +686,25 @@ local function endRound(leaving)
   local wasActive, wasRole, wasSpectating, wasFrozen = active, role, spectating, frozen
   local roundId = pendingPlacement and pendingPlacement.gameId or personalCarId
   active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
-  pendingAISetup, parkingBystander, nextCarCleanup = nil, false, nil
+  local spectate = spectateService()
+  pendingAISetup, nextCarCleanup = nil, nil
+  if spectate then spectate.stopBystander() end
   evolving, rebuildId = false, nil
   buildBaselineAt, buildBaseline, lastChangeKey, lastChanges, lastChangeCheck = nil, nil, "", {}, 0
   resetLockUntil, resetAllowed, serverResetAllowed = nil, false, false
   pendingPlacement, personalCarId = nil, nil
-  watchedId, sightMax, retiredCar = nil, 0, nil
+  sightMax, retiredCar = 0, nil
   local aiCars = ai.detach()
   groundSight.configure(0)
   ai.removeCars(aiCars)
   local locks = locksService()
   if locks then locks.lockSpawns(false) end
-  if leaving then
-    spectator.drop()
-  else
-    local hadParked = spectator.spot() ~= nil
-    restoreParkedCars()
-    if wasSpectating and not hadParked then
-      local seated = getPlayerVehicle(0)
-      local cmds = rawget(_G, "commands")
-      if seated and MPVehicleGE and not MPVehicleGE.isOwn(seated:getID()) and cmds and cmds.setFreeCamera then
-        cmds.setFreeCamera()
-      end
+  if spectate then
+    if leaving then
+      spectate.drop()
+    else
+      spectate.restore()
+      spectate.seatAfterRound(wasSpectating)
     end
   end
   hudfeed.clearRound()
@@ -891,7 +874,8 @@ local function updatePendingPlacement()
   local vid = game.serverVid(veh)
   if vid then
     pendingPlacement = nil
-    spectator.removeExtras(p.gameId, ai.objects())
+    local spectate = spectateService()
+    if spectate then spectate.removeExtras(p.gameId, ai.objects()) end
     nextCarCleanup = clock + 1
     if pendingAISetup then
       local setup = pendingAISetup
@@ -1117,8 +1101,9 @@ end
 local function updateCarCleanup()
   if not nextCarCleanup or clock < nextCarCleanup then return end
   nextCarCleanup = clock + 1
-  if parkingBystander or spectating then
-    spectator.park(ai.objects())
+  local spectate = spectateService()
+  if (spectate and spectate.bystanderParking()) or spectating then
+    if spectate then spectate.park(ai.objects()) end
   elseif active then
     if not personalCarId or not getObjectByID(personalCarId) then
       if drivingPractice then
@@ -1127,13 +1112,14 @@ local function updateCarCleanup()
       end
       personalCarId = replacementRoundId()
     end
-    if personalCarId then spectator.removeExtras(personalCarId, ai.objects()) end
+    if spectate and personalCarId then spectate.removeExtras(personalCarId, ai.objects()) end
   end
 end
 
 local function onUpdate(dtReal, dtSim)
   if not conditions then return end
-  spectator.updateHitches(dtSim or dtReal or 0)
+  local spectate = spectateService()
+  if spectate then spectate.hitchStep(dtSim or dtReal or 0) end
   clock = clock + (dtReal or 0)
   local m = manager()
   if m and m.game then m.game.setClock(clock) end
@@ -1153,10 +1139,7 @@ local function onUpdate(dtReal, dtSim)
   updateLightsAndPatch()
   updateOwnLights()
   updateLightSync()
-  if spectating then
-    local watched = getPlayerVehicle(0)
-    watchedId = watched and watched:getID() or nil
-  end
+  if spectate then spectate.watchStep() end
   local runnerObj = (active and role == "cop" or spectating) and runnerObject() or nil
   local target = role == "runner" and ownVehicle() or runnerObj
   if active or spectating then
@@ -1173,7 +1156,7 @@ local function onUpdate(dtReal, dtSim)
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
     resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, infoSeenAt = infoSeenAt, infoTag = infoTag,
     timer = timerEnd and { label = timerLabel, endsAt = timerEnd } or nil,
-    spectate = spectating and { name = spectator.watchedName(ai.nameOf) } or nil,
+    spectate = spectating and { name = spectate and spectate.watchedName() } or nil,
     heliOn = heliOn,
   })
 end
@@ -1181,19 +1164,12 @@ end
 local function roundCarIds()
   local vehicles = MPVehicleGE and MPVehicleGE.getVehicles and MPVehicleGE.getVehicles() or {}
   local traffic = trafficService()
-  local ids = spectator.carIds(traffic and traffic.roundCarOwners() or {}, vehicles, function(id) return getObjectByID(id) ~= nil end)
+  local spectate = spectateService()
+  local ids = spectate and spectate.carIds(traffic and traffic.roundCarOwners() or {}, vehicles,
+    function(id) return getObjectByID(id) ~= nil end) or {}
   for _, car in ipairs(ai.objects()) do ids[#ids + 1] = car.obj:getID() end
   table.sort(ids)
   return ids
-end
-
-local function onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
-  if not spectating or (player or 0) ~= 0 then return end
-  local id = spectator.cycleTarget(roundCarIds(), watchedId, vehId, dir)
-  local target = id and getObjectByID(id)
-  if target and be and be.enterVehicle then be:enterVehicle(0, target) end
-  local cmds = rawget(_G, "commands")
-  if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
 end
 
 local function onVehicleResetted(gameVid)
@@ -1274,7 +1250,6 @@ local function vehicleModes(data)
 end
 
 local function vehicleDestroyed(id)
-  spectator.forgetVehicle(id)
   ai.destroyed(id)
   if id == personalCarId then retireRoundCar(id) end
 end
@@ -1337,11 +1312,12 @@ local function attachGame(arcade)
     vehicleModes = vehicleModes,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
-    vehicleSpawned = spectator.vehicleSpawned,
-    vehicleReplaced = spectator.forgetVehicle,
     vehicleDestroyed = vehicleDestroyed,
     vehicleResetted = onVehicleResetted,
-    vehicleCycled = onVehicleCycleSwitchPerformedByUser,
+    watchable = roundCarIds,
+    carName = ai.nameOf,
+    scheduleCleanup = function() nextCarCleanup = clock + 1 end,
+    cancelCleanup = function() nextCarCleanup = nil end,
   })
 end
 
@@ -1371,7 +1347,6 @@ local function onExtensionLoaded()
   registerEvent("cnr_pickVehicle", onPickVehicle)
   registerEvent("cnr_roundSetup", onRoundSetup)
   registerEvent("cnr_spectate", onSpectate)
-  registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
   registerEvent("cnr_release", onRelease)
   registerEvent("cnr_heli", function(data) setHeli(jsonDecode(data)) end)
   registerEvent("cnr_countdown", onCountdown)

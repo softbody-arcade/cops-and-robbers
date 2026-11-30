@@ -315,20 +315,24 @@ test("a failed create keeps its original handle when scenetree is absent", funct
 end)
 
 for _, callback in ipairs({
-  { "onBeforeVehicleReplaced", "vehicleReplaced" },
+  { "onBeforeVehicleReplaced" },
   { "onVehicleDestroyed", "vehicleDestroyed" },
 }) do
   test("a vehicle undo never reaches a replacement car after " .. callback[1], function()
     local world, env = boot()
     local car = env.addObject(713)
-    env.manager.game.attach({
-      [callback[2]] = function(id)
-        assertEq(id, 713)
-        world.setVehicle(car, "signal", "on", "off")
-      end,
-    })
+    if callback[2] then
+      env.manager.game.attach({
+        [callback[2]] = function(id)
+          assertEq(id, 713)
+          world.setVehicle(car, "signal", "on", "off")
+        end,
+      })
+    else
+      world.setVehicle(car, "signal", "on", "off")
+    end
     env.engineHook(callback[1], 713)
-    assertEq(car.commands[1], "on", "callback ran before registry cleanup")
+    assertEq(car.commands[1], "on", "undo registered before registry cleanup")
     local lookup = getObjectByID
     _G.getObjectByID = function(id)
       assertEq(id, 713)

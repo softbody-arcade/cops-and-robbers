@@ -12,7 +12,7 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig)\b|^settings/cnr_settings\.json$"
+    r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig)\b|^settings/cnr_settings\.json$"
 )
 allowed_lock_notices = {
     "Teleporting is disabled during a Cops and Robbers round",
@@ -92,6 +92,9 @@ with TemporaryDirectory() as directory:
         ("sky.lua", 'local s = "/art/sound/cnr/thunder_1.ogg"', True, "listed art path"),
         ("sky.lua", 'local s = "/art/sound/cnr/../../x/cnrSecret.lua"', False, "art path leaving its folder"),
         ("sky.lua", 'log("cnr_lightning_bolt_2_1", "cnr_thunder_1")', True, "generated object name literals"),
+        ("spectate.lua", 'log("W", "cnr_spectate", "parked car")', True, "spectate log tag"),
+        ("arcade.lua", 'registerEvent("cnr_parkBystanderCars", handler)', True, "bystander parking event"),
+        ("spectate.lua", 'log("W", "cnr_spectateExtra", "parked car")', False, "unlisted spectate log tag"),
         ("locks.lua", 'local groups = { "cnr_locked", "cnr_resetKey", "cnr_parts", "cnr_lightbar" }', True, "lock groups"),
         ("locks.lua", 'local patch = "if cnrOrig then cnrOrig = nil end"', True, "recovery patch global"),
         ("locks.lua", 'local patch = "if cnrOrigExtra then cnrOrigExtra = nil end"', False, "unlisted recovery patch global"),
