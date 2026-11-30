@@ -1337,18 +1337,20 @@ test("each engine vehicle callback reaches the game once through arcade", functi
   end
 end)
 
+local engineVehicleCallbacks = {
+  { "onVehicleSpawned", 201 },
+  { "onBeforeVehicleReplaced", 202 },
+  { "onVehicleDestroyed", 203 },
+  { "onVehicleResetted", 204 },
+  { "onVehicleCycleSwitchPerformedByUser", -1, 0, 205 },
+}
+
 test("without hooks the callbacks change nothing", function()
   local env = bootClient()
   env.manager.game.detach()
   local errors = recordErrors()
   local sent, triggers, spawned = #env.sent, #env.triggers, #env.spawned
-  for _, callback in ipairs({
-    { "onVehicleSpawned", 201 },
-    { "onBeforeVehicleReplaced", 202 },
-    { "onVehicleDestroyed", 203 },
-    { "onVehicleResetted", 204 },
-    { "onVehicleCycleSwitchPerformedByUser", -1, 0, 205 },
-  }) do
+  for _, callback in ipairs(engineVehicleCallbacks) do
     assertEq(type(env.manager[callback[1]]), "function", callback[1])
     env.engineHook(callback[1], table.unpack(callback, 2))
   end
@@ -1361,14 +1363,18 @@ end)
 test("a throwing vehicleDestroyed hook is logged and the manager's part still runs", function()
   local env = bootWithHook("vehicleDestroyed", function() error("destroy failure", 0) end)
   local errors = recordErrors()
+  local cleanup = {}
+  require("arcade/locks").forget = function(id) cleanup[#cleanup + 1] = "locks:" .. id end
+  require("arcade/world").vehicleGone = function(id) cleanup[#cleanup + 1] = "world:" .. id end
   env.engineHook("onVehicleDestroyed", 203)
+  assertEq(table.concat(cleanup, ","), "locks:203,world:203")
   assertEq(#errors, 1)
   assertEq(errors[1], "vehicleDestroyed hook failed: destroy failure")
 end)
 
 test("the game no longer exports engine callbacks", function()
   local env = bootClient()
-  for _, callback in ipairs(vehicleCallbacks) do
+  for _, callback in ipairs(engineVehicleCallbacks) do
     assertEq(env.M[callback[1]], nil, callback[1])
   end
   assertEq(env.M.onClientEndMission, nil)
