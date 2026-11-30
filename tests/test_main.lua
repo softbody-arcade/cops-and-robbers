@@ -2197,6 +2197,114 @@ local function panelOf(env)
   return decodeJson(env.lastSent("cnr_panelState").data)
 end
 
+local stationReport = '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3,"r":12}]}'
+
+local function bootWithStations(bytes)
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  assert(require("arcade.store").write(path, bytes))
+  local time = os.time
+  os.time = function() return 1700000000 end
+  env.reload()
+  os.time = time
+  return env, path
+end
+
+for _, bytes in ipairs({
+  '{ broken JSON\r\n', '', '{"stations":true}', '{"stations":{}}',
+  '{"stations":{"depot":{"x":4,"y":5,"z":6}}}', '{"other":[]}',
+  '{"stations":{},"nested":{"stations":[]},"text":"station list: []"}',
+}) do
+  test("station discovery backs up invalid station data " .. string.format("%q", bytes), function()
+    local env, path = bootWithStations(bytes)
+    local prefix = path .. ".corrupt-1700000000"
+    assert(require("arcade.store").write(prefix, "previous backup"))
+    env.call("onPlayerJoin", 1)
+    assertEq(env.lastSent("cnr_requestStations").pid, 1)
+    env.call("cnr_stations", 1, stationReport)
+    local saved = decodeJson(readFileAt(path))
+    local previous, backup = readFileAt(prefix), readFileAt(prefix .. "-2")
+    local logged = env.logHas("west_coast_usa.json.corrupt-1700000000-2")
+    env.cleanup()
+    assertEq(previous, "previous backup")
+    assertEq(backup, bytes)
+    assertEq(logged, true)
+    assertEq(saved.stations[1].r, 12)
+  end)
+end
+
+for _, bytes in ipairs({
+  '{"nested":{"stations":{}},"stations":[ \r\n ]}',
+  '{"stations":[null]}',
+}) do
+  test("station discovery accepts a list with no usable stations " .. string.format("%q", bytes), function()
+    local env, path = bootWithStations(bytes)
+    env.call("cnr_stations", 1, stationReport)
+    local backup = readFileAt(path .. ".corrupt-1700000000")
+    local saved = decodeJson(readFileAt(path))
+    env.cleanup()
+    assertEq(backup, nil)
+    assertEq(saved.stations[1].r, 12)
+  end)
+end
+
+test("removing the last station writes an empty array", function()
+  local env, path = bootWithStations('{"stations":[{"x":0,"y":0,"z":0}]}')
+  env.positions[1] = 0
+  env.call("cnr_panel", 1, '{"action":"station","op":"remove"}')
+  local saved = readFileAt(path)
+  env.cleanup()
+  assert(saved:match('"stations"%s*:%s*%[%s*%]'), saved)
+end)
+
+test("station discovery keeps stations loaded from a valid file", function()
+  local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  local env, path = bootWithStations(bytes)
+  env.call("onPlayerJoin", 1)
+  env.call("cnr_stations", 1, stationReport)
+  local request = env.lastSent("cnr_requestStations")
+  local saved = readFileAt(path)
+  env.cleanup()
+  assertEq(request, nil)
+  assertEq(saved, bytes)
+end)
+
+test("station discovery preserves the original when the corrupt backup fails", function()
+  local bytes = '{"stations":false}'
+  local env, path = bootWithStations(bytes)
+  local rename = FS.Rename
+  FS.Rename = function(from, to)
+    if to:find(".corrupt-", 1, true) then return false, "backup denied" end
+    return rename(from, to)
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local saved = readFileAt(path)
+  local logged = env.logHas("backup denied")
+  local stations = panelOf(env).stationCount
+  env.cleanup()
+  assertEq(saved, bytes)
+  assertEq(logged, true)
+  assertEq(stations, 1)
+end)
+
+test("station discovery leaves an unreadable station file in place", function()
+  local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  local env, path = bootWithStations(bytes)
+  local open = io.open
+  io.open = function(name, mode)
+    if name == path and mode == "rb" then return nil, "read denied", 13 end
+    return open(name, mode)
+  end
+  env.reload()
+  env.call("cnr_stations", 1, stationReport)
+  io.open = open
+  local saved = readFileAt(path)
+  local logged = env.logHas("read denied")
+  env.cleanup()
+  assertEq(saved, bytes)
+  assertEq(logged, true)
+end)
+
 local function rowOf(st, name)
   for _, r in ipairs(st.players) do if r.name == name then return r end end
 end
