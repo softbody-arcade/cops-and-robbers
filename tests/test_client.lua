@@ -2649,10 +2649,10 @@ end)
 test("a weather forecast is computed only when the HUD is pushed", function()
   local env = bootClient()
   chaseWith(env, rainToStorm())
-  local sky = require("arcade/sky")
-  local forecast = sky.forecast
+  local conditions = env.manager.conditions
+  local forecast = conditions.forecast
   local calls = 0
-  sky.forecast = function(...)
+  conditions.forecast = function(...)
     calls = calls + 1
     return forecast(...)
   end
@@ -6697,7 +6697,7 @@ test("Practice shares runner conditions and lighting and gives rebuilt cars new 
     local env, camera, rays = sightFixture()
     practice(env, "cop", 400)
     local conditions = require("copsAndRobbers/sightConditions")
-    local street = require("arcade/streetLights")
+    local street = env.manager.conditions.streetLights
     local calls, lights = 0, 0
     local day = 1
     conditions.sample = function(runner)
@@ -6765,7 +6765,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
   for _, exit in ipairs({"onClientEndMission", "onBeamMPServerLeave", "onExtensionUnloaded"}) do
     withCamera(function()
       local env = sightFixture()
-      local street = require("arcade/streetLights")
+      local street = env.manager.conditions.streetLights
       local advances, scans = 0, 0
       local advance, find = street.advance, scenetree.findClassObjects
       street.advance = function() advances = advances + 1; advance() end

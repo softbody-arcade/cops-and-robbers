@@ -1,9 +1,12 @@
-local roof = require("arcade/roof")
-
 local M = {}
 
-M.new = roof.new
-M.step = roof.step
+function M.new()
+  return arcade.conditions.roof.new()
+end
+
+function M.step(state, now)
+  return arcade.conditions.roof.step(state, now)
+end
 
 local SIGHT_REACH = 2
 local SIGHT_SLACK = 0.5

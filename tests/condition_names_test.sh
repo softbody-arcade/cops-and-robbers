@@ -35,7 +35,7 @@ def mask_art_path(match):
 
 def check_file(path, side, names, manager=False):
     source = path.read_text()
-    forbidden = "cnr" if side == "server" else "copsAndRobbers"
+    forbidden = {"server": "cnr", "client": "copsAndRobbers", "game": "arcade/"}[side]
     errors = []
     for match in re.finditer(require_forbidden + forbidden, source):
         line = source.count("\n", 0, match.start()) + 1
@@ -86,7 +86,13 @@ with TemporaryDirectory() as directory:
             raise SystemExit(f"FAIL self-test: {label}: {errors}")
         print(f"ok   self-test: {'accepted' if valid else 'rejected'} {label}")
 
-    for side, prefix in (("server", "cnr."), ("client", "copsAndRobbers/")):
+    path = Path(directory) / "game.lua"
+    path.write_text("return arcade.conditions.units.read()")
+    if errors := check_file(path, "game", False):
+        raise SystemExit(f"FAIL self-test: game service read: {errors}")
+    print("ok   self-test: accepted game service read")
+
+    for side, prefix in (("server", "cnr."), ("client", "copsAndRobbers/"), ("game", "arcade/")):
         for form in ('require("{m}")', "require(\n  '{m}')", 'require "{m}"', 'pcall(require, "{m}")',
                      'require(("{m}"))', "require[[{m}]]"):
             path = Path(directory) / "service.lua"
@@ -111,6 +117,9 @@ for folder, side, modules in (
         moved = {folder / (name + ".lua") for name in modules.split()}
     for path in sorted(moved.union(folder.rglob("*.lua"))):
         errors.extend(check_file(path, side, path in moved))
+game = client.with_name("copsAndRobbers")
+for path in [game.with_suffix(".lua"), *sorted(game.rglob("*.lua"))]:
+    errors.extend(check_file(path, "game", False))
 if errors:
     raise SystemExit("\n".join(errors))
 print("ok   moved condition names and arcade module dependencies")

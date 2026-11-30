@@ -1,5 +1,3 @@
-local units = require("arcade/units")
-
 local M = {}
 
 local EXTRAPOLATE_MAX = 0.3
@@ -191,7 +189,7 @@ local function statusBlock(info, now)
   status.resetFlash = type(info.resetFlashUntil) == "number" and now < info.resetFlashUntil
   local p = info.infoParts
   if type(p) == "table" then
-    status.info = { before = p.before, dist = p.meters and units.distance(p.meters, info.units) or nil, after = p.after }
+    status.info = { before = p.before, dist = p.meters and arcade.conditions.units.distance(p.meters, info.units) or nil, after = p.after }
     if type(info.infoSeenAt) == "number" then status.info.age = M.ageText(now - info.infoSeenAt) end
   end
   status.tag = info.infoTag
@@ -241,7 +239,7 @@ local function resultBlock(result, now)
 end
 
 local function helpBlock(open, rules, unit)
-  local help = { open = open == true, units = units.unit(unit) }
+  local help = { open = open == true, units = arcade.conditions.units.unit(unit) }
   if help.open and type(rules) == "table" then
     local r = {}
     for k, v in pairs(rules) do r[k] = v end

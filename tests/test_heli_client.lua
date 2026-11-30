@@ -13,6 +13,7 @@ local function load()
     return obj
   end
   for _, n in ipairs({ "copsAndRobbers/heli", "copsAndRobbers/shelter", "arcade/roof", "copsAndRobbers/heliFlight", "copsAndRobbers/heliSearch", "copsAndRobbers/beam", "copsAndRobbers/tunnels", "copsAndRobbers/roadSearch" }) do package.loaded[n] = nil end
+  arcade = { conditions = { roof = require("arcade/roof") } }
   heli = require("copsAndRobbers/heli")
   state = heli.new()
   pos = vec3(10, 20, 5)

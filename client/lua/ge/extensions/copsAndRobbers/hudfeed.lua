@@ -1,8 +1,6 @@
 local hud = require("copsAndRobbers/hud")
-local sky = require("arcade/sky")
 local groundingWeather = require("copsAndRobbers/groundingWeather")
 local apps = require("copsAndRobbers/apps")
-local units = require("arcade/units")
 
 local M = {}
 
@@ -203,7 +201,8 @@ local function push(clock, info)
     appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") }
     if lobbyCheck then lobbyCheck() end
   end
-  local forecast = sky.forecast()
+  local conditions = arcade.conditions
+  local forecast = conditions.forecast()
   if forecast and info.heliOn then
     if groundingWeather[forecast.to] then
       forecast.heli = "(helicopter grounded)"
@@ -213,7 +212,7 @@ local function push(clock, info)
   end
   guihooks.trigger("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
-    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = info.infoParts, infoSeenAt = info.infoSeenAt, units = units.read(), infoTag = info.infoTag,
+    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = info.infoParts, infoSeenAt = info.infoSeenAt, units = conditions.units.read(), infoTag = info.infoTag,
     timer = info.timer, flash = flash, prep = prep, events = events, resetFlashUntil = resetFlashUntil,
     change = change, applying = applying, releaseAt = releaseAt, heli = heli, forecast = forecast,
     result = result, rules = rules, lobby = lobby, color = color, settings = prefs, warnings = M.warnings(), apps = appsOpen, helpOpen = helpOpen,

@@ -276,11 +276,16 @@ local function manager()
   return rawget(_G, "arcade")
 end
 
-local heliState = heli.new()
-local soundState = heliSound.new()
-local vanState = heliVan.new()
+local heliState, soundState, vanState
+
+local function initHeli()
+  heliState = heli.new()
+  soundState = heliSound.new()
+  vanState = heliVan.new()
+end
 
 local function setHeli(h)
+  if not heliState then return end
   heli.set(heliState, h, clock)
   if type(h) ~= "table" or type(h.phase) ~= "string" then
     hudfeed.heli(nil)
@@ -683,11 +688,11 @@ local function endRound(leaving)
     end
   end
   hudfeed.clearRound()
-  heli.clear(heliState)
-  heliSound.clear(soundState)
+  if heliState then heli.clear(heliState) end
+  if soundState then heliSound.clear(soundState) end
   local m = manager()
   if m then m.conditions.clearLightning() end
-  heliVan.clear(vanState)
+  if vanState then heliVan.clear(vanState) end
   lightsState = nil
   if m then m.conditions.restore(leaving) end
   traffic.stop(clock)
@@ -1017,6 +1022,7 @@ end
 local coverFailed = false
 
 local function updateHeli(target)
+  if not heliState then return end
   if runnerOut and castRayStatic then
     local car = role == "runner" and ownVehicle() or ai.runnerObject()
     if car then
@@ -1208,6 +1214,7 @@ local function onExtensionLoaded()
   unloaded = false
   local arcade = manager()
   conditions = arcade.conditions
+  initHeli()
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
   local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)

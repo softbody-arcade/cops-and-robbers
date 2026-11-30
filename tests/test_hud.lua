@@ -1,3 +1,5 @@
+local savedArcade = arcade
+arcade = { conditions = { units = require("arcade/units") } }
 local hud = require("copsAndRobbers/hud")
 
 local RULES = {
@@ -474,3 +476,5 @@ test("lobby and round settings expose the lightning preference", function()
     assertEq(hud.payload(hud.new(), 0, {active = active, settings = {lightning = false}}).settings.lightning, false)
   end
 end)
+
+arcade = savedArcade

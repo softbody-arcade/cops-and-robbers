@@ -2,15 +2,15 @@ local sightConditions = require("copsAndRobbers/sightConditions")
 local sky = require("arcade/sky")
 
 local function fixture(run)
-  local env, solar, bridge, levelIdentifier, weatherBlend = core_environment, core_solarTimeOfDay,
-    core_vehicleBridge, getCurrentLevelIdentifier, sky.weatherBlend
+  local env, solar, bridge, levelIdentifier, savedArcade = core_environment, core_solarTimeOfDay,
+    core_vehicleBridge, getCurrentLevelIdentifier, arcade
   core_environment, core_solarTimeOfDay, core_vehicleBridge, getCurrentLevelIdentifier = {}, {}, {}, nil
-  sky.weatherBlend = function() return "clear", "clear", 1 end
+  arcade = { conditions = { WEATHER = sky.WEATHER, weatherBlend = function() return "clear", "clear", 1 end } }
   sightConditions.reset()
   local ok, err = pcall(run)
   sightConditions.reset()
   core_environment, core_solarTimeOfDay, core_vehicleBridge, getCurrentLevelIdentifier = env, solar, bridge, levelIdentifier
-  sky.weatherBlend = weatherBlend
+  arcade = savedArcade
   if not ok then error(err, 0) end
 end
 
@@ -108,7 +108,7 @@ test("live fog wins when LevelInfo supplies a finite density", function()
   fixture(function()
     local density, levelInfo = 0, nil
     core_environment.getFogDensity = function() return density, levelInfo end
-    sky.weatherBlend = function() return "clear", "rain", 0.5 end
+    arcade.conditions.weatherBlend = function() return "clear", "rain", 0.5 end
     assertWeather(0.0012, 0.925)
     levelInfo = {}
     assertWeather(0, 0.925)
@@ -130,7 +130,7 @@ test("weather presets supply fallback fog and precipitation for each stable weat
       {"rain", 0.002, 0.85}, {"snow", 0.005, 0.75}, {"storm", 0.004, 0.70},
       {"thunderstorm", 0.004, 0.70}, {"unknown", 0.015, 0.70},
     }) do
-      sky.weatherBlend = function() return row[1], row[1], 1 end
+      arcade.conditions.weatherBlend = function() return row[1], row[1], 1 end
       assertWeather(row[2], row[3])
     end
   end)
@@ -139,7 +139,7 @@ end)
 test("weather blends use current progress and restrictive values for missing progress", function()
   fixture(function()
     local from, to, progress = "fog", "storm", nil
-    sky.weatherBlend = function() return from, to, progress end
+    arcade.conditions.weatherBlend = function() return from, to, progress end
     assertWeather(0.015, 0.70)
     progress = math.huge
     assertWeather(0.015, 0.70)

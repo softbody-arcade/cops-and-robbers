@@ -1,5 +1,4 @@
 local game = require("copsAndRobbers/game")
-local sky = require("arcade/sky")
 
 local M = {}
 
@@ -174,7 +173,8 @@ end
 function M.setWeather(key)
   local was = weather
   weather = type(key) == "string" and key or nil
-  if sky.isBadWeather(was) and not sky.isBadWeather(weather) then cleared = true end
+  local conditions = arcade.conditions
+  if conditions.isBadWeather(was) and not conditions.isBadWeather(weather) then cleared = true end
 end
 
 function M.weather()
@@ -246,9 +246,10 @@ function M.tick(clock)
   end
   if clock - lastLights >= LIGHTS_INTERVAL then
     lastLights = clock
-    if sky.isBadWeather(weather) or (held and sky.isNight()) then
+    local conditions = arcade.conditions
+    if conditions.isBadWeather(weather) or (held and conditions.isNight()) then
       sendAll(list(), HEADLIGHTS_ON)
-    elseif cleared and not sky.isNight() then
+    elseif cleared and not conditions.isNight() then
       cleared = nil
       sendAll(list(), HEADLIGHTS_OFF)
     end

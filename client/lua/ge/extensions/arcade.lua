@@ -3,6 +3,7 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
+local units = require("arcade/units")
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -11,6 +12,15 @@ local conditions = {
   weatherBlend = sky.weatherBlend, isNight = sky.isNight, isBadWeather = sky.isBadWeather,
   forecast = sky.forecast, WEATHER = sky.WEATHER, startClock = sky.startClock,
   restore = sky.restore, drop = sky.drop,
+  units = {
+    unit = units.unit, read = units.read, temperatureUnit = units.temperatureUnit,
+    temperature = units.temperature, distance = units.distance,
+  },
+  streetLights = {
+    beginMissionIndex = streetLights.beginMissionIndex, advance = streetLights.advance,
+    strength = streetLights.strength, clear = streetLights.clear,
+  },
+  roof = { new = roof.new, step = roof.step },
 }
 local M = { conditions = conditions }
 M.game = {
