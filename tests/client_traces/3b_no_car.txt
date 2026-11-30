@@ -1,0 +1,58 @@
+extensions.hook "onFilesChanged" {[1.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.json",["type"]="added"},[2.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.vue",["type"]="added"},[3.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.json",["type"]="added"},[4.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.vue",["type"]="added"},[5.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.json",["type"]="added"},[6.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.vue",["type"]="added"},[7.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.json",["type"]="added"},[8.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.vue",["type"]="added"},[9.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.json",["type"]="added"},[10.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.vue",["type"]="added"}}
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" true
+replace "freeroam_bigMapMode.teleportToPoi"
+replace "resetGameplay"
+replace "spawn.teleportToLastRoad"
+core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
+core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" true
+core_input_actionFilter.setGroup "cnr_lightbar" {[1.0000]="toggle_lightbar_signal",[2.0000]="toggleLightbarMode"}
+core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false
+replace "core_vehicle_partmgmt.setNewParts"
+replace "core_vehicle_partmgmt.setConfig"
+replace "core_vehicle_partmgmt.setConfigOfVehicle"
+replace "core_vehicle_partmgmt.setPartsConfig"
+replace "core_vehicle_partmgmt.setPartsTreeConfig"
+replace "core_vehicle_partmgmt.resetConfig"
+replace "core_vehicle_partmgmt.reset"
+replace "core_vehicle_partmgmt.loadLocal"
+replace "core_vehicle_partmgmt.setConfigVars"
+replace "core_vehicle_partmgmt.setConfigPaints"
+replace "core_vehicle_colors.setVehicleColor"
+replace "core_vehicle_colors.setVehiclePaint"
+core_vehicles.spawnNewVehicle "pickup" {["config"]="vehicles/pickup/base.pc"}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+spawn.safeTeleport "car#1" {["x"]=0.0000,["y"]=122.2222,["z"]=0.0000} {["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}
+TriggerServerEvent "cnr_myVehicle" {["vid"]=201.0000}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+replace "ui_apps_minimap_vehicles.drawOtherVehicles"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+core_groundMarkers.setPath nil
+veh:queueLuaCommand "car#1" "controller.setFreeze(0)"
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" false
+restore "freeroam_bigMapMode.teleportToPoi"
+restore "resetGameplay"
+restore "spawn.teleportToLastRoad"
+core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
+core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" false
+core_input_actionFilter.setGroup "cnr_lightbar" {[1.0000]="toggle_lightbar_signal",[2.0000]="toggleLightbarMode"}
+core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false
+restore "core_vehicle_partmgmt.setNewParts"
+restore "core_vehicle_partmgmt.setConfig"
+restore "core_vehicle_partmgmt.setConfigOfVehicle"
+restore "core_vehicle_partmgmt.setPartsConfig"
+restore "core_vehicle_partmgmt.setPartsTreeConfig"
+restore "core_vehicle_partmgmt.resetConfig"
+restore "core_vehicle_partmgmt.reset"
+restore "core_vehicle_partmgmt.loadLocal"
+restore "core_vehicle_partmgmt.setConfigVars"
+restore "core_vehicle_partmgmt.setConfigPaints"
+restore "core_vehicle_colors.setVehicleColor"
+restore "core_vehicle_colors.setVehiclePaint"

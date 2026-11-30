@@ -657,3 +657,419 @@ test("a scenario can reuse its game file seed", function()
   clientTraceRun(scenario)
   clientTraceRun(scenario)
 end)
+
+local function checkFull(name, steps, boot)
+  return clientTraceCheck("3b_" .. name, { entry = entry, effects = "full", steps = steps, boot = boot })
+end
+
+local function replacedAndRestored(lines, paths)
+  for _, path in ipairs(paths) do
+    local replaced = effect(lines, 'replace "' .. path .. '"')
+    effect(lines, 'restore "' .. path .. '"', replaced)
+  end
+end
+
+local function roundSetup(env, overrides)
+  local data = {
+    role = "cop", runnerId = 2, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "prep", runnerPos = { x = 0, y = 0, z = 0 },
+  }
+  for key, value in pairs(overrides or {}) do data[key] = value end
+  env.fire("cnr_roundSetup", data)
+end
+
+local function night()
+  return { time = "night", weather = "clear", windDir = 90, windSeed = 7 }
+end
+
+local function startTraffic(env)
+  env.tick(1, 0.5)
+  env.fire("cnr_trafficStart", { count = 2 })
+  env.tick(1, 0.5)
+end
+
+local function remoteCar(env, key, id, pos)
+  local car = env.addObject(id, pos)
+  env.mpVehicles[key] = { gameVehicleID = id, isSpawned = true }
+  return car
+end
+
+local function runnerCar(env)
+  local car = remoteCar(env, "2-0", 300, vec3(0, 100, 0))
+  env.fire("cnr_roundCars", { keys = { "1-100", "2-0" } })
+  return car
+end
+
+local function releaseAndRoute(env)
+  env.fire("cnr_countdown", { seconds = 3 })
+  env.tick(3, 0.5)
+  env.fire("cnr_runnerGo", { headStartSeconds = 5 })
+  env.tick(5, 0.5)
+  env.fire("cnr_release", {})
+  env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
+  env.tick(1, 0.5)
+end
+
+test("3b_cop_traffic", function()
+  local lines = checkFull("cop_traffic", function(env)
+    roundSetup(env, { sky = night() })
+    startTraffic(env)
+    releaseAndRoute(env)
+    roundEnd(env)
+  end, { files = {
+    ["/settings/cnr_vehicle_modes.json"] = { byModel = { pickup = { controller = { escMode = "off" } } } },
+  } })
+  local replaced = effect(lines, 'core_vehicles.replaceVehicle "pickup"')
+  local placed = effect(lines, 'spawn.safeTeleport "car#1"', replaced)
+  effect(lines, 'veh:queueLuaCommand "car#1"', placed, 'controller.setState(m.controller)')
+  effect(lines, 'veh:queueLuaCommand "car#1"', placed, 'electrics.setLightsState(1)')
+  local spawn = effect(lines, 'gameplay_traffic.spawnTraffic 2.0000')
+  local hold = effect(lines, 'veh:queueLuaCommand "car#2" "controller.setFreeze(1)"', spawn)
+  effect(lines, 'veh:queueLuaCommand "car#2" "electrics.setLightsState(1)"', hold)
+  effect(lines, 'veh:queueLuaCommand "car#2" "controller.setFreeze(0)"', hold)
+  effect(lines, 'MPElectricsGE.sendElectrics', hold)
+  effect(lines, 'gameplay_traffic.setTrafficVars {')
+  local remove = effect(lines, 'gameplay_traffic.removeTraffic 100.0000', spawn)
+  effect(lines, 'veh:setDynDataFieldbyName "car#1" "isTraffic"', remove)
+  effect(lines, 'gameplay_traffic.deleteVehicles', remove)
+  effect(lines, 'core_input_actionFilter.setGroup "cnr_locked"')
+  local locked = effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_locked" true')
+  effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_locked" false', locked)
+  local route = effect(lines, 'core_groundMarkers.setPath {', nil, '["y"]=640.0000')
+  effect(lines, 'core_groundMarkers.setPath nil', route)
+  replacedAndRestored(lines, {
+    "resetGameplay", "spawn.teleportToLastRoad", "freeroam_bigMapMode.teleportToPoi",
+    "core_vehicle_partmgmt.setNewParts", "core_vehicle_partmgmt.setConfig",
+    "core_vehicle_partmgmt.setConfigOfVehicle", "core_vehicle_partmgmt.setPartsConfig",
+    "core_vehicle_partmgmt.setPartsTreeConfig", "core_vehicle_partmgmt.resetConfig",
+    "core_vehicle_partmgmt.reset", "core_vehicle_partmgmt.loadLocal", "core_vehicle_partmgmt.setConfigVars",
+    "core_vehicle_partmgmt.setConfigPaints", "core_vehicle_colors.setVehicleColor",
+    "core_vehicle_colors.setVehiclePaint",
+  })
+end)
+
+test("3b_runner_evolving", function()
+  local lines = checkFull("runner_evolving", function(env)
+    roundSetup(env, {
+      role = "runner", runnerId = 1, evolving = true,
+      config = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = {} },
+    })
+    env.tick(2, 0.5)
+    env.M.ui({ action = "color", hex = "#2288ff" })
+    env.fire("cnr_paint", { color = { r = 0.13, g = 0.53, b = 1 } })
+    env.fire("cnr_rebuild", {
+      model = "pickup", rebuild = 7,
+      config = { format = 2, model = "pickup", parts = { pickup_engine = "v8_60" }, vars = {} },
+    })
+    env.tick(1, 0.5)
+    env.fire("cnr_applied", {})
+    env.fire("cnr_runnerGo", { headStartSeconds = 5 })
+    env.fire("cnr_release", {})
+    env.fire("cnr_state", { resetAllowed = true })
+    env.tick(0.5)
+    local placed = env.teleported
+    env.pressReset("place")
+    assertEq(env.teleported, placed + 1)
+    env.fire("cnr_state", { resetAllowed = false, resetHint = "Reset in 5s" })
+    env.pressReset("road")
+    assertEq(env.teleported, placed + 1)
+    env.tick(3, 0.5)
+    local lastPose = env.veh.pos
+    env.veh.pos = vec3(500, 500, 0)
+    env.engineHook("onVehicleResetted", env.veh.id)
+    assertEq(env.veh.pos, lastPose)
+    roundEnd(env)
+  end)
+  local partsOpen = effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_parts" false')
+  effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_parts" true', partsOpen)
+  local lightbarLock = effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_lightbar" true')
+  effect(lines, 'core_input_actionFilter.setGroup "cnr_lightbar"', nil, "toggleLightbarMode")
+  effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false', lightbarLock)
+  local color = effect(lines, 'TriggerServerEvent "cnr_color" {["hex"]="#2288ff"}')
+  local paint = effect(lines, 'core_vehicles.replaceVehicle "pickup"', color, '["paint"]={')
+  local rebuild = effect(lines, 'core_vehicles.replaceVehicle "pickup"', paint, '["pickup_engine"]="v8_60"')
+  local reported = effect(lines, 'TriggerServerEvent "cnr_myVehicle"', rebuild, '["rebuild"]=7.0000')
+  local allowed = effect(lines, 'spawn.safeTeleport "car#1"', reported)
+  local refused = effect(lines, '["resetFlash"]=true', allowed)
+  effect(lines, 'spawn.safeTeleport "car#1"', refused)
+  effect(lines, 'veh:queueLuaCommand "car#1"', nil, 'controller.setFreeze(0)')
+end)
+
+local function seedTrailer(env)
+  local tow, trailer = env.veh, env.cars(1)[1]
+  trailer.model, trailer.pos = "cargotrailer", vec3(0, -5, 0)
+  function tow:getDirectionVectorUp() return vec3(0, 0, 1) end
+  trailer.getDirectionVectorUp = tow.getDirectionVectorUp
+  core_vehicles.attachedCouplers = { { tow.id, trailer.id, 22, 11 } }
+  core_vehicles.vehsCouplerTags = { [tow.id] = { [22] = "tow_hitch" } }
+  core_vehicles.vehsCouplerOffset = {
+    [tow.id] = { [22] = vec3(0, -2, 0) }, [trailer.id] = { [11] = vec3(0, 3, 0) },
+  }
+  core_vehicles.couplerTagsOptions = { tow_hitch = "autoCouple" }
+end
+
+local function restoreRigFixture(env)
+  local track = env.onVehicle
+  local first = true
+  env.onVehicle = function(car)
+    track(car)
+    env.ownCars[car.id] = true
+    if first then
+      first = false
+      core_vehicles.vehsCouplerCache[car.id] = { [22] = { couplerTag = "tow_hitch" } }
+      function car:getNodePosition() return vec3(0, -2, 0) end
+    else
+      core_vehicles.vehsCouplerCache[car.id] = { [11] = { tag = "tow_hitch" } }
+      function car:getNodePosition() return vec3(0, 3, 0) end
+      car.pos = car.pos + vec3(1, 0, 0)
+    end
+  end
+end
+
+test("3b_spectator", function()
+  local lines = checkFull("spectator", function(env)
+    seedTrailer(env)
+    env.fire("cnr_spectate", { runnerId = -10, runnerName = "AI runner", phase = "prep", practice = true })
+    core_vehicles.attachedCouplers = {}
+    env.fire("cnr_setupAI", {
+      model = "pickup", config = "vehicles/pickup/base.pc", runnerId = -10, aiOnly = true,
+      copSpawnMin = 50, copSpawnMax = 150,
+      ai = {
+        { id = -10, role = "runner", index = 1, name = "AI runner" },
+        { id = -11, role = "cop", index = 2, name = "AI cop" },
+      },
+    })
+    env.tick(1, 0.5)
+    local other = remoteCar(env, "4-0", 400, vec3(10, 0, 0))
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, other.id)
+    env.tick(0.5)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, other.id)
+    env.fire("cnr_runnerGo", { headStartSeconds = 5 })
+    env.fire("cnr_release", {})
+    env.tick(1, 0.5)
+    restoreRigFixture(env)
+    roundEnd(env)
+    env.tick(1, 0.5)
+  end)
+  local freeCamera = effect(lines, "commands.setFreeCamera")
+  local parked = effect(lines, 'veh:delete "car#2"', freeCamera)
+  local aiSpawn = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', parked, '["autoEnterVehicle"]=false')
+  local watched = effect(lines, 'be:enterVehicle 0.0000 "car#3"', aiSpawn)
+  effect(lines, "commands.setGameCamera", watched)
+  local cycled = effect(lines, 'be:enterVehicle 0.0000 "car#4"', watched)
+  local restored = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', cycled, '["autoEnterVehicle"]=true')
+  local trailer = effect(lines, 'core_vehicles.spawnNewVehicle "cargotrailer"', restored)
+  local aligned = effect(lines, 'veh:setClusterPosRelRot "car#5"', trailer)
+  effect(lines, 'veh:queueLuaCommand "car#6"', aligned, "attachExternalCoupler")
+  replacedAndRestored(lines, {
+    "core_vehicles.spawnNewVehicle", "core_vehicles.replaceVehicle", "core_vehicles.cloneCurrent",
+    "core_vehicles.spawnDefault", "core_vehicles.removeCurrent",
+  })
+end)
+
+test("3b_bystander", function()
+  local lines = checkFull("bystander", function(env)
+    env.fire("cnr_parkBystanderCars", { on = true })
+    env.tick(1, 0.5)
+    env.fire("cnr_parkBystanderCars", { on = false })
+    env.tick(1, 0.5)
+  end)
+  local camera = effect(lines, "commands.setFreeCamera")
+  local parked = effect(lines, 'veh:delete "car#1"', camera)
+  local restored = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"', parked, '["autoEnterVehicle"]=true')
+  effect(lines, "commands.setGameCamera", restored)
+end)
+
+test("3b_tags", function()
+  local lines = checkFull("tags", function(env)
+    remoteCar(env, "2-0", 300, vec3(0, 100, 0))
+    remoteCar(env, "3-0", 301, vec3(0, 150, 0))
+    roundSetup(env, { role = "runner", runnerId = 1 })
+    env.fire("cnr_roundCars", { keys = { "1-100", "2-0", "3-0" } })
+    env.tick(1.2)
+    env.drawMinimap()
+    roundEnd(env)
+
+    roundSetup(env, { runnerShown = false })
+    env.fire("cnr_roundCars", { keys = { "1-100", "2-0", "3-0" } })
+    env.tick(1.2)
+    env.drawMinimap()
+    roundEnd(env)
+    env.unload(entry)
+  end)
+  local firstCop = effect(lines, 'hideNametag "2-0" true')
+  local secondCop = effect(lines, 'hideNametag "3-0" true', firstCop)
+  local roundEnded = effect(lines, 'hideNametag "3-0" nil', secondCop)
+  local runner = effect(lines, 'hideNametag "2-0" true', roundEnded)
+  effect(lines, 'hideNametag "2-0" nil', runner)
+  replacedAndRestored(lines, { "ui_apps_minimap_vehicles.drawOtherVehicles", "activeVehiclesIterator" })
+end)
+
+local HELICOPTER_FILES = {
+  ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA>\n<material id="pigeon-material" name="pigeon"></material>\n'
+    .. '<node id="pigeon_bed" name="pigeon_bed"></node>\n<node id="pigeon_box" name="pigeon_box"></node>\n</COLLADA>\n',
+  ["/temp/cnr/pigeon_heli_1.dae"] = "stale model",
+  ["/temp/temp/cnr/pigeon_heli_1.cdae"] = "stale cache",
+}
+
+local HELICOPTER_BOOT = {
+  gameFiles = HELICOPTER_FILES,
+  files = { ["settings/cnr_settings.json"] = { beam = false } },
+}
+
+local function arrival()
+  return { phase = "arriving", seconds = 60, seed = 17 }
+end
+
+local function helicopterTracking(env)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(0.25, 0.25)
+  for _, object in ipairs({ "cnr_heli_light", "cnr_heli_sound", "cnr_heli_van" }) do
+    assert(env.sky.objects[object], object)
+  end
+end
+
+test("3b_helicopter", function()
+  local lines = checkFull("helicopter", function(env)
+    roundSetup(env, { sky = night(), heli = arrival(), phase = "running" })
+    runnerCar(env)
+    helicopterTracking(env)
+    roundEnd(env)
+  end, HELICOPTER_BOOT)
+  local directory = effect(lines, 'FS:directoryCreate "/temp/cnr"')
+  local copy = effect(lines, 'writeFile "/temp/cnr/pigeon_heli_', directory)
+  effect(lines, 'FS:removeFile "/temp/cnr/pigeon_heli_1.dae"', copy)
+  effect(lines, 'FS:removeFile "/temp/temp/cnr/pigeon_heli_1.cdae"', copy)
+  local warm = effect(lines, '"registerObject" "cnr_heli_van_warm"', copy)
+  local warmed = effect(lines, 'call "cnr_heli_van_warm" "delete"', warm)
+  for _, object in ipairs({ "cnr_heli_light", "cnr_heli_sound", "cnr_heli_van" }) do
+    local created = effect(lines, '"registerObject" "' .. object .. '"', warmed)
+    effect(lines, 'call "' .. object .. '" "delete"', created)
+  end
+end)
+
+test("3b_apps", function()
+  local layouts = fakeLayouts()
+  local current = layouts.api.getCurrentLayout
+  function layouts.api.getCurrentLayout()
+    local layout = current()
+    if layout.filename == layouts.other and #layout.apps == 0 then layout.userFileExists = false end
+    return layout
+  end
+  local lines = checkFull("apps", function(env)
+    env.fire("cnr_mode", { version = CNR_VERSION })
+    env.fire("cnr_lobby", { online = 2, active = false })
+    env.tick(4, 0.5)
+    env.layouts.current = env.layouts.other
+    env.engineHook("onGameStateUpdate", {})
+    env.tick(1, 0.25)
+    env.M.ui({ action = "help", open = true })
+    env.tick(1, 0.5)
+    env.M.ui({ action = "help", open = false })
+    env.serverLeave()
+  end, {
+    layouts = layouts,
+    origins = { [layouts.name] = "/mods/multiplayer/beammp.zip" },
+    files = { ["/settings/ui_apps/originalLayouts/alternate.uilayout.json"] = { apps = {} } },
+  })
+  local refresh = effect(lines, 'extensions.hook "onFilesChanged"')
+  local first = effect(lines, "ui_appLayouts.saveLayout {", refresh, '"copsAndRobbersHud"')
+  local switched = effect(lines, 'ui_appLayouts.setCurrentLayout "' .. layouts.other .. '"', first)
+  local help = effect(lines, "ui_appLayouts.saveLayout {", switched, '"copsAndRobbersHowToPlay"')
+  local seen = effect(lines, 'jsonWriteFile "settings/cnr_help_seen.json" {["seen"]=true}', help)
+  effect(lines, 'FS:removeFile "' .. layouts.name .. '"', seen)
+  effect(lines, 'ui_appLayouts.resetLayout "' .. layouts.other .. '"', seen)
+  effect(lines, 'guihooks.trigger "CnRPanel" {}', seen)
+end)
+
+test("3b_settings", function()
+  local lines = checkFull("settings", function(env)
+    roundSetup(env, { sky = night(), phase = "running" })
+    env.tick(1, 0.5)
+    env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
+    env.M.ui({ action = "setting", key = "headlights", value = false })
+    env.M.ui({ action = "setting", key = "lightning", value = false })
+    env.M.ui({ action = "setting", key = "route", value = "never" })
+    env.M.ui({ action = "setting", key = "route", value = "never" })
+    env.tick(1, 0.5)
+    roundEnd(env)
+  end)
+  local route = effect(lines, 'core_groundMarkers.setPath {')
+  local write = 'jsonWriteFile "settings/cnr_settings.json"'
+  local headlights = effect(lines, write, route, '["headlights"]=false')
+  local flashes = effect(lines, write, headlights, '["lightning"]=false')
+  local routeOff = effect(lines, write, flashes, '["route"]="never"')
+  effect(lines, 'core_groundMarkers.setPath nil', routeOff)
+  assertEq(count(lines, write), 3)
+end)
+
+test("3b_unload", function()
+  local lines = checkFull("unload", function(env)
+    roundSetup(env, { runnerShown = false, sky = night(), heli = arrival() })
+    runnerCar(env)
+    startTraffic(env)
+    releaseAndRoute(env)
+    helicopterTracking(env)
+    env.drawMinimap()
+    assertEq(env.mpVehicles["2-0"].hideNametag, true)
+    env.unload(entry)
+    assertEq(extensions.isExtensionLoaded(entry), false)
+    assertEq(env.mpVehicles["2-0"].hideNametag, nil)
+    assertEq(next(env.gameTraffic), nil)
+    assertEq(env.actionFilter.cnr_locked, false)
+    assertEq(env.sky.objects.cnr_heli_van, nil)
+    env.endMission()
+  end, HELICOPTER_BOOT)
+  local traffic = effect(lines, 'gameplay_traffic.spawnTraffic 2.0000')
+  local tag = effect(lines, 'hideNametag "2-0" true')
+  local heli = effect(lines, '"registerObject" "cnr_heli_van"')
+  local route = effect(lines, 'core_groundMarkers.setPath {')
+  effect(lines, 'gameplay_traffic.deleteVehicles', traffic)
+  effect(lines, 'hideNametag "2-0" nil', tag)
+  for _, object in ipairs({ "cnr_heli_van", "cnr_heli_sound", "cnr_heli_light" }) do
+    effect(lines, 'call "' .. object .. '" "delete"', heli)
+  end
+  effect(lines, 'core_groundMarkers.setPath nil', route)
+  replacedAndRestored(lines, { "ui_apps_minimap_vehicles.drawOtherVehicles", "activeVehiclesIterator", "resetGameplay" })
+  effect(lines, 'core_input_actionFilter.addAction 0.0000 "cnr_locked" false')
+  effect(lines, 'guihooks.trigger "CnRPanel" {}')
+end)
+
+test("3b_no_car", function()
+  local lines = checkFull("no_car", function(env)
+    env.objects[env.veh.id] = nil
+    roundSetup(env)
+    env.tick(1, 0.5)
+    local car = assert(env.spawned[1]).veh
+    roundEnd(env)
+    assertEq(env.objects[car.id], car)
+  end)
+  local spawned = effect(lines, 'core_vehicles.spawnNewVehicle "pickup"')
+  local placed = effect(lines, 'spawn.safeTeleport "car#1"', spawned)
+  effect(lines, 'veh:queueLuaCommand "car#1" "controller.setFreeze(0)"', placed)
+  assertEq(count(lines, "veh:delete"), 0)
+end)
+
+test("3b_explosion", function()
+  local lines = checkFull("explosion", function(env)
+    local caught = { reason = "caught", runnerId = 2, runnerName = "Bob", catchers = { "Ann" },
+      survivedSeconds = 75, explode = true }
+    roundSetup(env, { phase = "running" })
+    env.tick(1, 0.5)
+    local car = runnerCar(env)
+    env.fire("cnr_roundEnd", caught)
+    assertEq(car.commands[#car.commands], "fire.explodeVehicle()")
+    env.fire("cnr_spectate", { runnerId = 2, runnerName = "Bob", phase = "running" })
+    env.fire("cnr_roundCars", { keys = { "2-0" } })
+    local other = remoteCar(env, "4-0", 400, vec3(10, 0, 0))
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, other.id)
+    assertEq(env.player, car)
+    env.fire("cnr_roundEnd", caught)
+    assertEq(count(car.commands, "fire.explodeVehicle()"), 2)
+  end)
+  local blast = 'veh:queueLuaCommand "car#2" "fire.explodeVehicle()"'
+  local cop = effect(lines, blast)
+  local seated = effect(lines, 'be:enterVehicle 0.0000 "car#2"', cop)
+  local watcher = effect(lines, "commands.setGameCamera", seated)
+  effect(lines, blast, watcher)
+end)
