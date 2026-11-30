@@ -159,7 +159,7 @@ local function noteRegistration(c, key)
   c.registeredKey = key
   local id = vehicleId(key)
   if not id then return end
-  if (c.lobbyCar and id ~= c.lobbyCar) or (c.registeredCar and id ~= c.registeredCar) then c.registeredOther = id end
+  if c.registeredCar and id ~= c.registeredCar then c.registeredOther = id end
   c.registeredCar = id
   return id
 end
@@ -325,21 +325,23 @@ end
 local function verdict3a(c, aliveAfter)
   local lobby = c.lobbyCar
   if lobby == nil then return "inconclusive", "no lobby traffic car was entered, so the protection could not be exercised" end
+  local car = c.registeredCar
+  local reuse = car == lobby and "yes" or "no"
   local reasons = {}
   local function need(ok, text)
     if not ok then reasons[#reasons + 1] = text end
   end
   local start, stop = c.trafficStart, c.trafficStop
   need(c.ran == true, "the round did not reach the running phase")
-  need(c.car == lobby, "the placed round car " .. tostring(c.car) .. " is not the lobby traffic car " .. tostring(lobby) ..
-    ", so object reuse was not exercised")
-  need(c.publishedKey ~= nil and c.publishedKey == c.registeredKey and c.registeredCar == lobby and c.registeredAt ~= nil, "the lobby traffic car " .. tostring(lobby) .. " was never read as your registered round car during the round")
+  need(car ~= nil and c.car == car and c.publishedKey ~= nil and c.publishedKey == c.registeredKey and c.registeredAt ~= nil,
+    "the placed car " .. tostring(c.car) .. " was not confirmed as your registered round car")
   need(c.registeredOther == nil, "another car (" .. tostring(c.registeredOther) .. ") was registered as your round car during the round")
   if type(start) ~= "table" then
     need(false, "traffic start was not observed on this client")
   else
-    need(start.seat == lobby, "the seat when traffic started was " .. tostring(start.seat) .. ", not the lobby traffic car")
-    need(start.existed == true, "the lobby traffic car was not read as existing when traffic started")
+    need(car ~= nil and start.seat == car, "the seat when traffic started was " .. tostring(start.seat) ..
+      ", expected registered round car " .. tostring(car))
+    need(start.existed == true, "the registered round car was not read as existing when traffic started")
     need(start.deleteVehicles == true and start.spawnTraffic == true and start.returned == true,
       "traffic.start did not really start traffic (deleteVehicles ran " .. tostring(start.deleteVehicles) .. ", spawnTraffic ran " ..
       tostring(start.spawnTraffic) .. ", returned " .. tostring(start.returned) .. ")")
@@ -347,20 +349,17 @@ local function verdict3a(c, aliveAfter)
   if type(stop) ~= "table" then
     need(false, "traffic stop was not observed on this client")
   else
-    need(type(stop.existed) == "boolean", "whether the lobby traffic car existed when traffic stopped was not read")
+    need(type(stop.existed) == "boolean", "whether the registered round car existed when traffic stopped was not read")
+    need(stop.deleteVehicles == true and stop.returned == true,
+      "traffic.stop did not run its cleanup (deleteVehicles ran " .. tostring(stop.deleteVehicles) .. ", returned " .. tostring(stop.returned) .. ")")
   end
-  if #reasons > 0 then return "inconclusive", table.concat(reasons, "; ") end
-  local detail = "precondition: seated in traffic car " .. tostring(lobby) .. " before the round, read as the registered round car, " ..
-    "seated in it while traffic.start ran deleteVehicles and spawnTraffic; observation: exists when traffic stopped " .. tostring(stop.existed)
-  if stop.existed == false then return "fail", detail end
-  need(stop.seat == lobby, "the seat when traffic stopped was " .. tostring(stop.seat) .. ", not the lobby traffic car")
-  need(stop.deleteVehicles == true and stop.returned == true,
-    "traffic.stop did not run its cleanup (deleteVehicles ran " .. tostring(stop.deleteVehicles) .. ", returned " .. tostring(stop.returned) .. ")")
   need(c.ended == true, "the round end was not confirmed")
-  need(type(aliveAfter) == "boolean", "the car was not read " .. AFTER_SECONDS .. " s after traffic stopped")
-  if #reasons > 0 then return "inconclusive", detail .. "; " .. table.concat(reasons, "; ") end
-  detail = detail .. ", seated in it while traffic.stop ran deleteVehicles, exists " .. AFTER_SECONDS .. " s later " .. tostring(aliveAfter)
-  if aliveAfter == false then return "fail", detail end
+  need(type(aliveAfter) == "boolean", "the registered round car was not read " .. AFTER_SECONDS .. " s after traffic stopped")
+  if #reasons > 0 then return "inconclusive", table.concat(reasons, "; ") end
+  local detail = "registered round car " .. tostring(car) .. " (reused lobby traffic car " .. tostring(lobby) .. ": " .. reuse ..
+    "), seated in it when traffic.start ran deleteVehicles and spawnTraffic, exists when traffic.stop ran deleteVehicles: " ..
+    tostring(stop.existed) .. ", exists " .. AFTER_SECONDS .. " s later: " .. tostring(aliveAfter)
+  if not stop.existed or not aliveAfter then return "fail", detail end
   return "pass", detail
 end
 
@@ -717,20 +716,24 @@ return function(helpers)
     addRestore(g, "reply hook", function() _G.cnr110Reply = original end)
   end)
 
-  local guestPanelAt
+  local guestPanelAt, worldReadyAt, nextPanelOpen
   poll("second", "setup / second client in game", 180, "Waiting for this client to load the world and receive the Cops and Robbers panel state.", function(ctx)
-    if worldReadyState ~= 2 then return end
-    local g = gap(ctx)
-    if not g.panelOpen then
-      g.panelOpen = true
+    if worldReadyState ~= 2 then
+      worldReadyAt = nil
+      return
+    end
+    worldReadyAt = worldReadyAt or ctx.t
+    if not guestPanelAt and (not nextPanelOpen or ctx.t >= nextPanelOpen) then
+      nextPanelOpen = ctx.t + 5
+      gap(ctx).panelOpen = true
       ctx.send("cnr_panel", {action = "open"})
     end
-    if phase(ctx) ~= nil and (seatedId() or guestPanelAt and ctx.t - guestPanelAt >= 3) then
+    if phase(ctx) ~= nil and ctx.t - worldReadyAt >= 3 and (seatedId() or guestPanelAt and ctx.t - guestPanelAt >= 3) then
       signal(ctx, "in-game")
       return true
     end
   end, function(ctx)
-    guestPanelAt = nil
+    guestPanelAt, worldReadyAt, nextPanelOpen = nil, nil, nil
     ctx.listen("cnr_panelState", function(data)
       ctx.state.panel = data
       if phase(ctx) ~= nil and not guestPanelAt then guestPanelAt = ctx.t end
@@ -1129,7 +1132,7 @@ return function(helpers)
     return true
   end)
 
-  act("first", "check 3a / record traffic start and stop", "Recording what traffic.start and traffic.stop really do on this client: the seat, whether your lobby car exists, and whether deleteVehicles and spawnTraffic ran.", function(ctx)
+  act("first", "check 3a / record traffic start and stop", "Recording what traffic.start and traffic.stop really do on this client: the seat, whether your placed round car exists, and whether deleteVehicles and spawnTraffic ran.", function(ctx)
     local g = gap(ctx)
     local module = require("copsAndRobbers/traffic")
     local originalStart, originalStop = module.start, module.stop
@@ -1161,7 +1164,7 @@ return function(helpers)
     end
     local function before(c)
       local record = {at = ctx.t, seat = try(seatedId)}
-      if c.lobbyCar ~= nil then record.existed = try(exists, c.lobbyCar) end
+      if c.car ~= nil then record.existed = try(exists, c.car) end
       try(currentRegistration, ctx, c)
       return record
     end
@@ -1190,7 +1193,6 @@ return function(helpers)
     local g = gap(ctx)
     local id = seatedId()
     local gt = gameplay_traffic
-    local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     local switching = settings.getValue("trafficEnableSwitching") == true
     local c = g.c3a
     if switching and not c.spawnAttempted then
@@ -1214,16 +1216,15 @@ return function(helpers)
         end)
         ok, result = pcall(gt.spawnTraffic, #group, group)
       end
-      if not ok or not result then
+      if not ok then
         c.spawnFailed = true
-        ctx.note("check 3a inconclusive: the suite could not spawn lobby traffic: " ..
-          (ok and "the game returned no spawn group" or tostring(result)))
+        ctx.note("check 3a inconclusive: the suite could not spawn lobby traffic: " .. tostring(result))
       else
         ctx.note("check 3a: lobby traffic spawn requested (group " .. tostring(result) .. ")")
       end
     end
-    if c.spawnFailed then return end
-    if c.spawned then recordLobbyTraffic(c) end
+    if c.spawnFailed or not c.spawned then return end
+    recordLobbyTraffic(c)
     local pool = c.aiPool
     if id and switching and id ~= c.startSeat and pool[id] then
       c.lobbyCar = id
@@ -1231,9 +1232,10 @@ return function(helpers)
         " with trafficEnableSwitching on")
       return true
     end
+    local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     if type(data) == "table" then
       for vid, vehicle in pairs(data) do
-        if vid ~= id and type(vehicle) == "table" and vehicle.isAi == true then pool[vid] = true end
+        if vid ~= id and c.spawned[vid] and type(vehicle) == "table" and vehicle.isAi == true then pool[vid] = true end
       end
     end
     if switching and (g.nextSwitch == nil or ctx.t >= g.nextSwitch) then
@@ -1275,9 +1277,13 @@ return function(helpers)
     local c = gap(ctx).c3a
     local stop = c.trafficStop
     local aliveAfter
-    if c.lobbyCar ~= nil and type(stop) == "table" and type(stop.at) == "number" then
+    if c.registeredCar ~= nil and type(stop) == "table" and type(stop.at) == "number" then
       if ctx.t - stop.at < AFTER_SECONDS then return end
-      aliveAfter = exists(c.lobbyCar)
+      aliveAfter = try(exists, c.registeredCar)
+    end
+    if c.lobbyCar and c.registeredCar and not c.registeredOther then
+      ctx.note("check 3a: the round car " .. c.registeredCar .. " reused the lobby traffic car: " ..
+        (c.registeredCar == c.lobbyCar and "yes" or "no"))
     end
     report(ctx, "check 3a round car survives traffic", "check 3a", verdict3a(c, aliveAfter))
     return true

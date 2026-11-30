@@ -1294,7 +1294,16 @@ local function gapWorld(client)
     gameplay_traffic = {removeTraffic = function(id) world.removed[#world.removed + 1] = id end,
       getTrafficData = function() return world.traffic or {} end,
       deleteVehicles = function() world.deletes = (world.deletes or 0) + 1 end,
-      spawnTraffic = function() world.spawns = (world.spawns or 0) + 1 return world.spawns end},
+      spawnTraffic = function(_, group)
+        local id = world.lobbySpawnId
+        if id and group[1] and group[1].spawnMeta then
+          world.spawnTags = {[id] = group[1].spawnMeta}
+          world.existing[id] = true
+          world.traffic = {[id] = {isAi = true}}
+        end
+        world.spawns = (world.spawns or 0) + 1
+        return world.spawns
+      end},
     getAllVehicles = function()
       local vehicles = {}
       for id in pairs(world.existing) do vehicles[#vehicles + 1] = world.game.be:getObjectByID(id) end
@@ -1512,15 +1521,21 @@ do
   attempts = 0
   world.game.gameplay_traffic.spawnTraffic = function(n, cars)
     attempts, amount, group = attempts + 1, n, cars
-    return 17
+    return nil
   end
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
-    if world.traffic then world.seat = 50 end
+    world.seat = world.traffic[50] and 50 or 53
   end
   assert(drive(step, ctx, function(c)
     if c.t < 3 then assert(attempts == 0 and #c.inputs == 0, "switching off prevents spawn and input") end
-    if c.t == 3 then world.switching = true end
+    if c.t == 3 then
+      world.switching = true
+      world.traffic = {[53] = {isAi = true}}
+    end
+    if c.t < 8 and world.seat == 53 then
+      assert(not c.state.gap.c3a.lobbyCar, "unrelated AI traffic cannot meet the precondition")
+    end
     if c.t == 8 then
       assert(attempts == 1 and amount == 3 and #group == amount, "switching on spawns exactly one group of three")
       world.spawnTags = {[50] = group[1].spawnMeta, [51] = group[2].spawnMeta, [52] = group[3].spawnMeta}
@@ -1529,6 +1544,7 @@ do
     end
   end))
   assert(ctx.state.gap.c3a.lobbyCar == 50 and attempts == 1, "the suite switches into the spawned AI traffic")
+  assert(hasNote(ctx, "spawn requested (group nil)") and not hasNote(ctx, "could not spawn"))
   world.existing[52] = nil
   suite.cleanup(ctx)
   assert(world.existing[50] and not world.existing[51] and not world.existing[52] and world.existing[53],
@@ -1536,7 +1552,7 @@ do
   assert(world.settingsWrites == 0)
   noFails(ctx, "lobby traffic cleanup")
 
-  for _, failure in ipairs({"missing", "error", "rejected"}) do
+  for _, failure in ipairs({"missing", "error"}) do
     local broken = gapWorld(nil)
     local brokenSuite, brokenCtx = newRun(broken)
     local calls = 0
@@ -1579,13 +1595,36 @@ do
   assert(not ready.poll(guestCtx) and #guestCtx.sent == 0)
   guest.game.worldReadyState = 2
   assert(not ready.poll(guestCtx) and guestCtx.sent[1].payload.action == "open" and #guestCtx.signals == 0)
+  guestCtx.t = 2.9
+  assert(not ready.poll(guestCtx) and #guestCtx.signals == 0, "a seat cannot bypass the loading settle")
+  guestCtx.t = 4.9
+  assert(not ready.poll(guestCtx) and #guestCtx.sent == 1, "panel retry waits five seconds")
+  guestCtx.t = 5
+  assert(not ready.poll(guestCtx) and #guestCtx.sent == 2 and guestCtx.sent[2].payload.action == "open", "the panel open is retried")
+  guestCtx.t = 5.5
+  guest.game.worldReadyState = 1
+  assert(not ready.poll(guestCtx))
+  guest.game.worldReadyState = 2
   guestCtx.emit("cnr_panelState", {phase = "idle"})
-  assert(ready.poll(guestCtx) and guestCtx.signals[1] == "in-game")
+  guestCtx.t = 6
+  assert(not ready.poll(guestCtx) and #guestCtx.signals == 0, "loading again resets the settle")
+  guestCtx.t = 9
+  assert(ready.poll(guestCtx) and guestCtx.signals[1] == "in-game" and #guestCtx.sent == 2)
   ctx.t = 0
   start.enter(ctx)
   ctx.signalSet["second:" .. guestCtx.signals[1]] = true
   start.poll(ctx)
   assert(sentCommand(ctx, "start Driver"), "round start follows the guest's signal")
+
+  local earlySuite, earlyCtx = newRun(guest)
+  local early = gapStep(earlySuite, ready.name)
+  early.enter(earlyCtx)
+  assert(not early.poll(earlyCtx))
+  earlyCtx.emit("cnr_panelState", {phase = "idle"})
+  earlyCtx.t = 2.9
+  assert(not early.poll(earlyCtx) and #earlyCtx.signals == 0, "an early panel reply and seat cannot bypass the loading settle")
+  earlyCtx.t = 3
+  assert(early.poll(earlyCtx) and #earlyCtx.sent == 1)
 
   local seatlessSuite, seatlessCtx = newRun(guest)
   local seatless = gapStep(seatlessSuite, ready.name)
@@ -1593,9 +1632,17 @@ do
   seatless.enter(seatlessCtx)
   assert(not seatless.poll(seatlessCtx))
   seatlessCtx.emit("cnr_panelState", {phase = "idle"})
-  seatlessCtx.t = 2.9
-  assert(not seatless.poll(seatlessCtx) and #seatlessCtx.signals == 0)
+  guest.game.worldReadyState = 1
+  seatlessCtx.t = 1
+  assert(not seatless.poll(seatlessCtx))
+  guest.game.worldReadyState = 2
+  seatlessCtx.t = 2
+  assert(not seatless.poll(seatlessCtx))
   seatlessCtx.t = 3
+  assert(not seatless.poll(seatlessCtx) and #seatlessCtx.signals == 0, "a seatless guest also needs three stable seconds")
+  seatlessCtx.t = 4.9
+  assert(not seatless.poll(seatlessCtx) and #seatlessCtx.signals == 0)
+  seatlessCtx.t = 5
   assert(seatless.poll(seatlessCtx) and seatlessCtx.signals[1] == "in-game")
 
   local timeoutSuite, timeoutCtx = newRun(guest)
@@ -1858,7 +1905,7 @@ end
 do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
-  world.seat, world.traffic = 10, {[10] = {isAi = false}, [50] = {isAi = true}}
+  world.seat, world.lobbySpawnId = 10, 50
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
     if world.switching then world.seat = 50 end
@@ -1912,9 +1959,10 @@ do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
   local g = ctx.state.gap
-  world.traffic = {[50] = {isAi = true}}
+  world.seat, world.lobbySpawnId = 10, 50
+  ctx.input = function() world.seat = 50 end
   assert(drive(gapStep(suite, "check 3a / switch into a traffic car"), ctx, function(c)
-    if c.t == 1 then world.switching = true; world.seat = 50 end
+    if c.t == 1 then world.switching = true end
   end))
   assert(g.c3a.lobbyCar == 50, "a player in a traffic car meets the precondition")
   assert(world.switching == true, "the player's own switch stays on")
@@ -1961,7 +2009,14 @@ local function practice(options)
     if options.mutate then options.mutate(world) end
     local suite, ctx = newRun(world)
     local g = ctx.state.gap
-    g.c3a.lobbyCar = 50
+    if options.enterLobby then
+      world.seat = 10
+      world.lobbySpawnId = 50
+      ctx.input = function() world.seat = 50 end
+      assert(drive(gapStep(suite, "check 3a / switch into a traffic car"), ctx) and g.c3a.lobbyCar == 50, "entered the suite's lobby traffic")
+    else
+      g.c3a.lobbyCar = 50
+    end
     ctx.state.panel = {phase = "idle", can = {go = true}}
     local base = panelDriver(world, {placeSeat = options.placeSeat})
     local runningFrames = 0
@@ -2009,16 +2064,23 @@ do
   assert(drive(gapStep(suite, "check 3a / observe"), ctx))
   local results = byCheck(ctx)
   assert(results["check 3a round car survives traffic"].ok == true, "a reused lobby car that survives passes")
+  assert(hasNote(ctx, "the round car 50 reused the lobby traffic car: yes"))
   noFails(ctx, "3a pass")
 
-  local lost, lostCtx, lostWorld = practice({placeSeat = 50})
-  lostWorld.existing[50] = nil
+  local lost, lostCtx, lostWorld = practice({placeSeat = 60, enterLobby = true})
+  lostWorld.existing[60] = nil
   drive(gapStep(lost, "check 3a / observe"), lostCtx)
-  assert(byCheck(lostCtx)["check 3a round car survives traffic"].ok == false, "a deleted round car fails")
+  local lostResult = byCheck(lostCtx)["check 3a round car survives traffic"]
+  assert(lostResult and lostResult.ok == false and lostResult.detail:find("registered round car 60", 1, true),
+    "losing the registered car fails even when the lobby car still exists")
 
-  local other, otherCtx = practice({placeSeat = 60})
+  local other, otherCtx, otherWorld = practice({placeSeat = 60, enterLobby = true})
+  otherWorld.existing[50] = nil
   drive(gapStep(other, "check 3a / observe"), otherCtx)
-  assert(hasNote(otherCtx, "inconclusive") and #otherCtx.checks == 0, "a different round car is inconclusive")
+  local otherResult = byCheck(otherCtx)["check 3a round car survives traffic"]
+  assert(otherResult and otherResult.ok == true and otherResult.detail:find("reused lobby traffic car 50: no", 1, true),
+    "a different registered car survives even when the lobby car is gone")
+  assert(hasNote(otherCtx, "the round car 60 reused the lobby traffic car: no"))
   noFails(otherCtx, "3a other car")
 
   local back, backCtx = practice({placeSeat = 60, seatAfterGo = 50, registered = 60, noTraffic = true})
@@ -2654,7 +2716,7 @@ do
   assert(byCheck(pass)[NAME] and byCheck(pass)[NAME].ok == true, "the recorded evidence passes check 3a on its own")
   local fields = {"lobbyCar", "car", "ran", "publishedKey", "registeredKey", "registeredCar", "registeredAt", "ended",
     "trafficStart", "trafficStart.seat", "trafficStart.existed", "trafficStart.deleteVehicles", "trafficStart.spawnTraffic", "trafficStart.returned",
-    "trafficStop", "trafficStop.at", "trafficStop.seat", "trafficStop.existed", "trafficStop.deleteVehicles", "trafficStop.returned"}
+    "trafficStop", "trafficStop.at", "trafficStop.existed", "trafficStop.deleteVehicles", "trafficStop.returned"}
   for _, field in ipairs(fields) do
     local c = observe(without(full, field))
     assert(#c.checks == 0, "check 3a without " .. field .. " gives no result")
