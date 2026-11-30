@@ -1222,6 +1222,12 @@ local function vehicleModes(data)
   end
 end
 
+local function vehicleDestroyed(id)
+  spectator.forgetVehicle(id)
+  ai.destroyed(id)
+  if id == personalCarId then retireRoundCar(id) end
+end
+
 local function attachGame(arcade)
   arcade.game.attach({
     active = function() return active end,
@@ -1231,6 +1237,11 @@ local function attachGame(arcade)
     vehicleModes = vehicleModes,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
+    vehicleSpawned = spectator.vehicleSpawned,
+    vehicleReplaced = spectator.forgetVehicle,
+    vehicleDestroyed = vehicleDestroyed,
+    vehicleResetted = onVehicleResetted,
+    vehicleCycled = onVehicleCycleSwitchPerformedByUser,
   })
 end
 
@@ -1433,14 +1444,5 @@ M.onWorldReadyState = function(st)
   if st == 2 then apps.start(clock) end
 end
 M.onUpdate = onUpdate
-M.onVehicleSpawned = spectator.vehicleSpawned
-M.onBeforeVehicleReplaced = spectator.forgetVehicle
-M.onVehicleDestroyed = function(id)
-  spectator.forgetVehicle(id)
-  ai.destroyed(id)
-  if id == personalCarId then retireRoundCar(id) end
-end
-M.onVehicleResetted = onVehicleResetted
-M.onVehicleCycleSwitchPerformedByUser = onVehicleCycleSwitchPerformedByUser
 
 return M

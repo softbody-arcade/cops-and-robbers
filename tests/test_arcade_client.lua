@@ -1257,6 +1257,61 @@ local function bootWithHook(name, hook)
   end })
 end
 
+local vehicleCallbacks = {
+  { "onVehicleSpawned", "vehicleSpawned", 201 },
+  { "onBeforeVehicleReplaced", "vehicleReplaced", 202 },
+  { "onVehicleDestroyed", "vehicleDestroyed", 203 },
+  { "onVehicleResetted", "vehicleResetted", 204 },
+  { "onVehicleCycleSwitchPerformedByUser", "vehicleCycled", -1, 0, 205 },
+}
+
+test("each engine vehicle callback reaches the game once through arcade", function()
+  local env = bootClient()
+  local calls, hooks = {}, {}
+  for _, callback in ipairs(vehicleCallbacks) do
+    local hook = callback[2]
+    hooks[hook] = function(...) calls[#calls + 1] = { hook, ... } end
+  end
+  env.manager.game.attach(hooks)
+  for i, callback in ipairs(vehicleCallbacks) do
+    env.engineHook(callback[1], table.unpack(callback, 3))
+    assertEq(#calls, i, callback[1])
+    assertEq(table.concat(calls[i], ","), table.concat(callback, ",", 2), callback[1])
+  end
+end)
+
+test("without hooks the callbacks change nothing", function()
+  local env = bootClient()
+  env.manager.game.detach()
+  local errors = recordErrors()
+  local sent, triggers, spawned = #env.sent, #env.triggers, #env.spawned
+  for _, callback in ipairs(vehicleCallbacks) do
+    assertEq(type(env.manager[callback[1]]), "function", callback[1])
+    env.engineHook(callback[1], table.unpack(callback, 3))
+  end
+  assertEq(#env.sent, sent)
+  assertEq(#env.triggers, triggers)
+  assertEq(#env.spawned, spawned)
+  assertEq(#errors, 0)
+end)
+
+test("a throwing vehicleDestroyed hook is logged and the manager's part still runs", function()
+  local env = bootWithHook("vehicleDestroyed", function() error("destroy failure", 0) end)
+  local errors = recordErrors()
+  env.engineHook("onVehicleDestroyed", 203)
+  assertEq(#errors, 1)
+  assertEq(errors[1], "vehicleDestroyed hook failed: destroy failure")
+end)
+
+test("the game no longer exports engine callbacks", function()
+  local env = bootClient()
+  for _, callback in ipairs(vehicleCallbacks) do
+    assertEq(env.M[callback[1]], nil, callback[1])
+  end
+  assertEq(env.M.onClientEndMission, nil)
+  assertEq(env.M.onBeamMPServerLeave, nil)
+end)
+
 test("mission end calls the game's missionEnd, then the drop, then leave", function()
   local order = {}
   local env = bootWithHook("missionEnd", function() order[#order + 1] = "missionEnd" end)

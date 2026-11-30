@@ -4264,7 +4264,7 @@ test("round end leaves a watched car for the free camera", function()
     assertEq(next(MPVehicleGE.getOwnMap()), nil)
     roundCars(env)
     spectate(env)
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(getPlayerVehicle(0), env.objects[201])
     assertEq(MPVehicleGE.isOwn(201), false)
     assertEq(cam.free, false)
@@ -4282,7 +4282,7 @@ test("round end with a parked car re-seats the player and keeps the game camera"
     spectate(env)
     assertEq(env.objects[100], nil)
     assertEq(cam.free, true)
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(getPlayerVehicle(0), env.objects[201])
     assertEq(cam.free, false)
     local freeCalls = cam.freeCalls
@@ -4521,7 +4521,7 @@ test("replacing either end in place cancels the pending hitch before the reused 
       MPVehicleGE.isOwn = function() return true end
       if placed then env.tick(0.3) end
       local id = env.spawned[index].veh.id
-      env.M.onBeforeVehicleReplaced(id)
+      env.engineHook("onBeforeVehicleReplaced", id)
       env.addObject(id, vec3(10, 20, 0)).model = "etk800"
       env.tick(12, 1)
       assertEq(#placements, placed and 1 or 0)
@@ -4542,7 +4542,7 @@ test("destroying a trailer cancels retries even if its ID returns before the nex
   end
   env.tick(1)
   assertEq(attempts, 1)
-  env.M.onVehicleDestroyed(trailer.id)
+  env.engineHook("onVehicleDestroyed", trailer.id)
   trailer:delete()
   env.addObject(trailer.id, vec3(10, 20, 0))
   env.tick(12, 1)
@@ -4557,7 +4557,7 @@ test("a parts edit on either restored vehicle cancels the saved hitch", function
       if placed then env.tick(0.3) end
       local id = env.spawned[index].veh.id
       core_vehicles.vehsCouplerCache[id] = {}
-      env.M.onVehicleSpawned(id)
+      env.engineHook("onVehicleSpawned", id)
       env.tick(12, 1)
       assertEq(#placements, placed and 1 or 0)
       for _, cmd in ipairs(env.spawned[1].veh.commands) do assert(not cmd:find("attachExternalCoupler", 1, true)) end
@@ -4574,7 +4574,7 @@ test("deferred initial spawn callbacks still allow the saved hitch", function()
   for i, spawnResult in ipairs(env.spawned) do
     local id = spawnResult.veh.id
     core_vehicles.vehsCouplerCache[id] = i == 1 and { [22] = { couplerTag = "tow_hitch" } } or { [11] = { tag = "tow_hitch" } }
-    env.M.onVehicleSpawned(id)
+    env.engineHook("onVehicleSpawned", id)
   end
   env.tick(1)
   assertEq(#placements, 1)
@@ -4583,7 +4583,7 @@ end)
 test("replacing an unrelated vehicle keeps the pending hitch", function()
   local env, placements = parkedTrailer()
   MPVehicleGE.isOwn = function() return true end
-  env.M.onBeforeVehicleReplaced(env.spawned[3].veh.id)
+  env.engineHook("onBeforeVehicleReplaced", env.spawned[3].veh.id)
   env.tick(1)
   assertEq(#placements, 1)
 end)
@@ -4731,41 +4731,41 @@ test("cycling lands on round cars only, in both directions", function()
     env.tick(0.1)
     assertEq(cam.free, true)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(env.player:getID(), 201)
     assertEq(cam.free, false)
     env.tick(0.1)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(env.player:getID(), 202)
     env.tick(0.1)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(env.player:getID(), 201)
     env.tick(0.1)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", -1, 0, 250)
     assertEq(env.player:getID(), 202)
     env.tick(0.1)
     local n = #env.entered
     env.player = env.objects[201]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 201)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 201)
     assertEq(#env.entered, n)
     env.tick(0.1)
     cam.free = true
     env.tick(0.1)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", -1, 0, 250)
     assertEq(env.player:getID(), 202)
     env.player = nil
     env.tick(0.1)
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", -1, 0, 250)
     assertEq(env.player:getID(), 202)
     env.fire("cnr_roundEnd", { reason = "cancelled" })
     n = #env.entered
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(#env.entered, n)
   end)
 end)
@@ -4774,7 +4774,7 @@ test("a round player's cycling is left to the game", function()
   local env = bootClient()
   roundCars(env)
   startCop(env)
-  env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+  env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
   assertEq(#env.entered, 0)
 end)
 
@@ -5148,23 +5148,23 @@ test("Tab goes through the AI cars and the card names the one watched", function
     env.tick(0.2)
     local ids = { env.spawned[1].veh:getID(), env.spawned[2].veh:getID(), env.spawned[3].veh:getID() }
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(env.player:getID(), ids[1])
     env.tick(0.2)
     assertEq(env.hud().spectate.name, "AI runner")
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
     assertEq(env.player:getID(), ids[2])
     env.tick(0.2)
     assertEq(env.hud().spectate.name, "AI cop 1")
     local n = #env.entered
     env.player = env.objects[ids[3]]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, ids[3])
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, ids[3])
     assertEq(#env.entered, n)
     env.tick(0.2)
     assertEq(env.hud().spectate.name, "AI cop 2")
     env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", -1, 0, 250)
     assertEq(env.player:getID(), ids[2])
   end)
 end)
@@ -5588,7 +5588,7 @@ test("deleting the round car suspends cleanup until a replacement is placed", fu
   local env = bootClient()
   startCop(env)
   env.veh:delete()
-  env.M.onVehicleDestroyed(100)
+  env.engineHook("onVehicleDestroyed", 100)
   local replacement = env.addObject(140, vec3(3, 4, 0))
   local spare = env.addObject(141, vec3(5, 8, 0))
   env.ownCars = {[140] = true, [141] = true}
@@ -6426,7 +6426,7 @@ test("personal placement, repaint and rebuild bind sight even after a seat chang
         env.fire("cnr_paint", {color = {r = 0, g = 1, b = 0}})
       elseif kind == "pending" or kind == "destroyed" then
         assigned:delete()
-        env.M.onVehicleDestroyed(assigned.id)
+        env.engineHook("onVehicleDestroyed", assigned.id)
         env.addObject(assigned.id, vec3(12, 0, 0))
         MPVehicleGE.getVehicleByGameID = function(id) return {serverVehicleString = "1-" .. id} end
       end
@@ -6464,7 +6464,7 @@ for _, loss in ipairs({"destruction", "failed repaint", "pending disappearance"}
         sample(env)
         assertEq(env.lastSent("cnr_myVehicle"), nil)
       else
-        env.M.onVehicleDestroyed(100)
+        env.engineHook("onVehicleDestroyed", 100)
       end
       env.player = env.addObject(100, vec3(10, 0, 0))
       env.ownCars = { [env.player.id] = true }
@@ -6577,7 +6577,7 @@ test("watching Practice reports independent AI sight changes, keepalives and dis
     check(0.25, true, nil)
     check(0.25, nil, true)
     cop:delete()
-    env.M.onVehicleDestroyed(cop.id)
+    env.engineHook("onVehicleDestroyed", cop.id)
     env.addObject(cop.id, vec3(0, 0, 0))
     check(0.25, false, nil)
   end)

@@ -160,6 +160,26 @@ function M.onBeamMPServerLeave()
   protectedCleanup(conditions.reset)
 end
 
+function M.onVehicleSpawned(id)
+  game.call("vehicleSpawned", id)
+end
+
+function M.onBeforeVehicleReplaced(id)
+  game.call("vehicleReplaced", id)
+end
+
+function M.onVehicleDestroyed(id)
+  game.call("vehicleDestroyed", id)
+end
+
+function M.onVehicleResetted(id)
+  game.call("vehicleResetted", id)
+end
+
+function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
+  game.call("vehicleCycled", dir, player, vehId)
+end
+
 function M.requestReset(kind)
   game.call("requestReset", kind)
 end
