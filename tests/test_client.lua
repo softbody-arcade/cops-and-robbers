@@ -3999,9 +3999,14 @@ local function copWithRunnerCar(env)
   return runnerCar
 end
 
-test("a caught runner's car explodes on a cop's game too", function()
+test("the explosion reaches the runner's car after endRound", function()
   local env = bootClient()
   local runnerCar = copWithRunnerCar(env)
+  local queue = runnerCar.queueLuaCommand
+  runnerCar.queueLuaCommand = function(self, cmd)
+    if cmd == EXPLODE then assertEq(env.manager.cars.roundCar(), nil) end
+    return queue(self, cmd)
+  end
   env.fire("cnr_roundEnd", { reason = "caught", runnerName = "Bob", survivedSeconds = 75, catchers = { "Reinder" }, runnerId = 2, explode = true })
   assertEq(queued(runnerCar, EXPLODE), true)
   assertEq(queued(env.veh, EXPLODE), false)
@@ -4728,6 +4733,25 @@ test("driving removes attached and loose personal cars and keeps the round cars 
     assertEq(#env.spawned, practice and 1 or 0, "spare cars came back")
     assert(env.objects[100])
   end
+end)
+
+test("AI setup waits for active-round cleanup to be scheduled", function()
+  local env = bootClient()
+  env.fire("cnr_roundSetup", copy(SETUP))
+  env.fire("cnr_setupAI", {model = "pickup", ai = {{id = -1, role = "runner", name = "AI runner"}}})
+  assertEq(#env.spawned, 0)
+  env.tick(1)
+  assertEq(#env.spawned, 1)
+end)
+
+test("extra own cars are removed and AI cars are kept", function()
+  local env = bootClient()
+  local aiCar = practiceAsCop(env)
+  local extra = env.addObject(120)
+  env.ownCars = { [extra.id] = true, [aiCar.id] = true }
+  env.tick(2)
+  assertEq(env.objects[extra.id], nil)
+  assertEq(env.objects[aiCar.id], aiCar)
 end)
 
 test("practice with three full slots places both AI cars after freeing the trailer and spare", function()

@@ -22,8 +22,7 @@ function M.setNotify(fn)
 end
 
 local function command(car, cmd)
-  local obj = car.gameId and getObjectByID(car.gameId)
-  if obj then obj:queueLuaCommand(cmd) end
+  arcade.cars.queue(car.gameId, cmd)
 end
 
 local function setFreeze(car, on)
@@ -90,8 +89,8 @@ function M.removeCars(list)
   for _, car in pairs(list) do
     local obj = car.gameId and getObjectByID(car.gameId)
     if obj then
-      obj:queueLuaCommand('ai.setMode("disabled")')
-      obj:delete()
+      arcade.cars.queue(obj, 'ai.setMode("disabled")')
+      arcade.cars.delete(car.gameId)
     end
   end
 end
@@ -105,12 +104,12 @@ local function spawnCar(model, config, a, pos, rot)
   local opt = vehicles.options(a.role == "cop" and vehicles.copConfig(model, config) or config, a.color)
   opt.autoEnterVehicle = false
   opt.pos, opt.rot = pos, rot
-  local veh = core_vehicles.spawnNewVehicle(model, opt)
+  local veh = arcade.cars.spawn(model, opt, "disposable")
   if not veh then
     notify("Could not spawn " .. tostring(a.name) .. ", is MaxCars high enough?", "warn")
     return nil
   end
-  if aiOnly then veh:queueLuaCommand(HOLD_INPUTS) end
+  if aiOnly then arcade.cars.queue(veh, HOLD_INPUTS) end
   lastInstance = lastInstance + 1
   return veh, lastInstance
 end
@@ -150,8 +149,8 @@ function M.rebuild(model, config)
     local obj = car.gameId and getObjectByID(car.gameId)
     if obj then
       local pos, rot = obj:getPosition(), game.uprightRotation(obj)
-      obj:queueLuaCommand('ai.setMode("disabled")')
-      obj:delete()
+      arcade.cars.queue(obj, 'ai.setMode("disabled")')
+      arcade.cars.delete(car.gameId)
       local veh, instance = spawnCar(model, config, car, pos, rot)
       car.gameId, car.instance = veh and veh:getID(), instance
       car.reported, car.lastFreeze = false, nil
@@ -210,7 +209,7 @@ function M.tick(clock)
       end
       if car.frozen and clock - (car.lastFreeze or 0) >= FREEZE_REASSERT then
         car.lastFreeze = clock
-        obj:queueLuaCommand("controller.setFreeze(1)")
+        arcade.cars.queue(obj, "controller.setFreeze(1)")
       end
       if car.fleeing and clock - (car.fleeCheckedAt or -math.huge) >= FLEE_CHECK then
         car.fleeCheckedAt = clock
@@ -225,12 +224,12 @@ function M.lightsOn(headlights)
   for _, car in pairs(cars) do
     local obj = car.gameId and getObjectByID(car.gameId)
     if obj then
-      if car.role == "cop" then obj:queueLuaCommand(LIGHTS_ON) end
+      if car.role == "cop" then arcade.cars.queue(obj, LIGHTS_ON) end
       if headlights then
-        obj:queueLuaCommand(HEADLIGHTS_ON)
+        arcade.cars.queue(obj, HEADLIGHTS_ON)
         car.headlights = true
       elseif car.headlights then
-        obj:queueLuaCommand(HEADLIGHTS_OFF)
+        arcade.cars.queue(obj, HEADLIGHTS_OFF)
         car.headlights = nil
       end
     end

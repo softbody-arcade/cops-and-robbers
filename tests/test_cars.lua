@@ -229,7 +229,9 @@ test("cars leave undoes what it holds", function()
   local cars = toolsFor(env)
   local roundId = place(env)
   local extra = cars.spawn("pickup", {}, "disposable")
+  cars.scheduleCleanup()
   cars.leave()
+  assertEq(cars.cleanupPending(), false)
   assertEq(env.objects[roundId], env.veh)
   assertEq(env.objects[extra.id], nil)
   assertEq(cars.roundCar(), nil)
@@ -251,12 +253,11 @@ end)
 test("a practice round car is not retired with a cleanup", function()
   local env = bootClient()
   local cars = toolsFor(env)
-  local scheduled = 0
-  env.manager.game.attach({ active = function() return true end, scheduleCleanup = function() scheduled = scheduled + 1 end })
+  env.manager.game.attach({ active = function() return true end })
   local id = place(env, { practice = true })
   env.engineHook("onVehicleDestroyed", id)
   assertEq(cars.roundCar(), nil)
-  assertEq(scheduled, 0)
+  assertEq(cars.cleanupPending(), false)
 end)
 
 test("queue reaches a car that is no longer a round car", function()
@@ -437,4 +438,85 @@ test("arcade.cars and arcade/cars are different modules", function()
   assert(server ~= client)
   assertEq(debug.getinfo(server.new, "S").source, "@server/CopsAndRobbers/arcade/cars.lua")
   assertEq(debug.getinfo(client.placeRound, "S").source, "@client/lua/ge/extensions/arcade/cars.lua")
+end)
+
+local function spawnPracticeCar()
+  local ai = require("copsAndRobbers/ai")
+  ai.setup({ model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  return assert(ai.objects()[1]).obj
+end
+
+for _, delayed in ipairs({ false, true }) do
+  test("AI practice cars are deleted by the manager's leave when the game's cleanup throws (delayed callback: " .. tostring(delayed) .. ")", function()
+    local env = bootClient()
+    local cars = toolsFor(env)
+    local car = spawnPracticeCar()
+    local deletions, callbacks = 0, 0
+    local delete = car.delete
+    car.delete = function(self)
+      deletions = deletions + 1
+      if deletions == 1 then error("injected game cleanup failure", 0) end
+      delete(self)
+      if not delayed then env.engineHook("onVehicleDestroyed", self.id) end
+    end
+    local hooks = require("arcade/game")
+    local original = hooks.call
+    hooks.call = function(name, ...)
+      if name == "vehicleDestroyed" then callbacks = callbacks + 1 end
+      return original(name, ...)
+    end
+    env.engineHook("onClientEndMission")
+    assertEq(deletions, 2)
+    assertEq(env.objects[car.id], nil)
+    assertEq(cars.cleanupPending(), false)
+    if delayed then env.engineHook("onVehicleDestroyed", car.id) end
+    assertEq(callbacks, 0)
+    local replacement = env.addObject(car.id)
+    replacement:delete()
+    env.engineHook("onVehicleDestroyed", replacement.id)
+    assertEq(callbacks, 1)
+  end)
+end
+
+test("a disposable record is dropped when its car is destroyed", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local car = cars.spawn("pickup", {}, "disposable")
+  car:delete()
+  env.engineHook("onVehicleDestroyed", car.id)
+  local replacement = env.addObject(car.id)
+  cars.leave()
+  assertEq(env.objects[car.id], replacement)
+end)
+
+test("a disposable record is dropped when its car is replaced in place", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local car = cars.spawn("pickup", {}, "disposable")
+  env.engineHook("onBeforeVehicleReplaced", car.id)
+  car.model = "etk800"
+  cars.leave()
+  assertEq(env.objects[car.id], car)
+end)
+
+test("parking, extra-car removal and game-requested deletes reach the destroyed hook", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local spectate = env.manager.spectate
+  local destroyed = {}
+  env.manager.game.attach({ vehicleDestroyed = function(id) destroyed[#destroyed + 1] = id end })
+  local extra = env.addObject(120)
+  local disposable = cars.spawn("pickup", {}, "disposable")
+  env.ownCars = { [extra.id] = true }
+  for _, car in ipairs({env.veh, extra, disposable}) do
+    local delete = car.delete
+    car.delete = function(self)
+      delete(self)
+      env.engineHook("onVehicleDestroyed", self.id)
+    end
+  end
+  spectate.removeExtras(env.veh.id)
+  spectate.park()
+  cars.delete(disposable.id)
+  assertEq(table.concat(destroyed, ","), "120,100," .. disposable.id)
 end)

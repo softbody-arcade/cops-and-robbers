@@ -41,7 +41,7 @@ local statusActive = false
 local chaseStart
 local infoParts
 local infoSeenAt
-local nextCarCleanup, pendingAISetup, drivingPractice
+local pendingAISetup, drivingPractice
 local rebuildId, pendingRebuild
 local runnerId
 local runnerOut = false
@@ -166,7 +166,8 @@ local function onPlanStart(data)
 end
 
 local function onSetupAI(data)
-  if active and not nextCarCleanup then
+  local cars = carsService()
+  if active and not (cars and cars.cleanupPending()) then
     pendingAISetup = data
     return
   end
@@ -381,7 +382,8 @@ local function onSpectate(data)
   local traffic = trafficService()
   if traffic then traffic.removeOwn() end
   if spectate then spectate.park() end
-  nextCarCleanup = clock + 1
+  local cars = carsService()
+  if cars then cars.scheduleCleanup() end
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
   runnerOut = phase == "headstart" or phase == "running"
@@ -652,7 +654,8 @@ local function endRound(leaving)
   local cars = carsService()
   active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
   local spectate = spectateService()
-  pendingAISetup, nextCarCleanup = nil, nil
+  pendingAISetup = nil
+  if cars then cars.cancelCleanup() end
   evolving, rebuildId, pendingRebuild = false, nil, nil
   buildBaselineAt, buildBaseline, lastChangeKey, lastChanges, lastChangeCheck = nil, nil, "", {}, 0
   resetLockUntil, resetAllowed, serverResetAllowed = nil, false, false
@@ -714,7 +717,8 @@ local function onRoundEnd(data)
   local cancelled = d.reason == "cancelled" or not hudfeed.isResultReason(d.reason)
   if cancelled and not wasActive then return end
   hudfeed.showResult(d, clock)
-  if caughtCar then caughtCar:queueLuaCommand("fire.explodeVehicle()") end
+  local cars = carsService()
+  if cars and caughtCar then cars.queue(caughtCar, "fire.explodeVehicle()") end
 end
 
 local function onTop(data)
@@ -823,8 +827,8 @@ local function updatePendingPlacement(cars)
       local placedRebuild = pendingRebuild
       pendingRebuild = nil
       local spectate = spectateService()
-      if spectate then spectate.removeExtras(event.id, ai.objects()) end
-      nextCarCleanup = clock + 1
+      if spectate then spectate.removeExtras(event.id) end
+      cars.scheduleCleanup()
       if pendingAISetup then
         local setup = pendingAISetup
         pendingAISetup = nil
@@ -1021,25 +1025,6 @@ local function updateHeli(target)
   end
 end
 
-local function updateCarCleanup(cars)
-  if not nextCarCleanup or clock < nextCarCleanup then return end
-  nextCarCleanup = clock + 1
-  local spectate = spectateService()
-  if (spectate and spectate.bystanderParking()) or spectating then
-    if spectate then spectate.park(ai.objects()) end
-  elseif active and cars then
-    local id = cars.roundCar()
-    if not id or not getObjectByID(id) then
-      if drivingPractice then
-        nextCarCleanup = nil
-        return
-      end
-      id = cars.adoptReplacement()
-    end
-    if spectate and id then spectate.removeExtras(id, ai.objects()) end
-  end
-end
-
 local function onUpdate(dtReal, dtSim)
   if not conditions then return end
   local spectate = spectateService()
@@ -1055,7 +1040,7 @@ local function onUpdate(dtReal, dtSim)
   end
   local cars = m and m.cars
   updatePendingPlacement(cars)
-  updateCarCleanup(cars)
+  if cars then cars.cleanupStep(drivingPractice) end
   updateResetLock()
   if cars then cars.ownCarStep() end
   local report = ai.tick(clock)
@@ -1224,8 +1209,6 @@ local function attachGame(arcade)
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
     carName = ai.nameOf,
-    scheduleCleanup = function() nextCarCleanup = clock + 1 end,
-    cancelCleanup = function() nextCarCleanup = nil end,
   })
 end
 

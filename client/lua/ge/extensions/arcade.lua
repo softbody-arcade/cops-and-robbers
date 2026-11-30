@@ -134,6 +134,23 @@ local function onRoundCars(data)
   game.call("onRoundCars", previous)
 end
 
+local function onParkBystanderCars(data)
+  if not game.attached() then return end
+  local activeOK, active = game.call("active")
+  if not activeOK or active ~= false then return end
+  local spectatingOK, spectating = game.call("spectating")
+  if not spectatingOK or spectating ~= false then return end
+  local decoded = jsonDecode(data) or {}
+  if decoded.on == true and not spectate.bystanderParking() then
+    spectate.startBystander()
+    cars.scheduleCleanup()
+  elseif decoded.on == false and spectate.bystanderParking() then
+    spectate.stopBystander()
+    cars.cancelCleanup()
+    spectate.restore()
+  end
+end
+
 local function registerEvent(name, handler)
   AddEventHandler(name, handler, "arcade")
   registeredEvents[#registeredEvents + 1] = name
@@ -177,7 +194,7 @@ function M.onExtensionLoaded()
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart)
     registerEvent("cnr_roundCars", onRoundCars)
-    registerEvent("cnr_parkBystanderCars", spectate.onParkBystanderCars)
+    registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end
@@ -206,6 +223,7 @@ end
 
 function M.onBeforeVehicleReplaced(id)
   spectate.forgetVehicle(id)
+  cars.vehicleReplaced(id)
   locks.forget(id)
   world.vehicleGone(id)
 end

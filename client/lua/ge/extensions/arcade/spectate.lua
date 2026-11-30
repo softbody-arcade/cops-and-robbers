@@ -1,5 +1,6 @@
 local game = require("arcade/game")
 local carUtil = require("arcade/carUtil")
+local cars = require("arcade/cars")
 
 local M = {}
 
@@ -23,14 +24,13 @@ local function isTraffic(id)
   return type(entry) == "table" and entry.isAi == true
 end
 
-local function ownCars(exclude)
+local function ownCars(skipDisposable)
   local list, seen = {}, {}
-  for _, car in ipairs(exclude or {}) do seen[car.obj:getID()] = true end
   local parking = gameplay_parking
   local parkedCars = parking and parking.getParkedCarsData and parking.getParkedCarsData() or {}
   local function add(veh)
     local id = veh and veh:getID()
-    if id and not seen[id] and not parkedCars[id] and not isTraffic(id)
+    if id and not seen[id] and not (skipDisposable and cars.isDisposable(veh)) and not parkedCars[id] and not isTraffic(id)
       and veh.vehicleGroup ~= "autoParking" and veh.vehicleGroup ~= "autoTraffic" then
       seen[id] = true
       list[#list + 1] = veh
@@ -55,8 +55,8 @@ function M.personalCar()
   end
 end
 
-function M.removeExtras(roundId, exclude)
-  for _, car in ipairs(ownCars(exclude)) do
+function M.removeExtras(roundId)
+  for _, car in ipairs(ownCars(true)) do
     if car:getID() ~= roundId then car:delete() end
   end
 end
@@ -113,12 +113,12 @@ local function rigRegistered(id, visited)
   return true
 end
 
-function M.park(exclude)
+function M.park()
   if not parked then
     restoring = nil
     parked = {}
   end
-  local cars = ownCars(exclude)
+  local cars = ownCars(true)
   for i = #cars, 1, -1 do
     if not rigRegistered(cars[i]:getID(), {}) then table.remove(cars, i) end
   end
@@ -349,22 +349,9 @@ function M.stopBystander()
   bystander = false
 end
 
-function M.onParkBystanderCars(data)
-  if not game.attached() then return end
-  local activeOK, active = game.call("active")
-  if not activeOK or active ~= false then return end
-  local spectatingOK, spectating = game.call("spectating")
-  if not spectatingOK or spectating ~= false then return end
-  local decoded = jsonDecode(data) or {}
-  if decoded.on == true and not bystander then
-    bystander = true
-    M.park()
-    game.call("scheduleCleanup")
-  elseif decoded.on == false and bystander then
-    M.stopBystander()
-    game.call("cancelCleanup")
-    M.restore()
-  end
+function M.startBystander()
+  bystander = true
+  M.park()
 end
 
 function M.leave()

@@ -15,7 +15,8 @@ local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
 local modesState = carModes.new()
 local disposable = {}
-local managerDeletes = {}
+local selfDeleted = {}
+local nextCleanup
 
 local function active()
   local ok, value = game.call("active")
@@ -74,15 +75,39 @@ function M.spawn(name, opt, lifetime)
 end
 
 function M.delete(id)
-  disposable[id] = nil
+  local original = disposable[id]
   local veh = getObjectByID(id)
   if veh then veh:delete() end
+  if disposable[id] == original then disposable[id] = nil end
+end
+
+function M.isDisposable(veh)
+  return disposable[veh:getID()] == veh
+end
+
+function M.vehicleReplaced(id)
+  disposable[id] = nil
 end
 
 function M.forget(id)
-  local managed = managerDeletes[id]
-  managerDeletes[id], disposable[id] = nil, nil
-  return managed
+  if selfDeleted[id] then
+    selfDeleted[id] = nil
+    return true
+  end
+  disposable[id] = nil
+  return false
+end
+
+function M.scheduleCleanup()
+  nextCleanup = clock.now() + 1
+end
+
+function M.cancelCleanup()
+  nextCleanup = nil
+end
+
+function M.cleanupPending()
+  return nextCleanup ~= nil
 end
 
 function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
@@ -98,7 +123,7 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   end
   roundModel = name
   if not veh then return nil end
-  game.call("cancelCleanup")
+  M.cancelCleanup()
   local id = veh:getID()
   round = { id = id, lifetime = "round", practice = opts and opts.practice }
   retired = nil
@@ -126,10 +151,10 @@ end
 function M.retire(id, practice)
   if practice == nil then practice = round and round.practice end
   round, placement = nil, nil
-  game.call("cancelCleanup")
+  M.cancelCleanup()
   if active() and not practice then
     if id then retired = { id = id, key = ownKey() } end
-    game.call("scheduleCleanup")
+    M.scheduleCleanup()
   end
 end
 
@@ -146,6 +171,26 @@ function M.adoptReplacement()
   if id and getObjectByID(id) and MPVehicleGE.isOwn(id) then
     round = { id = id, lifetime = "round" }
     return id
+  end
+end
+
+function M.cleanupStep(practice)
+  if not nextCleanup or clock.now() < nextCleanup then return end
+  M.scheduleCleanup()
+  local spectate = require("arcade/spectate")
+  local _, spectating = game.call("spectating")
+  if spectate.bystanderParking() or spectating == true then
+    spectate.park()
+  elseif active() then
+    local id = M.roundCar()
+    if not id or not getObjectByID(id) then
+      if practice then
+        M.cancelCleanup()
+        return
+      end
+      id = M.adoptReplacement()
+    end
+    if id then spectate.removeExtras(id) end
   end
 end
 
@@ -231,12 +276,13 @@ function M.vehicleModes(data)
 end
 
 function M.leave()
+  M.cancelCleanup()
   M.endRound()
   for id, original in pairs(disposable) do
     local veh = getObjectByID(id)
     disposable[id] = nil
     if veh == original then
-      managerDeletes[id] = true
+      selfDeleted[id] = true
       veh:delete()
     end
   end

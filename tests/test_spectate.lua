@@ -812,9 +812,7 @@ test("cnr_parkBystanderCars is ignored while active, spectating, or with a missi
   }) do
     withCamera(function(cam)
       local env = bootClient()
-      local scheduled = 0
       if hooks then
-        hooks.scheduleCleanup = function() scheduled = scheduled + 1 end
         env.manager.game.attach(hooks)
       else
         env.manager.game.detach()
@@ -822,7 +820,7 @@ test("cnr_parkBystanderCars is ignored while active, spectating, or with a missi
       env.fire("cnr_parkBystanderCars", { on = true })
       assertEq(env.objects[env.veh.id], env.veh)
       assertEq(cam.free, false)
-      assertEq(scheduled, 0)
+      assertEq(env.manager.cars.cleanupPending(), false)
     end)
   end
 end)
@@ -831,18 +829,20 @@ cameraTest("bystander parking on then off restores and warns through notify", fu
   local calls = {}
   env.manager.game.attach({
     active = no, spectating = no,
-    scheduleCleanup = function() calls[#calls + 1] = "scheduled" end,
-    cancelCleanup = function() calls[#calls + 1] = "cancelled" end,
-    notify = function(text, tone) calls[#calls + 1] = text .. " (" .. tone .. ")" end,
+    notify = function(text, tone)
+      assertEq(env.manager.cars.cleanupPending(), false)
+      calls[#calls + 1] = text .. " (" .. tone .. ")"
+    end,
   })
   env.fire("cnr_parkBystanderCars", { on = true })
   env.fire("cnr_parkBystanderCars", { on = true })
   assertEq(env.objects[env.veh.id], nil)
+  assertEq(env.manager.cars.cleanupPending(), true)
   local spawnCar = core_vehicles.spawnNewVehicle
   core_vehicles.spawnNewVehicle = function() return nil end
   env.fire("cnr_parkBystanderCars", { on = false })
   env.fire("cnr_parkBystanderCars", { on = false })
-  assertEq(table.concat(calls, ","), "scheduled,cancelled,Your car could not be put back (warn)")
+  assertEq(table.concat(calls, ","), "Your car could not be put back (warn)")
   assertEq(cam.free, false)
   core_vehicles.spawnNewVehicle = spawnCar
   env.fire("cnr_parkBystanderCars", { on = true })
