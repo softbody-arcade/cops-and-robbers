@@ -104,3 +104,88 @@ test("lights forgets the round on leave and clears the headlight timestamp on at
   checkHeadlights(4)
   assertEq(#env.veh.commands, before + 2)
 end)
+
+test("the game defers collecting AI cars until light sync is due", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local step = env.manager.lights.syncStep
+  local called = false
+  env.manager.lights.syncStep = function(extraCars)
+    assertEq(extraCars, ai.objects)
+    called = true
+    return step(extraCars)
+  end
+  env.tick(0.1)
+  assertEq(called, true)
+
+  attach(env, true, false)
+  local reads = 0
+  local function cars()
+    reads = reads + 1
+    return {}
+  end
+  env.manager.game.setClock(4)
+  step(cars)
+  assertEq(reads, 0)
+  env.manager.game.setClock(5)
+  step(cars)
+  step(cars)
+  assertEq(reads, 1)
+end)
+
+local function roundHeadlights(enabled)
+  local env = bootClient()
+  attach(env, true, false)
+  local lights = require("arcade/lights")
+  local prefs = require("arcade/prefs")
+  prefs.set("headlights", enabled)
+  lights.startRound()
+  local clock = 0
+  return function(on, dark, placed)
+    prefs.set("headlights", on)
+    env.sky.state.time = dark and 0.5 or 0
+    if placed then lights.placed() end
+    clock = clock + 1
+    env.manager.game.setClock(clock)
+    local before = #env.veh.commands
+    lights.headlightStep()
+    if #env.veh.commands == before then return nil end
+    assertEq(#env.veh.commands, before + 1)
+    local state = env.veh.commands[before + 1]:match("electrics%.setLightsState%((%d)%)")
+    assert(state == "1" or state == "0", "expected a headlight command")
+    return state == "1" and "on" or "off"
+  end
+end
+
+test("placing a car in the dark switches the lights on once", function()
+  local step = roundHeadlights(true)
+  assertEq(step(true, true, true), "on")
+  assertEq(step(true, true, false), nil)
+  assertEq(step(true, true, false), nil)
+end)
+
+test("sunset turns on, sunrise turns off, once each", function()
+  local step = roundHeadlights(true)
+  assertEq(step(true, false, true), nil)
+  assertEq(step(true, true, false), "on")
+  assertEq(step(true, false, false), "off")
+  assertEq(step(true, false, false), nil)
+end)
+
+test("switching on in prep applies now, switching off leaves the lights", function()
+  local step = roundHeadlights(false)
+  assertEq(step(false, true, true), nil)
+  assertEq(step(true, true, false), "on")
+  assertEq(step(false, true, false), nil)
+  assertEq(step(false, false, false), nil)
+end)
+
+test("the switch off never sends anything", function()
+  local step = roundHeadlights(false)
+  for _, dark in ipairs({ true, false, true }) do assertEq(step(false, dark, true), nil) end
+end)
+
+test("a fresh state with no placement lights in the dark and leaves the day alone", function()
+  assertEq(roundHeadlights(true)(true, true, false), "on")
+  assertEq(roundHeadlights(true)(true, false, false), nil)
+end)

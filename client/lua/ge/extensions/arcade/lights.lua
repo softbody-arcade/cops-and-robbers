@@ -71,6 +71,7 @@ function M.syncStep(extraCars)
   local cmd = syncCommand(lightSyncCount)
   local veh = active and carUtil.ownVehicle()
   if veh then veh:queueLuaCommand(cmd) end
+  if type(extraCars) == "function" then extraCars = extraCars() end
   for _, car in ipairs(extraCars) do car.obj:queueLuaCommand(cmd) end
   for _, obj in ipairs(traffic.objects()) do obj:queueLuaCommand(cmd) end
 end

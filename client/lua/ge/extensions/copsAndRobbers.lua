@@ -1019,7 +1019,7 @@ local function onUpdate(dtReal, dtSim)
   updateLightsAndPatch()
   if m then
     m.lights.headlightStep()
-    m.lights.syncStep(ai.objects())
+    m.lights.syncStep(ai.objects)
   end
   if spectate then spectate.watchStep() end
   local runnerObj = (active and role == "cop" or spectating) and runnerObject() or nil
