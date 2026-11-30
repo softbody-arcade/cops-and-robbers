@@ -5,10 +5,12 @@ local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
 local clock = require("arcade/clock")
 local traffic = require("arcade/traffic")
+local tags = require("arcade/tags")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
 
+resets.add("tags", tags)
 resets.add("world", world)
 resets.add("traffic", traffic)
 
@@ -29,7 +31,7 @@ local conditions = {
   },
   roof = { new = roof.new, step = roof.step },
 }
-local M = { conditions = conditions, world = world, traffic = traffic }
+local M = { conditions = conditions, world = world, traffic = traffic, tags = tags }
 M.game = {
   attach = game.attach,
   detach = game.detach,

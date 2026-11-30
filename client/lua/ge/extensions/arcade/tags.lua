@@ -1,3 +1,5 @@
+local clock = require("arcade/clock")
+
 local M = {}
 
 local TICK_INTERVAL = 1
@@ -91,9 +93,10 @@ function M.set(newTarget)
   for _, key in ipairs(sortedKeys(keys)) do hideKey(key) end
 end
 
-function M.tick(clock)
-  if clock - lastTick < TICK_INTERVAL then return end
-  lastTick = clock
+function M.tick()
+  local now = clock.now()
+  if now - lastTick < TICK_INTERVAL then return end
+  lastTick = now
   for _, key in ipairs(sortedKeys(hiddenKeys)) do
     local v = vehicleEntry(key)
     if v then v.hideNametag = true end
@@ -104,15 +107,22 @@ function M.tick(clock)
   wrap()
 end
 
-function M.clear()
+function M.leave()
   clearTags()
   target = nil
 end
 
-function M.unload()
-  M.clear()
+local function unload()
+  M.leave()
   unwrap()
   drawFailed = false
+end
+
+M.unload = unload
+
+function M.reset()
+  unload()
+  lastTick = -math.huge
 end
 
 return M

@@ -12,7 +12,7 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|lightning_flash|lightning)|cnrLightningBoltRod)\b"
+    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod)\b"
 )
 allowed_object_names = re.compile(r"cnr_(?:lightning_bolt_(?:[0-9]+_[0-9]+)?|thunder_[0-9]*)")
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
@@ -72,6 +72,8 @@ def check_file(path, side, names, manager=False):
 
 with TemporaryDirectory() as directory:
     cases = [
+        ("tags.lua", 'log("E", "cnr_hiding", "minimap draw failed")', True, "tags log name"),
+        ("tags.lua", 'log("E", "cnr_hiding_extra", "minimap draw failed")', False, "unlisted tags log name"),
         ("sky.lua", "local lastRunnerPos = nil", False, "lastRunnerPos"),
         ("sky.lua", "local deepcopy, scope", True, "deepcopy and scope"),
         ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"\nextensions.load(GAME_EXTENSION)', True, "manager game name constant"),

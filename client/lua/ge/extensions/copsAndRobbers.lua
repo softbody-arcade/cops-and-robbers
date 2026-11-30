@@ -15,7 +15,6 @@ local nearby = require("copsAndRobbers/nearby")
 local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
-local hiding = require("copsAndRobbers/hiding")
 local playerSettings = require("copsAndRobbers/playerSettings")
 local ownLights = require("copsAndRobbers/ownLights")
 local spectator = require("copsAndRobbers/spectator")
@@ -715,7 +714,7 @@ local function endRound(leaving)
   lightsState = nil
   if m then m.conditions.restore(leaving) end
   if m and m.traffic then m.traffic.stop() end
-  hiding.clear()
+  if m and m.tags then m.tags.set(nil) end
   hidingTarget = nil
   runnerShown = true
   local own = ownVehicle()
@@ -996,9 +995,12 @@ end
 
 local function updateHiding(obj)
   if not active then return end
+  local m = manager()
+  local tags = m and m.tags
+  if not tags then return end
   local keys, vids
   if role == "runner" then
-    if hidingTarget and clock - hidingBuiltAt < HIDING_INTERVAL then return hiding.tick(clock) end
+    if hidingTarget and clock - hidingBuiltAt < HIDING_INTERVAL then return tags.tick() end
     hidingBuiltAt = clock
     keys, vids = copHidingSets()
   elseif role == "cop" and not runnerShown then
@@ -1009,15 +1011,15 @@ local function updateHiding(obj)
     if obj then vids[obj:getID()] = true end
   end
   if not keys then
-    hiding.set(nil)
+    tags.set(nil)
   else
     local t = hidingTarget
     if not t or not sameSet(t.keys, keys) or not sameSet(t.vids, vids) then
       hidingTarget = { vids = vids, keys = keys }
     end
-    hiding.set(hidingTarget)
+    tags.set(hidingTarget)
   end
-  hiding.tick(clock)
+  tags.tick()
 end
 
 local function humanSightTarget()
@@ -1459,7 +1461,8 @@ M.onExtensionUnloaded = function()
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "copsAndRobbers") end
   end
   registeredEvents = {}
-  protectedCleanup(hiding.unload)
+  local m = manager()
+  if m and m.tags then protectedCleanup(m.tags.unload) end
   protectedCleanup(leaveServer)
   protectedCleanup(clearGameModules)
   local m = manager()

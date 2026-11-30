@@ -416,7 +416,7 @@ test("an outside unload of the game leaves the sky untouched", function()
     env.fire("cnr_sky", { weather = "rain" })
     assertEq(calls, 1)
     assertEq(conditions.weather(), "rain")
-    require("copsAndRobbers/hiding").unload = failCleanup
+    manager.tags.unload = failCleanup
     extensions.unload("copsAndRobbers")
     assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
     local before = #lines
@@ -456,13 +456,13 @@ end
 test("a reloaded game is fresh and has one handler per event", function()
   local env = bootClient()
   assertEq(firstProbe(env), 1)
-  local oldHiding = require("copsAndRobbers/hiding")
-  oldHiding.unload = failCleanup
+  local oldHudfeed = require("copsAndRobbers/hudfeed")
+  env.manager.tags.unload = failCleanup
   unloadManager()
   extensions.load("arcade")
   assertHandlers(env, 1, true)
   assert(_G.copsAndRobbers and _G.copsAndRobbers ~= env.M)
-  assert(require("copsAndRobbers/hiding") ~= oldHiding)
+  assert(require("copsAndRobbers/hudfeed") ~= oldHudfeed)
   assertEq(firstProbe(env), 1)
 end)
 
@@ -609,28 +609,30 @@ end)
 
 test("a game reloaded under the same manager gets fresh modules after cleanup fails", function()
   local env = bootClient()
-  local hiding = require("copsAndRobbers/hiding")
-  hiding.unload = failCleanup
+  local hudfeed = require("copsAndRobbers/hudfeed")
+  local unload = env.manager.tags.unload
+  env.manager.tags.unload = failCleanup
   extensions.unload("copsAndRobbers")
+  env.manager.tags.unload = unload
   extensions.load("copsAndRobbers")
   assertEq(_G.arcade, env.manager)
-  assert(require("copsAndRobbers/hiding") ~= hiding, "reload reused the failed hiding module")
+  assert(require("copsAndRobbers/hudfeed") ~= hudfeed, "reload reused the game HUD feed module")
   assertHandlers(env, 1, true)
 end)
 
-for _, failedStep in ipairs({ "hiding.unload", "leaveServer" }) do
+for _, failedStep in ipairs({ "tags.unload", "leaveServer" }) do
   test("a reloaded spectator starts at the server clock after a failed " .. failedStep, function()
     local env = bootClient()
     local conditions = env.manager.conditions
     setupRound(env, { weather = "rain" })
     env.tick(30, 1)
-    if failedStep == "hiding.unload" then
-      require("copsAndRobbers/hiding").unload = failCleanup
+    if failedStep == "tags.unload" then
+      env.manager.tags.unload = failCleanup
     else
       require("copsAndRobbers/ai").removeCars = failCleanup
     end
     extensions.unload("copsAndRobbers")
-    if failedStep == "hiding.unload" then
+    if failedStep == "tags.unload" then
       assertEq(countResets(env, "CnRPanel"), 1, "panel resets")
       assertEq(countResets(env, "CnRBoard"), 1, "board resets")
     end
@@ -668,7 +670,7 @@ test("a game whose manager was missing during load can finish unloading", functi
   local errors = recordErrors("cnr")
   extensions.unload("copsAndRobbers")
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
-  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assertEq(package.loaded["copsAndRobbers/hudfeed"], nil)
   assert(env.lastTrigger("CnRBoard"), "game did not finish leaving the server")
   assertEq(#errors, 0)
 end)
@@ -755,7 +757,7 @@ for _, phase in ipairs({ "mid-round thunderstorm", "locked sky restore blend" })
       assertEq(sky.locked, false)
       assert(sky.objects.cnr_precipitation)
     end
-    require("copsAndRobbers/hiding").unload = failCleanup
+    env.manager.tags.unload = failCleanup
     local writes = #sky.setStates
     unloadManager()
     assertEq(#sky.setStates, writes + 1)
@@ -774,7 +776,7 @@ end
 for _, hook in ipairs({ "onExtensionUnloaded", "onClientEndMission", "onBeamMPServerLeave" }) do
   test("game hook returns normally and logs its failed cleanup: " .. hook, function()
     local env = bootClient()
-    require("copsAndRobbers/hiding").unload = failCleanup
+    env.manager.tags.unload = failCleanup
     env.manager.conditions.drop = failCleanup
     env.manager.conditions.clearLightning = function() error("leaveServer lightning failure") end
     local errors = recordErrors("cnr")
@@ -831,7 +833,7 @@ test("the manager evicts only the game and its submodules from the game cache", 
   local remaining = package.loaded.copsAndRobbersLeaderboard
   package.loaded.copsAndRobbersLeaderboard = nil
   assertEq(package.loaded.copsAndRobbers, nil)
-  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assertEq(package.loaded["copsAndRobbers/hudfeed"], nil)
   assertEq(remaining, sentinel, "unrelated module was evicted")
 end)
 
@@ -1222,7 +1224,7 @@ test("pin: a throwing game handler removal is contained", function()
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
   assert(#errors >= 1, "no cnr error logged")
   for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
-  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assertEq(package.loaded["copsAndRobbers/hudfeed"], nil)
 end)
 
 test("a throwing game lifecycle call is contained without an extra cnr error", function()
@@ -1233,7 +1235,7 @@ test("a throwing game lifecycle call is contained without an extra cnr error", f
   assert(ok, err)
   assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
   assertEq(#errors, 0)
-  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+  assertEq(package.loaded["copsAndRobbers/hudfeed"], nil)
 end)
 
 local function lightningLeft(objects)
