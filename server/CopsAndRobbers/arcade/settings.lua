@@ -278,20 +278,22 @@ function M.new(path, decl, log)
 
   function s:load()
     local values, corrupt, bytes, readErr, code = store.decode(path, log)
+    local fallback
     if readErr and code ~= 2 then
-      log(basename .. " could not be read, using defaults: " .. tostring(readErr))
+      fallback = basename .. " could not be read, using defaults"
+      log(fallback .. ": " .. tostring(readErr))
     elseif corrupt or bytes == "" then
-      local warning = basename .. " is not valid JSON, using defaults; "
+      fallback = basename .. " is not valid JSON, using defaults"
       local copy, err = keepBrokenFile(path, bytes)
       if copy then
-        log(warning .. "kept a copy as " .. copy:match("[^/\\]+$"))
+        log(fallback .. "; kept a copy as " .. copy:match("[^/\\]+$"))
       else
-        log(warning .. "could not keep a copy: " .. tostring(err))
+        log(fallback .. "; could not keep a copy: " .. tostring(err))
       end
     end
     use(values or {})
     for _, w in ipairs(warnings) do log("config: " .. w) end
-    return live, warnings, raw
+    return live, warnings, raw, fallback
   end
 
   function s:effective()
