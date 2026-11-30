@@ -375,6 +375,7 @@ test("writeFile validates the folder and pattern before any filesystem call", fu
     return write(...)
   end
   for _, opts in ipairs({
+    { dir = other },
     { dir = other, mkdir = other },
     { dir = dir, mkdir = other },
     { dir = dir, mkdir = dir, pattern = "%.cdae$" },
@@ -529,3 +530,41 @@ for _, beforeRegistration in ipairs({ false, true }) do
     assertEq(package.loaded["arcade/world"], nil)
   end)
 end
+
+test("reset survives a stale handle whose comparison throws", function()
+  local world, env = boot()
+  local obj = assert(world.createObject("TSStatic", "example", setup))
+  local replacement = createObject("TSStatic")
+  local mt = getmetatable(obj)
+  if not mt then
+    mt = {}
+    setmetatable(obj, mt)
+    setmetatable(replacement, mt)
+  end
+  local eq = mt.__eq
+  mt.__eq = fail
+  local byId = scenetree.findObjectById
+  scenetree.findObjectById = function() return replacement end
+  local ok, err = pcall(world.reset)
+  mt.__eq, scenetree.findObjectById = eq, byId
+  assert(ok, err)
+end)
+
+test("writeFile refuses a path with a backslash and a sweep skips one", function()
+  local world, env = boot()
+  local dir = "/temp/example"
+  local calls = 0
+  local write = writeFile
+  _G.writeFile = function(...)
+    calls = calls + 1
+    return write(...)
+  end
+  assertEq(world.writeFile(dir .. "/sub\\model_1.dae", "refused", { dir = dir, mkdir = dir, pattern = "%.dae$" }), false)
+  _G.writeFile = write
+  assertEq(calls, 0)
+  local stray = dir .. "/sub\\model_2.dae"
+  env.files[stray] = "elsewhere"
+  world.sweepFiles(dir, "*.dae", "%.dae$")
+  world.reset()
+  assertEq(env.files[stray], "elsewhere")
+end)

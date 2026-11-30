@@ -19,8 +19,13 @@ local function lookupUnresolved(entry)
   return findByName(entry.name)
 end
 
+local function same(a, b)
+  local ok, equal = pcall(function() return a == b end)
+  return not ok or equal
+end
+
 local function isUnresolvedObject(entry, obj)
-  return obj == entry.obj or (obj ~= nil and obj == entry.registered)
+  return same(obj, entry.obj) or (obj ~= nil and same(obj, entry.registered))
 end
 
 local function removeUnresolved(entry)
@@ -42,14 +47,14 @@ end
 
 local function removeRecorded(id, entry)
   local checked, obj = findById(id)
-  if checked and obj ~= entry.obj then
+  if checked and not same(obj, entry.obj) then
     objects[id] = nil
     return true
   end
   if checked then
     local deleted = deleteObject(entry.obj)
     checked, obj = findById(id)
-    if deleted and checked and obj ~= entry.obj then
+    if deleted and checked and not same(obj, entry.obj) then
       objects[id] = nil
       return true
     end
@@ -231,7 +236,7 @@ local function sweep(dir, glob, pattern, folder)
   if not (FS and FS.findFiles and FS.removeFile) then return end
   for _, path in ipairs(FS:findFiles(dir .. "/", glob, 0, true, false) or {}) do
     local parent, name = path:match("^(.*)/([^/]+)$")
-    if parent == dir and name:find(pattern) and not isKept(folder, name) then
+    if parent == dir and not path:find("\\", 1, true) and name:find(pattern) and not isKept(folder, name) then
       FS:removeFile(path)
     end
   end
@@ -240,7 +245,7 @@ end
 function M.writeFile(path, text, opts)
   opts = opts or {}
   local dir, name = path:match("^(.*)/([^/]+)$")
-  if not dir or (opts.dir ~= nil and opts.dir ~= dir) or (opts.mkdir ~= nil and opts.mkdir ~= dir) then
+  if not dir or path:find("\\", 1, true) or (opts.dir ~= nil and opts.dir ~= dir) or (opts.mkdir ~= nil and opts.mkdir ~= dir) then
     return false
   end
   if opts.pattern ~= nil then
