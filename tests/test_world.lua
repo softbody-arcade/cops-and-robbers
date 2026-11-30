@@ -28,12 +28,18 @@ test("create records and returns the object in engine order", function()
     record("create")
     return create(class)
   end
-  Sim.upcast = function(obj) record("upcast"); return obj end
+  local upcast = create("TSStatic")
+  Sim.upcast = function(obj)
+    assert(obj ~= upcast)
+    record("upcast")
+    return upcast
+  end
   scenetree.findObject = function(name) record("find"); return find(name) end
   scenetree.MissionGroup.addObject = function(group, obj) record("add"); add(group, obj) end
   env.sky.onEffect = function(_, _, key) record(key) end
   local obj = assert(world.createObject("TSStatic", "example", setup, { upcast = true }))
   assertEq(table.concat(calls, ","), "create,upcast,setField,canSave,registerObject,find,add")
+  assertEq(obj, upcast)
   assertEq(obj, find("example"))
   assertEq(obj.canSave, false)
   assertEq(#world.pending(), 0)
@@ -105,10 +111,10 @@ local function preventDelete(throws)
     local obj = create(class)
     local original = obj.delete
     obj.delete = throws and fail or function() end
-    restore = function() obj.delete = original end
+    restore = function() obj.delete = original; return obj end
     return obj
   end
-  return function() restore() end
+  return function() return restore() end
 end
 
 test("a warm-up whose delete silently fails stays pending", function()
@@ -154,7 +160,10 @@ test("the warm-up keeps its sequence", function()
     return create(class)
   end
   env.sky.onEffect = function(_, _, key) calls[#calls + 1] = key end
-  scenetree.MissionGroup.addObject = fail
+  scenetree.MissionGroup.addObject = function()
+    calls[#calls + 1] = "unexpected add"
+    fail()
+  end
   world.warmObject("TSStatic", "example", setup)
   assertEq(table.concat(calls, ","), "create,setField,canSave,registerObject,delete")
   assertEq(scenetree.findObject("example"), nil)
@@ -178,8 +187,94 @@ test("a lookup that throws counts as alive", function()
   assertEq(world.removeObject(obj), false)
   assertEq(world.pending()[1], "example")
   scenetree.findObjectById = find
-  assertEq(find(id), nil, "delete attempted despite lookup failure")
+  assertEq(find(id), obj, "identity was unavailable")
   world.reset()
+  assertEq(find(id), nil)
+  assertEq(#world.pending(), 0)
+end)
+
+test("reset drops a stale scene record when an id is reused", function()
+  local world, env = boot()
+  local obj = assert(world.createObject("TSStatic", "example", setup))
+  local id = obj:getID()
+  obj:delete()
+  env.sky.nextObjectId = id
+  local replacement = createObject("TSStatic")
+  replacement:registerObject("replacement")
+  world.reset()
+  assertEq(scenetree.findObjectById(id), replacement)
+  assertEq(env.sky.deadTouches, 0)
+  assertEq(#world.pending(), 0)
+end)
+
+test("removeObject accepts a live handle whose id belonged to a stale record", function()
+  local world, env = boot()
+  local old = assert(world.createObject("TSStatic", "example", setup))
+  local id = old:getID()
+  old:delete()
+  env.sky.nextObjectId = id
+  local replacement = createObject("TSStatic")
+  replacement:registerObject("replacement")
+  assertEq(world.removeObject(replacement), true)
+  assertEq(scenetree.findObjectById(id), nil)
+  assertEq(env.sky.deadTouches, 0)
+end)
+
+test("removeObject by name also removes a leftover replacing a stale record", function()
+  local world = boot()
+  local obj = assert(world.createObject("TSStatic", "example", setup))
+  obj:delete()
+  local replacement = createObject("TSStatic")
+  replacement:registerObject("example")
+  assertEq(world.removeObject("example"), true)
+  assertEq(scenetree.findObject("example"), nil)
+end)
+
+test("a throwing name lookup stays pending until reset can remove the object", function()
+  local world = boot()
+  local obj = createObject("TSStatic")
+  obj:registerObject("example")
+  local find = scenetree.findObject
+  scenetree.findObject = fail
+  assertEq(world.removeObject("example"), false)
+  assertEq(world.pending()[1], "example")
+  scenetree.findObject = find
+  world.reset()
+  assertEq(find("example"), nil)
+  assertEq(#world.pending(), 0)
+end)
+
+test("a failed create with a throwing cleanup lookup stays pending", function()
+  local world, env = boot()
+  local find = scenetree.findObject
+  scenetree.findObject = fail
+  local obj, err = world.createObject("TSStatic", "example", fail)
+  assertEq(obj, nil)
+  assertEq(err, "injected failure")
+  assertEq(world.pending()[1], "example")
+  scenetree.findObject = find
+  world.reset()
+  assertEq(#world.pending(), 0)
+  assertEq(env.sky.deadTouches, 0)
+end)
+
+test("a failed create keeps its original handle when scenetree is absent", function()
+  local world, env = boot()
+  local restore = preventDelete(true)
+  local scene = scenetree
+  local obj, err = world.createObject("TSStatic", "example", function()
+    _G.scenetree = nil
+    fail()
+  end)
+  assertEq(obj, nil)
+  assertEq(err, "injected failure")
+  assertEq(world.pending()[1], "example")
+  _G.scenetree = scene
+  local original = restore()
+  local deleted
+  env.sky.onEffect = function(_, handle, key) if key == "delete" then deleted = handle end end
+  world.reset()
+  assertEq(deleted, original)
   assertEq(#world.pending(), 0)
 end)
 
@@ -243,11 +338,9 @@ test("a kept cache file survives reset and a stray variant does not", function()
   local world, env = boot()
   local dir, glob, pattern = "/temp/example", "model_*.dae", "^model_%d+%.dae$"
   local keep, stray, unrelated = dir .. "/model_1.dae", dir .. "/model_2.dae", dir .. "/model_old.dae"
-  local opts = { keep = true, mkdir = dir, dir = dir, pattern = pattern }
-  assertEq(world.writeFile(keep, "cache", opts), true)
-  assertEq(env.directories[1], dir)
+  env.files[keep], env.files[stray], env.files[unrelated] = "cache", "stray", "other"
   world.sweepFiles(dir, glob, pattern, "model_1.dae")
-  env.files[stray], env.files[unrelated] = "stray", "other"
+  assertEq(env.files[stray], nil, "immediate sweep")
   world.reset()
   assertEq(env.files[keep], "cache")
   assertEq(env.files[stray], nil)
@@ -269,6 +362,90 @@ test("a write marked keep survives a later sweep of its folder", function()
   assertEq(env.files[stray], nil)
 end)
 
+test("writeFile validates the folder and pattern before any filesystem call", function()
+  local world, env = boot()
+  local dir, other = "/temp/example", "/temp/other"
+  local path = dir .. "/model_1.dae"
+  local outside = other .. "/model_1.dae"
+  env.files[outside] = "unrelated"
+  local calls = 0
+  local write = writeFile
+  _G.writeFile = function(...)
+    calls = calls + 1
+    return write(...)
+  end
+  for _, opts in ipairs({
+    { dir = other, mkdir = other },
+    { dir = dir, mkdir = other },
+    { dir = dir, mkdir = dir, pattern = "%.cdae$" },
+    { pattern = "[" },
+  }) do
+    assertEq(world.writeFile(path, "refused", opts), false)
+  end
+  assertEq(calls, 0)
+  assertEq(#env.directories, 0)
+  assert(world.writeFile(path, "temporary", { dir = dir, mkdir = dir, pattern = "%.dae$" }))
+  assertEq(env.directories[1], dir)
+  world.reset()
+  assertEq(env.files[path], nil)
+  assertEq(env.files[outside], "unrelated")
+end)
+
+test("the model write and cache sweeps supersede both old copies", function()
+  local world, env = boot()
+  local dir, cache = "/temp/example", "/temp/temp/example"
+  for i = 1, 2 do
+    local name = "model_" .. i
+    assert(world.writeFile(dir .. "/" .. name .. ".dae", "model", { keep = true, mkdir = dir }))
+    env.files[cache .. "/" .. name .. ".cdae"] = "cache"
+    world.sweepFiles(dir, "model_*.dae", "^model_%d+%.dae$", name .. ".dae")
+    world.sweepFiles(cache, "model_*.cdae", "^model_%d+%.cdae$", name .. ".cdae")
+  end
+  world.sweepFiles(dir, "*.dae", "%.dae$")
+  world.sweepFiles(cache, "*.cdae", "%.cdae$")
+  world.reset()
+  assertEq(env.files[dir .. "/model_1.dae"], nil)
+  assertEq(env.files[cache .. "/model_1.cdae"], nil)
+  assertEq(env.files[dir .. "/model_2.dae"], "model")
+  assertEq(env.files[cache .. "/model_2.cdae"], "cache")
+end)
+
+test("a new keep written for a pattern supersedes its earlier keep", function()
+  local world, env = boot()
+  local dir, pattern = "/temp/example", "^model_%d+%.dae$"
+  assert(world.writeFile(dir .. "/model_1.dae", "old", { pattern = pattern, keep = true }))
+  assert(world.writeFile(dir .. "/model_2.dae", "current", { pattern = pattern, keep = true }))
+  world.reset()
+  assertEq(env.files[dir .. "/model_1.dae"], nil)
+  assertEq(env.files[dir .. "/model_2.dae"], "current")
+end)
+
+test("sweep entries preserve both globs for the same folder and Lua pattern", function()
+  local world, env = boot()
+  local dir, pattern = "/temp/example", "^model_%d+%."
+  local model, cache = dir .. "/model_1.dae", dir .. "/model_1.cdae"
+  env.files[cache] = "cache"
+  world.sweepFiles(dir, "*.dae", pattern)
+  assertEq(env.files[cache], "cache", "passed the supplied glob")
+  world.sweepFiles(dir, "*.cdae", pattern)
+  assertEq(env.files[cache], nil)
+  env.files[model], env.files[cache] = "model", "cache"
+  world.reset()
+  assertEq(env.files[model], nil)
+  assertEq(env.files[cache], nil)
+end)
+
+test("sweep removes only files in the requested parent folder", function()
+  local world, env = boot()
+  local dir = "/temp/example"
+  local inside, outside = dir .. "/model_1.dae", dir .. "/nested/model_1.dae"
+  env.files[inside], env.files[outside] = "stray", "unrelated"
+  FS.findFiles = function() return { inside, outside } end
+  world.sweepFiles(dir, "*.dae", "%.dae$")
+  assertEq(env.files[inside], nil)
+  assertEq(env.files[outside], "unrelated")
+end)
+
 test("world leave undoes what it holds", function()
   local world, env = boot()
   local car = env.addObject(713)
@@ -286,6 +463,7 @@ test("world reset has the same cleanup level as leave", function()
   local car = env.addObject(713)
   world.setVehicle(car, "signal", "on", "off")
   world.reset()
+  assertEq(table.concat(car.commands, ","), "on,off")
   world.leave()
   assertEq(table.concat(car.commands, ","), "on,off")
 end)
@@ -295,11 +473,25 @@ test("world leave and reset are idle when nothing is held", function()
     effects = "full",
     steps = function(env, lines)
       local world = worldFor(env)
+      local reads = 0
+      for _, api in ipairs({
+        { scenetree, "findObject" }, { scenetree, "findObjectById" },
+        { _G, "getObjectByID" }, { FS, "findFiles" }, { FS, "fileExists" }, { _G, "readFile" },
+      }) do
+        local owner, key = api[1], api[2]
+        local original = owner[key]
+        owner[key] = function(...)
+          reads = reads + 1
+          return original(...)
+        end
+      end
       local before = #lines
       world.leave()
-      assertEq(#lines, before, "empty leave")
+      assertEq(#lines, before, "empty leave effects")
+      assertEq(reads, 0, "empty leave reads")
       world.reset()
-      assertEq(#lines, before, "empty reset")
+      assertEq(#lines, before, "empty reset effects")
+      assertEq(reads, 0, "empty reset reads")
     end,
   })
 end)
