@@ -223,8 +223,12 @@ function M.onExtensionLoaded()
 end
 
 function M.onClientEndMission()
-  game.call("missionEnd")
+  local _, _, failure = game.call("missionEnd")
   protectedCleanup(conditions.drop)
+  if failure == "error" then
+    -- Retire game state while preserving vehicle undo records for resets.leave().
+    game.call("serverLeave", true)
+  end
   protectedCleanup(streetLights.clear)
   resets.leave()
 end
