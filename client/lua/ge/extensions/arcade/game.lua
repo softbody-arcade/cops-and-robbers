@@ -28,7 +28,9 @@ function M.call(name, ...)
   if not hook then return false, nil, "missing" end
   local ok, result = pcall(hook, ...)
   if not ok then
-    log("E", "arcade", name .. " hook failed: " .. tostring(result))
+    local converted, message = pcall(tostring, result)
+    if not converted or type(message) ~= "string" then message = "(error object could not be converted)" end
+    log("E", "arcade", name .. " hook failed: " .. message)
     return false, nil, "error"
   end
   return true, result

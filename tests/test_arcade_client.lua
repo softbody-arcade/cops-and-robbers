@@ -67,6 +67,20 @@ test("call distinguishes false from unavailable", function()
   assertEq(reason, nil)
 end)
 
+test("call contains a throwing error formatter", function()
+  local env = bootClient()
+  local game = require("arcade/game")
+  local err = setmetatable({}, { __tostring = function() error("formatter failed") end })
+  env.manager.game.attach({ active = function() error(err, 0) end })
+  local errors = recordErrors()
+  local ok, result, reason = game.call("active")
+  assertEq(ok, false)
+  assertEq(result, nil)
+  assertEq(reason, "error")
+  assertEq(#errors, 1)
+  assertEq(errors[1], "active hook failed: (error object could not be converted)")
+end)
+
 test("cnr_sky applies when spectating", function()
   local env = bootClient()
   env.manager.game.attach({
@@ -140,16 +154,17 @@ end)
 test("a sky requires the boolean true from the game gate", function()
   clientTraceRun({ steps = function(env, lines)
     local calls = 0
-    local before = #lines
-    for _, result in ipairs({ false, 1 }) do
+    local before, errors = #lines, recordErrors()
+    for _, fixture in ipairs({ { "active", false }, { "active", 1 }, { "spectating", 1 } }) do
       env.manager.game.attach({
-        active = function() return result end,
+        [fixture[1]] = function() return fixture[2] end,
         onSky = function() calls = calls + 1 end,
       })
       env.fire("cnr_sky", { weather = "snow" })
     end
     assertEq(calls, 0)
     assertEq(#lines, before)
+    assertEq(#errors, 0)
   end })
 end)
 
@@ -417,6 +432,40 @@ test("a stale game is unloaded before a fresh load", function()
   assert(extensions.isExtensionLoaded("copsAndRobbers"))
   assert(_G.copsAndRobbers ~= env.M)
   assertHandlers(env, 1, true)
+end)
+
+local function assertStaleUnloadRefused(refuse)
+  local env = bootClient()
+  local unload = extensions.unload
+  extensions.unload = function(name)
+    if name == "copsAndRobbers" then return refuse() end
+    unload(name)
+  end
+  extensions.unload("arcade")
+  assertEq(_G.copsAndRobbers, env.M)
+  local load, attempts = extensions.load, 0
+  extensions.load = function(name)
+    if name == "copsAndRobbers" then attempts = attempts + 1 end
+    load(name)
+  end
+  local errors = recordErrors()
+  extensions.load("arcade")
+  assertEq(#errors, 1)
+  assert(errors[1]:find("game extension is still loaded after unload", 1, true))
+  assertEq(attempts, 0)
+  assertEq(#env.manualExtensions, 0)
+  assertEq(require("arcade/game").attached(), false)
+  for _, name in ipairs(managerEvents) do assertEq(env.handlerCount(name), 0, name) end
+  return errors[1]
+end
+
+test("reload leaves a stale game in auto mode when the engine refuses to unload it", function()
+  assertEq(assertStaleUnloadRefused(function() end), "game extension is still loaded after unload")
+end)
+
+test("reload logs a single error when the engine throws and leaves the stale game loaded", function()
+  local message = assertStaleUnloadRefused(failCleanup)
+  assert(message:find("injected cleanup failure", 1, true))
 end)
 
 test("a game reloaded under the same manager gets fresh modules after cleanup fails", function()
@@ -886,8 +935,34 @@ test("manager unload restores the sky and grip when lightning cleanup fails", fu
   assertEq(asphalt.slidingFrictionCoefficient, 0.70)
   assertEq(sky.objects.cnr_precipitation, nil)
   assertEq(sky.objects.cnr_rain_sound, nil)
+  assertEq(#errors, 2)
+  for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
+end)
+
+test("manager unload retries a failed immediate sky restore", function()
+  local env = bootClient()
+  local sky = env.sky
+  sky.locked = true
+  local saved = core_environment.getState()
+  saved.groundWind = vec3(saved.groundWind.x, saved.groundWind.y, saved.groundWind.z)
+  setupRound(env, { time = "night", weather = "rain", driving = true })
+  env.tick(4)
+  assert(sky.locked and sky.objects.cnr_precipitation)
+  require("copsAndRobbers/ai").remove = failCleanup
+  local setState, attempts = core_environment.setState, 0
+  core_environment.setState = function(...)
+    attempts = attempts + 1
+    if attempts == 1 then error("injected first restore failure") end
+    return setState(...)
+  end
+  local errors = recordErrors()
+  unloadManager()
+  assertEq(sky.locked, true)
+  assertEq(sky.objects.cnr_precipitation, nil)
+  assertSavedSky(sky.state, saved)
+  assertEq(attempts, 2)
   assertEq(#errors, 1)
-  assert(errors[1]:find("injected cleanup failure", 1, true))
+  assert(errors[1]:find("injected first restore failure", 1, true))
 end)
 
 test("pin: the manager's update passes its own lightning tail to the sky", function()
@@ -977,24 +1052,28 @@ test("pin: a throwing street-light clear at mission end still lets the mission t
   assert(errors[1]:find("injected cleanup failure", 1, true), errors[1])
 end)
 
-local gameUnloadSteps = {
-  { "handler removal", function() RemoveEventHandler = failCleanup end },
-  { "game hooks", function(env) env.manager.game.unloaded = failCleanup end },
-}
+test("pin: a throwing game handler removal is contained", function()
+  bootClient()
+  RemoveEventHandler = failCleanup
+  local errors = recordErrors("cnr")
+  local ok, err = pcall(extensions.unload, "copsAndRobbers")
+  assert(ok, err)
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
+  assert(#errors >= 1, "no cnr error logged")
+  for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
+  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+end)
 
-for _, step in ipairs(gameUnloadSteps) do
-  test("pin: a throwing game unload step is contained: " .. step[1], function()
-    local env = bootClient()
-    step[2](env)
-    local errors = recordErrors("cnr")
-    local ok, err = pcall(extensions.unload, "copsAndRobbers")
-    assert(ok, err)
-    assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
-    assert(#errors >= 1, "no cnr error logged")
-    for _, message in ipairs(errors) do assert(message:find("injected cleanup failure", 1, true), message) end
-    assertEq(package.loaded["copsAndRobbers/hiding"], nil)
-  end)
-end
+test("a throwing game lifecycle call is contained without an extra cnr error", function()
+  local env = bootClient()
+  env.manager.game.unloaded = failCleanup
+  local errors = recordErrors("cnr")
+  local ok, err = pcall(extensions.unload, "copsAndRobbers")
+  assert(ok, err)
+  assertEq(extensions.isExtensionLoaded("copsAndRobbers"), false)
+  assertEq(#errors, 0)
+  assertEq(package.loaded["copsAndRobbers/hiding"], nil)
+end)
 
 local function lightningLeft(objects)
   local left = {}

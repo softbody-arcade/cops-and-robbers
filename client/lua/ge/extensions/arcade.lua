@@ -12,15 +12,11 @@ local conditions = {
   forecast = sky.forecast, WEATHER = sky.WEATHER, startClock = sky.startClock,
   restore = sky.restore, drop = sky.drop,
 }
-local gameResetOnUnload = false
 local M = { conditions = conditions }
 M.game = {
   attach = game.attach,
   detach = game.detach,
-  unloaded = function()
-    game.unloaded()
-    gameResetOnUnload = true
-  end,
+  unloaded = game.unloaded,
   setClock = game.setClock,
 }
 local lightningState = lightning.new()
@@ -98,19 +94,27 @@ local function clearModules(root, includeRoot)
   end
 end
 
-local function unloadGame()
+local function unloadGame(stale)
   protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
-  protectedCleanup(extensions.unload, GAME_EXTENSION)
+  local ok, err = pcall(extensions.unload, GAME_EXTENSION)
+  if not ok and not stale then log("E", "arcade", tostring(err)) end
+  local gone = false
   protectedCleanup(function()
-    if extensions.isExtensionLoaded(GAME_EXTENSION) then
-      log("E", "arcade", "game extension is still loaded after unload")
+    gone = not extensions.isExtensionLoaded(GAME_EXTENSION)
+    if not gone then
+      local message = "game extension is still loaded after unload"
+      if stale and not ok then message = message .. ": " .. tostring(err) end
+      log("E", "arcade", message)
+    elseif stale and not ok then
+      log("E", "arcade", tostring(err))
     end
   end)
   protectedCleanup(clearModules, GAME_EXTENSION, true)
+  return gone
 end
 
 function M.onExtensionLoaded()
-  if extensions.isExtensionLoaded(GAME_EXTENSION) then unloadGame() end
+  if extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true) then return end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
@@ -134,9 +138,8 @@ function M.vehicleModes(data)
 end
 
 function M.onExtensionUnloaded()
-  gameResetOnUnload = false
   unloadGame()
-  if not gameResetOnUnload then protectedCleanup(conditions.reset) end
+  protectedCleanup(conditions.reset)
   protectedCleanup(streetLights.clear)
   protectedCleanup(M.game.detach)
   if RemoveEventHandler then

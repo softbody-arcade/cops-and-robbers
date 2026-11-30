@@ -1395,7 +1395,7 @@ M.onExtensionUnloaded = function()
   protectedCleanup(leaveServer)
   protectedCleanup(clearGameModules)
   local m = manager()
-  if m and m.game then protectedCleanup(m.game.unloaded) end
+  if m and m.game then pcall(m.game.unloaded) end
 end
 M.onClientEndMission = function()
   local m = manager()
