@@ -161,8 +161,6 @@ local function restoreMissing(path, log)
         if not removed then log("could not remove " .. backup .. ": " .. tostring(removeErr)) end
         return
       end
-      local primary = store.read(path)
-      if primary and decodeBytes(primary) then return end
     end
   end
   return "could not restore from " .. backup .. ": " .. tostring(err)
@@ -170,13 +168,14 @@ end
 
 function store.decode(path, recoveryLog)
   local s, err, code = store.read(path)
+  local restoreErr
   if recoveryLog and code == 2 then
-    local restoreErr = restoreMissing(path, recoveryLog)
-    if restoreErr then return nil, false, nil, restoreErr end
+    restoreErr = restoreMissing(path, recoveryLog)
     s, err, code = store.read(path)
   end
+  local value = s and s ~= "" and decodeBytes(s)
+  if restoreErr and not value then return nil, false, nil, restoreErr end
   if not s or s == "" then return nil, false, s, err, code end
-  local value = decodeBytes(s)
   if not value then return nil, true, s end
   return value, false
 end

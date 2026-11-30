@@ -1234,34 +1234,36 @@ test("leaderboard startup restores an interrupted save and appends future runs",
   assertEq(runs[2].player, "Reinder")
 end)
 
-test("leaderboard startup loads a primary restored just before backup inspection", function()
-  local env = bootWithSavingBackup()
-  local path = env.dir .. "data/leaderboard.json"
-  local backup = path .. ".saving-backup"
-  local exists = FS.Exists
-  FS.Exists = function(name)
-    if name == backup then assert(os.rename(backup, path)) end
-    return exists(name)
-  end
-  local ok, err = pcall(env.reload)
-  FS.Exists = exists
-  assert(ok, err)
-  env.call("cnr_board", 1, '{"action":"open"}')
-  local before = decodeJson(env.lastSent("cnr_boardState").data).rounds
-  runningRound(env)
-  env.panel(1, "end")
-  env.reload()
-  env.call("cnr_board", 1, '{"action":"open"}')
-  local after = decodeJson(env.lastSent("cnr_boardState").data).rounds
-  local saved = decodeJson(readFileAt(path)).runs
-  env.cleanup()
-  assertEq(#before, 1)
-  assertEq(before[1].player, "Recovered")
-  assertEq(#after, 2)
-  assertEq(#saved, 2)
-  assertEq(saved[1].player, "Recovered")
-  assertEq(saved[2].player, "Reinder")
-end)
+for _, operation in ipairs({ "Exists", "IsFile" }) do
+  test("leaderboard startup loads a primary restored during " .. operation, function()
+    local env = bootWithSavingBackup()
+    local path = env.dir .. "data/leaderboard.json"
+    local backup = path .. ".saving-backup"
+    local inspect = FS[operation]
+    FS[operation] = function(name)
+      if name == backup then assert(os.rename(backup, path)) end
+      return inspect(name)
+    end
+    local ok, err = pcall(env.reload)
+    FS[operation] = inspect
+    assert(ok, err)
+    env.call("cnr_board", 1, '{"action":"open"}')
+    local before = decodeJson(env.lastSent("cnr_boardState").data).rounds
+    runningRound(env)
+    env.panel(1, "end")
+    env.reload()
+    env.call("cnr_board", 1, '{"action":"open"}')
+    local after = decodeJson(env.lastSent("cnr_boardState").data).rounds
+    local saved = decodeJson(readFileAt(path)).runs
+    env.cleanup()
+    assertEq(#before, 1)
+    assertEq(before[1].player, "Recovered")
+    assertEq(#after, 2)
+    assertEq(#saved, 2)
+    assertEq(saved[1].player, "Recovered")
+    assertEq(saved[2].player, "Reinder")
+  end)
+end
 
 for _, failure in ipairs({
   { label = "checking the restore destination", operation = "Exists" },
