@@ -69,14 +69,6 @@ function M.activate(state)
   state.active = true
 end
 
-local function saveRemoval(env, name, layout)
-  local update = deepCopy(layout)
-  update.filename = name
-  local ok = pcall(env.api.saveLayout, update)
-  local written = env.readLayout(name)
-  return ok and written and same(written.apps or {}, layout.apps or {}), written
-end
-
 local function autoPlaced(app)
   return type(app.settings) == "table" and app.settings.cnrAutoPlaced == true
 end
@@ -95,74 +87,98 @@ local function finishCopy(operation, env, layout)
   return ok and env.copyGone(name, operation.kind)
 end
 
-function M.retry(operation, env)
-  local name = operation.layout
-  local layout = env.readLayout(name)
-  if operation.kind ~= "remove" then return finishCopy(operation, env, layout) end
-  if not layout then
-    for _, available in ipairs(env.api.getAvailableLayouts() or {}) do
-      if available.filename == name then
-        layout = deepCopy(available)
-        break
-      end
-    end
-  end
-  if not layout then return true end
+local function saveLayout(env, name, layout)
+  local update = deepCopy(layout)
+  update.filename = name
+  local ok = pcall(env.api.saveLayout, update)
+  local written = env.readLayout(name)
+  if not ok or not written then return nil end
+  local expected = deepCopy(layout)
+  expected.filename = written.filename ~= nil and name or nil
+  if same(expected, written) then return written end
+end
 
-  local removed = false
-  for i = #(layout.apps or {}), 1, -1 do
-    local app = layout.apps[i]
-    if app.appName == operation.data and autoPlaced(app) then
-      table.remove(layout.apps, i)
+local function ownedCopy(group, name, persisted)
+  local copy = group.copies[name]
+  if copy and not same(copy.data, persisted) then
+    group.copies[name] = nil
+    return nil
+  end
+  return copy
+end
+
+local function removeApp(state, env, name)
+  local group = state.group
+  if not env.fileExists(name) then
+    group.copies[name] = nil
+    return true
+  end
+  local fresh = env.readLayout(name)
+  if not fresh then return false end
+  local copy = ownedCopy(group, name, fresh)
+  local saved = env.savedPlacements
+  local removed, changed = false, false
+  for i = #(fresh.apps or {}), 1, -1 do
+    local app = fresh.apps[i]
+    if app.appName == state.appName and autoPlaced(app) then
+      if saved then
+        local geometry = usablePlacement(app.placement, state.placement)
+        if same(geometry, state.placement) then geometry = nil end
+        if not same(saved[name], geometry) then
+          saved[name] = geometry
+          changed = true
+        end
+      end
+      table.remove(fresh.apps, i)
       removed = true
     end
   end
-  if not removed then return true end
-  return saveRemoval(env, name, layout)
+  if removed then
+    fresh = saveLayout(env, name, fresh)
+    if not fresh then return false, nil, changed end
+  end
+  if copy then
+    copy.data = deepCopy(fresh)
+    if same(copy.baseApps, fresh.apps or {}) then
+      group.copies[name] = nil
+      if not finishCopy(copy, env, fresh) then return true, copy, changed end
+    end
+  end
+  return true, nil, changed
 end
 
-function M.leave(state, env, closeLayout)
-  local layouts = env.api.getAvailableLayouts() or {}
-  state.active = false
-  state.placed, state.optedOut = {}, {}
-  local api = env.api
-  local saved = env.savedPlacements
-  local changed = false
+function M.retry(operation, env)
+  if operation.kind ~= "remove" then
+    return finishCopy(operation, env, env.readLayout(operation.layout))
+  end
+  local ok, copy, changed = removeApp(operation.data, env, operation.layout)
+  if changed then env.savePlacements() end
+  return ok, copy
+end
+
+function M.leave(state, env, layouts, protected)
+  layouts = layouts or env.api.getAvailableLayouts()
+  assert(type(layouts) == "table", "layout list unavailable")
+  if not protected then
+    state.active = false
+    state.placed, state.optedOut = {}, {}
+  end
   local pending = {}
+  local changed = false
   for _, layout in ipairs(layouts) do
     local name = layout.filename
-    local persisted = env.readLayout(name)
-    local fresh = persisted or deepCopy(layout)
-    local removed = false
-    for i = #(fresh.apps or {}), 1, -1 do
-      local app = fresh.apps[i]
-      if app.appName == state.appName and (name == closeLayout or autoPlaced(app)) then
-        if saved then
-          local geometry = usablePlacement(app.placement, state.placement)
-          if same(geometry, state.placement) then geometry = nil end
-          if not same(saved[name], geometry) then
-            saved[name] = geometry
-            changed = true
-          end
-        end
-        table.remove(fresh.apps, i)
-        removed = true
+    if not protected or not protected[name] then
+      local ok, copy, saved = removeApp(state, env, name)
+      changed = changed or saved
+      if not ok then
+        pending[#pending + 1] = { kind = "remove", layout = name, data = state }
+      elseif copy then
+        pending[#pending + 1] = copy
       end
-    end
-    local savedLayout = true
-    if removed then
-      savedLayout, persisted = saveRemoval(env, name, fresh)
-      if not savedLayout then
-        pending[#pending + 1] = { kind = "remove", layout = name, data = state.appName }
-      end
-    end
-    local copy = state.group.copies[name]
-    if savedLayout and copy and same(copy.data, persisted) then
-      if not finishCopy(copy, env, persisted) then pending[#pending + 1] = copy end
-      state.group.copies[name] = nil
     end
   end
   if changed then env.savePlacements() end
+  local api = env.api
   local ok, current = pcall(api.getCurrentLayout)
   if ok and type(current) == "table" and current.filename then pcall(api.setCurrentLayout, current.filename) end
   return pending
@@ -177,10 +193,15 @@ function M.tick(state, env)
   local current = api.getCurrentLayout()
   if type(current) ~= "table" or not current.filename then return false end
   local name = current.filename
-  local fresh = env.readLayout(name) or current
+  local exists = env.fileExists(name)
+  local persisted = exists and env.readLayout(name) or nil
+  local fresh = persisted
+  if not exists then fresh = env.readOriginal(name) end
+  if not fresh then return false end
+  local copy = ownedCopy(state.group, name, persisted)
   if appIndex(fresh, state.appName) then
     state.placed[name] = true
-    return true
+    return true, nil, name
   end
   if state.placed[name] then
     state.placed[name] = nil
@@ -191,32 +212,27 @@ function M.tick(state, env)
   end
   if state.optedOut[name] then return false end
   local copyKind
-  if not state.group.copies[name] then
-    if current.userFileExists == false then
+  if not copy then
+    if not exists then
       copyKind = "resetCopy"
     elseif env.fromMod and env.fromMod(name) then
       copyKind = "removeUserFile"
     end
   end
   local updated = deepCopy(fresh)
-  updated.filename = name
   updated.apps = updated.apps or {}
   local remembered = env.savedPlacements and usablePlacement(env.savedPlacements[name], state.placement)
   updated.apps[#updated.apps + 1] = { appName = state.appName, placement = remembered or deepCopy(state.placement), settings = { cnrAutoPlaced = true } }
-  api.saveLayout(updated)
-  local written = env.readLayout(name)
-  local index = appIndex(written, state.appName)
-  if index then
-    state.placed[name] = true
-    if copyKind then
-      local baseline = deepCopy(written)
-      table.remove(baseline.apps, index)
-      state.group.copies[name] = { kind = copyKind, layout = name, data = baseline }
-    end
-    api.setCurrentLayout(name)
-    return true
+  local written = saveLayout(env, name, updated)
+  if not written then return false end
+  if copyKind then
+    copy = { kind = copyKind, layout = name, baseApps = deepCopy(fresh.apps or {}) }
+    state.group.copies[name] = copy
   end
-  return false
+  if copy then copy.data = deepCopy(written) end
+  state.placed[name] = true
+  api.setCurrentLayout(name)
+  return true, nil, name
 end
 
 return M

@@ -33,9 +33,12 @@ end
 function fakeLayouts()
   local name = "/settings/ui_apps/layouts/beammp.uilayout.json"
   local other = "/settings/ui_apps/layouts/alternate.uilayout.json"
-  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name, userCopies = {} }
+  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name, userCopies = {}, stock = {}, archives = {} }
   L.api = {
-    getCurrentLayout = function() return { filename = L.current, apps = L.disk[L.current].apps, userFileExists = true } end,
+    getCurrentLayout = function()
+      return { filename = L.current, apps = L.disk[L.current].apps,
+        userFileExists = L.userCopies[L.current] == true or L.archives[L.current] == true }
+    end,
     setCurrentLayout = function() end,
     getAvailableLayouts = function()
       return { { filename = name, apps = L.disk[name].apps }, { filename = other, apps = L.disk[other].apps } }
@@ -191,6 +194,19 @@ end
 function bootClient(opts)
   opts = opts or {}
   if opts.engineFakes and not opts.layouts then opts.layouts = fakeLayouts() end
+  if opts.layouts then
+    local layouts = opts.layouts
+    for _, name in ipairs({ layouts.name, layouts.other }) do
+      local original = name:gsub("^/settings/ui_apps/layouts/", "/settings/ui_apps/originalLayouts/")
+      local stock = (opts.files or {})[original]
+      local origin = (opts.origins or {})[name]
+      layouts.stock[name] = stock or { apps = {} }
+      layouts.archives[name] = type(origin) == "string" and origin ~= ""
+      if layouts.userCopies[name] == nil then
+        layouts.userCopies[name] = not stock and not layouts.archives[name]
+      end
+    end
+  end
   local env = { actionFilter = {}, sent = {}, triggers = {}, toasts = {}, objects = {}, replaced = {}, spawned = {}, nextId = 200, removedFiles = {} }
   for name in pairs(package.loaded) do
     if name == "copsAndRobbers" or name:match("^copsAndRobbers/") or name == "arcade" or name:match("^arcade/") then
@@ -219,7 +235,11 @@ function bootClient(opts)
   _G.jsonWriteFile = function(path, data) env.written[path] = deepcopy(data) return true end
   _G.jsonReadFile = function(path)
     env.reads[path] = (env.reads[path] or 0) + 1
-    if opts.layouts and opts.layouts.disk[path] then return deepcopy(opts.layouts.disk[path]) end
+    local layouts = opts.layouts
+    if layouts and (path == layouts.name or path == layouts.other) then
+      if layouts.userCopies[path] or layouts.archives[path] then return deepcopy(layouts.disk[path]) end
+      return nil
+    end
     return (opts.files or {})[path]
   end
   _G.deepcopy = function(t)
@@ -336,15 +356,18 @@ function bootClient(opts)
   installExtensions(env)
   _G.FS = {
     fileExists = function(_, path)
-      if opts.layouts and opts.layouts.disk[path] then
-        return opts.layouts.userCopies[path] == true or (opts.origins or {})[path] ~= nil
+      local layouts = opts.layouts
+      if layouts and (path == layouts.name or path == layouts.other) then
+        return layouts.userCopies[path] == true or layouts.archives[path] == true
       end
       return true
     end,
     removeFile = function(_, path)
       env.removedFiles[#env.removedFiles + 1] = path
       env.files[path] = nil
-      if opts.layouts then opts.layouts.userCopies[path] = nil end
+      if opts.layouts and (path == opts.layouts.name or path == opts.layouts.other) then
+        opts.layouts.userCopies[path] = false
+      end
       return 0
     end,
     getFileOriginInfo = function(_, path)
@@ -456,7 +479,11 @@ function bootClient(opts)
     _G.ui_apps_minimap_vehicles = { drawOtherVehicles = function() end }
     if opts.layouts then
       opts.layouts.api.resetLayout = opts.layouts.api.resetLayout or function(name)
-        opts.layouts.userCopies[name] = nil
+        local layouts = opts.layouts
+        if name == layouts.name or name == layouts.other then
+          layouts.userCopies[name] = false
+          layouts.disk[name] = deepcopy(layouts.stock[name])
+        end
         return name
       end
     end

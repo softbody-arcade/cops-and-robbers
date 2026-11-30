@@ -313,3 +313,151 @@ test("apps leave is idle after the game's normal cleanup", function()
     assertIdle(lines, apps.leave)
   end })
 end)
+
+test("a stale stock flag cannot make a player's existing file disposable", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts })
+  local current = layouts.api.getCurrentLayout
+  layouts.api.getCurrentLayout = function()
+    local layout = current()
+    layout.userFileExists = false
+    return layout
+  end
+  layouts.api.saveLayout({ filename = layouts.name, apps = { { appName = "speedometer" } } })
+  env.tick(4, 0.5)
+  assertEq(#layouts.disk[layouts.name].apps, 3)
+  local resets = 0
+  layouts.api.resetLayout = function(name)
+    resets = resets + 1
+    layouts.disk[name] = { apps = {} }
+    return name
+  end
+  service(env).leave()
+  assertEq(resets, 0)
+  assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+end)
+
+test("a failed persisted read cannot let stale cached placement overwrite a layout", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts })
+  layouts.api.saveLayout({ filename = layouts.name, apps = { { appName = "speedometer" } } })
+  local current = layouts.api.getCurrentLayout
+  layouts.api.getCurrentLayout = function()
+    local layout = current()
+    layout.apps = {}
+    return layout
+  end
+  local read = jsonReadFile
+  jsonReadFile = function(name)
+    if name == layouts.name then return nil end
+    return read(name)
+  end
+  env.tick(4, 0.5)
+  assertEq(#layouts.disk[layouts.name].apps, 1)
+  assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+  jsonReadFile = read
+  env.tick(2, 0.5)
+  assertEq(#layouts.disk[layouts.name].apps, 3)
+  assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+end)
+
+test("reordering or resizing a marked HUD keeps the layout's user file", function()
+  for _, edit in ipairs({
+    function(apps) table.insert(apps, 1, table.remove(apps, 2)) end,
+    function(apps) apps[2].placement.width = "48em" end,
+  }) do
+    local layouts = fakeLayouts()
+    local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
+    layouts.disk[layouts.name].apps = { { appName = "speedometer" } }
+    env.tick(4, 0.5)
+    assertEq(#layouts.disk[layouts.name].apps, 3)
+    edit(layouts.disk[layouts.name].apps)
+    service(env).leave()
+    assertEq(#env.removedFiles, 0)
+    assertEq(#layouts.disk[layouts.name].apps, 1)
+    assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+  end
+end)
+
+test("failed cleanup reads keep the on-disk layout and retry next reset", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  table.insert(layouts.disk[layouts.name].apps, { appName = "speedometer" })
+  local available = layouts.api.getAvailableLayouts
+  layouts.api.getAvailableLayouts = function()
+    local layout = available()[1]
+    layout.apps = { layout.apps[1], layout.apps[2] }
+    return { layout }
+  end
+  local read = jsonReadFile
+  jsonReadFile = function(name)
+    if name == layouts.name then return nil end
+    return read(name)
+  end
+  service(env).leave()
+  assertEq(#layouts.disk[layouts.name].apps, 3)
+  jsonReadFile = read
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 1)
+  assertEq(layouts.disk[layouts.name].apps[1].appName, "speedometer")
+end)
+
+test("unavailable layout API leaves cleanup pending for the next reset", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local current = layouts.api.getCurrentLayout
+  layouts.api.getCurrentLayout = nil
+  service(env).leave()
+  assertEq(#layouts.disk[layouts.name].apps, 2)
+  assert(#require("arcade/apps").pending() > 0)
+  layouts.api.getCurrentLayout = current
+  require("arcade/resets").reset()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a failed attach cleanup is retried while the new layout gets apps", function()
+  local env = bootClient({ layouts = fakeLayouts() })
+  local layouts = placeApps(env)
+  local available = layouts.api.getAvailableLayouts
+  local attempts, errors = 0, 0
+  log = function(level, tag)
+    if level == "E" and tag == "arcade" then errors = errors + 1 end
+  end
+  layouts.api.getAvailableLayouts = function()
+    attempts = attempts + 1
+    error("layout list is busy")
+  end
+  local game = env.manager.game
+  local apps = service(env)
+  game.attach({})
+  layouts.current = layouts.other
+  game.setClock(4)
+  apps.update()
+  assertEq(#layouts.disk[layouts.other].apps, 2)
+  assertEq(attempts, 1)
+  game.setClock(5)
+  apps.update()
+  game.setClock(6)
+  apps.update()
+  assertEq(attempts, 2)
+  assertEq(errors, 1)
+  layouts.api.getAvailableLayouts = available
+  game.setClock(10)
+  apps.update()
+  assertEq(#layouts.disk[layouts.name].apps, 0)
+  assertEq(#layouts.disk[layouts.other].apps, 2)
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("the stock reset fake removes the user file from reads and current layout", function()
+  clientTraceRun({ effects = "full", steps = function(env)
+    local layouts = env.layouts
+    layouts.api.saveLayout({ filename = layouts.name, apps = { { appName = "speedometer" } } })
+    assertEq(jsonReadFile(layouts.name).apps[1].appName, "speedometer")
+    assertEq(layouts.api.getCurrentLayout().userFileExists, true)
+    layouts.api.resetLayout(layouts.name)
+    assertEq(jsonReadFile(layouts.name), nil)
+    assertEq(layouts.api.getCurrentLayout().userFileExists, false)
+  end })
+end)

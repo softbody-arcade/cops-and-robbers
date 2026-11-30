@@ -21,6 +21,8 @@ local PLACEMENT_INTERVAL = 2
 local PLACED_INTERVAL = 10
 local LAYOUT_SETTLE_SECONDS = 0.5
 local USER_LAYOUTS = "/settings/ui_apps/layouts/"
+local ORIGINAL_LAYOUTS = "/settings/ui_apps/originalLayouts/"
+local SCAN_RETRY_INTERVAL = 5
 local PLACEMENT_DELAY = 3
 local PLACEMENTS_FILE = "settings/cnr_app_placements.json"
 local HELP_FILE = "settings/cnr_help_seen.json"
@@ -28,6 +30,7 @@ local helpSeen = false
 local routeDrawn = false
 local pending = {}
 local pendingScan
+local hadLayoutApi = false
 local savedPlacements
 
 local group = placement.group()
@@ -36,6 +39,7 @@ for _, name in ipairs(ORDER) do
   local def = APPS[name]
   def.files = { "/ui/modules/apps/" .. def.dir .. "/app.json", "/ui/modules/apps/" .. def.dir .. "/app.vue" }
   states[name] = placement.new(def.app, def.placement, { sticky = def.sticky, group = group })
+  states[name].name = name
 end
 
 local placed = false
@@ -63,10 +67,17 @@ local function fromMod(filename)
   return type(archive) == "string" and archive ~= ""
 end
 
+local function layoutFileExists(filename)
+  local exists = FS:fileExists(filename)
+  assert(type(exists) == "boolean", "layout file existence unavailable")
+  return exists
+end
+
 local function placementEnv(name)
   local api = layoutsApi()
+  if api then hadLayoutApi = true end
   if not api or not api.getCurrentLayout or not api.saveLayout
-    or not api.setCurrentLayout or not api.getAvailableLayouts then
+    or not api.setCurrentLayout or not FS or not FS.fileExists then
     return nil
   end
   return {
@@ -75,9 +86,15 @@ local function placementEnv(name)
     savePlacements = savePlacements,
     appExists = FS:fileExists(APPS[name].files[1]),
     readLayout = readJson,
+    fileExists = layoutFileExists,
+    readOriginal = function(filename)
+      if filename:sub(1, #USER_LAYOUTS) == USER_LAYOUTS then
+        return readJson(ORIGINAL_LAYOUTS .. filename:sub(#USER_LAYOUTS + 1))
+      end
+    end,
     fromMod = fromMod,
     copyGone = function(filename, kind)
-      return not FS:fileExists(filename) or (kind == "removeUserFile" and fromMod(filename))
+      return not layoutFileExists(filename) or (kind == "removeUserFile" and fromMod(filename))
     end,
     removeUserFile = function(filename)
       if type(filename) == "string" and filename:sub(1, #USER_LAYOUTS) == USER_LAYOUTS then
@@ -93,29 +110,28 @@ local function keepPending(operations)
   for _, operation in ipairs(operations or {}) do pending[#pending + 1] = operation end
 end
 
-local function leaveApp(state, env, closeLayout)
-  local ok, operations = pcall(placement.leave, state, env, closeLayout)
-  if ok then
-    keepPending(operations)
-  else
-    local converted, message = pcall(tostring, operations)
-    log("E", "arcade", "could not scan layouts: " .. (converted and type(message) == "string" and message or "(error object could not be converted)"))
-  end
-  return ok
+local function leaveApp(state, env, layouts, protected)
+  keepPending(placement.leave(state, env, layouts, protected))
 end
 
 local function tickApp(name)
   local env = placementEnv(name)
   if not env then return false end
-  local ok, isPlaced, operations = pcall(placement.tick, states[name], env)
-  if ok then keepPending(operations) end
+  local ok, isPlaced, operations, layout = pcall(placement.tick, states[name], env)
+  if ok then
+    keepPending(operations)
+    if pendingScan and layout then pendingScan.protected[layout] = true end
+  end
   return ok and isPlaced == true
 end
 
 local function inLayout(env, appName)
   local current = env.api.getCurrentLayout()
   if type(current) ~= "table" or not current.filename then return false end
-  return placement.appIndex(env.readLayout(current.filename) or current, appName) ~= nil
+  local name = current.filename
+  local layout
+  if env.fileExists(name) then layout = env.readLayout(name) else layout = env.readOriginal(name) end
+  return placement.appIndex(layout, appName) ~= nil
 end
 
 function M.placed()
@@ -139,15 +155,19 @@ function M.open(name)
   if placed then tickApp(name) end
 end
 
-function M.close(name, dismissed)
+function M.close(name)
   local def = APPS[name]
   if not def or def.sticky then return end
   local state = states[name]
   if not state.active and not M.isOpen(name) then return end
   local env = placementEnv(name)
-  if env then
-    local current = not dismissed and env.api.getCurrentLayout()
-    leaveApp(state, env, current and current.filename)
+  if env and env.api.getAvailableLayouts then
+    local ok = pcall(leaveApp, state, env)
+    if not ok then
+      pending[#pending + 1] = { kind = "scan", layout = "list", data = state }
+    end
+  else
+    pending[#pending + 1] = { kind = "scan", layout = "list", data = state }
   end
   state.active = false
 end
@@ -171,6 +191,7 @@ end
 
 function M.start()
   loadedAt = clock.now()
+  if pendingScan then pendingScan.nextAt = math.min(pendingScan.nextAt, loadedAt + SCAN_RETRY_INTERVAL) end
   savedPlacements = savedPlacements or readJson(PLACEMENTS_FILE) or {}
   for _, name in ipairs(ORDER) do
     if states[name].sticky then
@@ -218,53 +239,66 @@ end
 
 local function retryPending()
   if #pending == 0 then return end
-  local env = placementEnv("hud")
-  if not env then return end
   local previous = pending
   local failed = {}
   pending = {}
   for _, operation in ipairs(previous) do
-    local ok, done = false, false
-    if not failed[operation.layout] then ok, done = pcall(placement.retry, operation, env) end
+    local state = operation.data
+    local targeted = operation.kind == "remove" or operation.kind == "scan"
+    local name = targeted and state.name or "hud"
+    local env = placementEnv(name)
+    local ok, done, copy
+    if env and not failed[operation.layout] then
+      if operation.kind == "scan" then
+        ok = pcall(leaveApp, state, env)
+        done = ok
+      else
+        ok, done, copy = pcall(placement.retry, operation, env)
+      end
+    end
     if not ok or not done then
       failed[operation.layout] = true
       pending[#pending + 1] = operation
+    elseif copy then
+      pending[#pending + 1] = copy
     end
   end
-  local current = env.api.getCurrentLayout()
-  if type(current) == "table" and current.filename then pcall(env.api.setCurrentLayout, current.filename) end
+  local env = placementEnv("hud")
+  if not env then return end
+  local ok, current = pcall(env.api.getCurrentLayout)
+  if ok and type(current) == "table" and current.filename then pcall(env.api.setCurrentLayout, current.filename) end
+end
+
+local function scanLayouts(protected)
+  local env = placementEnv("hud")
+  if not env or not env.api.getAvailableLayouts then error("layout API unavailable") end
+  local layouts = env.api.getAvailableLayouts()
+  assert(type(layouts) == "table", "layout list unavailable")
+  for _, name in ipairs(ORDER) do
+    leaveApp(states[name], placementEnv(name), layouts, protected)
+  end
+end
+
+local function tryScan(protected)
+  local ok, err = pcall(scanLayouts, protected)
+  if ok then
+    pendingScan = nil
+  else
+    if not pendingScan then
+      local converted, message = pcall(tostring, err)
+      log("E", "arcade", "could not scan layouts: " .. (converted and type(message) == "string" and message or "(error object could not be converted)"))
+      pendingScan = { kind = "scan", layout = "list", protected = {} }
+    end
+    pendingScan.nextAt = clock.now() + SCAN_RETRY_INTERVAL
+  end
 end
 
 function M.leave()
   retryPending()
-  if loadedAt then
-    local scanned = true
-    for _, name in ipairs(ORDER) do
-      local state = states[name]
-      local env = placementEnv(name)
-      if env then
-        if not leaveApp(state, env) then scanned = false end
-      elseif pendingScan then
-        scanned = false
-      else
-        state.active = false
-      end
-    end
-    if scanned then
-      loadedAt, placed, pendingScan = nil, false, nil
-      local count = #pending
-      for i = 1, count do
-        local operation = pending[i]
-        local copy = group.copies[operation.layout]
-        if operation.kind == "remove" and copy then
-          pending[#pending + 1] = copy
-          group.copies[operation.layout] = nil
-        end
-      end
-      group.copies = {}
-    else
-      pendingScan = { kind = "scan", layout = "list" }
-    end
+  if loadedAt or pendingScan then
+    if layoutsApi() or hadLayoutApi or pendingScan then tryScan() end
+    loadedAt, placed = nil, false
+    for _, state in pairs(states) do state.active = false end
   end
   if routeDrawn then M.clearRoute() end
 end
@@ -276,9 +310,10 @@ end
 
 function M.update()
   local now = clock.now()
+  if pendingScan and now >= pendingScan.nextAt then tryScan(loadedAt and pendingScan.protected) end
   local interval = placed and PLACED_INTERVAL or PLACEMENT_INTERVAL
   local due = now - lastPlacementCheck >= interval or (forcedCheckAt and now >= forcedCheckAt)
-  if loadedAt and not pendingScan and now - loadedAt >= PLACEMENT_DELAY and due then
+  if loadedAt and now - loadedAt >= PLACEMENT_DELAY and due then
     lastPlacementCheck = now
     forcedCheckAt = nil
     local all = true

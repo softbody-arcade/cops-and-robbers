@@ -45,6 +45,8 @@ local function fakeGame(layoutApps, currentName)
     api = g.api,
     appExists = true,
     readLayout = function(name) return deepcopy(g.disk[name]) end,
+    fileExists = function(name) return g.userCopies[name] ~= false end,
+    readOriginal = function(name) return deepcopy(g.disk[name]) end,
     copyGone = function(name) return not g.userCopies[name] end,
   }
   return g
@@ -158,7 +160,7 @@ end)
 
 test("leave resets a stock layout copy that only existed because the app was added", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local s = placement.new("hud", PLACE)
   placement.activate(s)
   placement.tick(s, g.env)
@@ -168,7 +170,7 @@ end)
 
 test("leave keeps a layout copy the player changed meanwhile", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local s = placement.new("hud", PLACE)
   placement.activate(s)
   placement.tick(s, g.env)
@@ -242,7 +244,7 @@ end)
 
 test("apps that share a group reset a stock layout copy once the last of them leaves", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local group = placement.group()
   local a = placement.new("hud", PLACE, { sticky = true, group = group })
   local b = placement.new("announce", PLACE, { sticky = true, group = group })
