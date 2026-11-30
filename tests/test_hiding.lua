@@ -361,3 +361,38 @@ test("after the minimap reloads, the old table gets its original back and its ol
     assertEq(ids(), "1,3")
   end)
 end)
+
+test("hiding applies, reasserts and clears tags in key order", function()
+  run(function()
+    local keys = setmetatable({ ["2-0"] = true, ["3-0"] = true }, {
+      __pairs = function()
+        local order, i = { "3-0", "2-0" }, 0
+        return function()
+          i = i + 1
+          if order[i] then return order[i], true end
+        end
+      end,
+    })
+    local writes = {}
+    for _, key in ipairs({ "2-0", "3-0" }) do
+      vehicles[key] = setmetatable({}, {
+        __newindex = function(_, field, value)
+          assertEq(field, "hideNametag")
+          writes[#writes + 1] = key .. "=" .. tostring(value)
+        end,
+      })
+    end
+    hiding.set({ keys = keys })
+    assertEq(table.concat(writes, ","), "2-0=true,3-0=true")
+    writes = {}
+    hiding.tick(0)
+    assertEq(table.concat(writes, ","), "2-0=true,3-0=true")
+    writes = {}
+    hiding.set(nil)
+    assertEq(table.concat(writes, ","), "2-0=nil,3-0=nil")
+    hiding.set({ keys = keys })
+    writes = {}
+    hiding.clear()
+    assertEq(table.concat(writes, ","), "2-0=nil,3-0=nil")
+  end)
+end)

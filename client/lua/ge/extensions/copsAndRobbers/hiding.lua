@@ -20,8 +20,15 @@ local function clearTag(key)
   hiddenKeys[key] = nil
 end
 
+local function sortedKeys(set)
+  local keys = {}
+  for key in pairs(set) do keys[#keys + 1] = key end
+  table.sort(keys)
+  return keys
+end
+
 local function clearTags()
-  for key in pairs(hiddenKeys) do clearTag(key) end
+  for _, key in ipairs(sortedKeys(hiddenKeys)) do clearTag(key) end
 end
 
 local function hideKey(key)
@@ -78,21 +85,21 @@ end
 function M.set(newTarget)
   target = newTarget
   local keys = newTarget and newTarget.keys or {}
-  for key in pairs(hiddenKeys) do
+  for _, key in ipairs(sortedKeys(hiddenKeys)) do
     if not keys[key] then clearTag(key) end
   end
-  for key in pairs(keys) do hideKey(key) end
+  for _, key in ipairs(sortedKeys(keys)) do hideKey(key) end
 end
 
 function M.tick(clock)
   if clock - lastTick < TICK_INTERVAL then return end
   lastTick = clock
-  for key in pairs(hiddenKeys) do
+  for _, key in ipairs(sortedKeys(hiddenKeys)) do
     local v = vehicleEntry(key)
     if v then v.hideNametag = true end
   end
   if target and target.keys then
-    for key in pairs(target.keys) do hideKey(key) end
+    for _, key in ipairs(sortedKeys(target.keys)) do hideKey(key) end
   end
   wrap()
 end
