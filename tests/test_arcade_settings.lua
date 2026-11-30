@@ -254,6 +254,65 @@ test("missing and valid settings load without making a copy", function()
   end)
 end)
 
+local savedSettingsBytes = '{"headStartSeconds":3,"weather":"rain"}\n'
+
+test("settings load restores an interrupted save and later edits preserve its values", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    sameValues(select(3, service:load()), { headStartSeconds = 3, weather = "rain" })
+    assertEq(store.read(path), savedSettingsBytes)
+    assertEq(FS.Exists(backup), false)
+    assert(logs[1] and logs[1]:find("restored", 1, true) and logs[1]:find(backup, 1, true))
+    assert(service:set("headStartSeconds", "9"))
+    sameValues(store.decode(path), { headStartSeconds = 9, weather = "rain" })
+  end)
+end)
+
+test("settings load reports a failed restore and keeps the backup bytes", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    local rename = os.rename
+    os.rename = function(from, to)
+      if from == backup and to == path then return nil, "restore denied" end
+      return rename(from, to)
+    end
+    local ok, live = pcall(service.load, service)
+    os.rename = rename
+    assert(ok, live)
+    sameValues(live, defaults)
+    assert(logs[1] and logs[1]:find("restore denied", 1, true) and logs[1]:find(backup, 1, true))
+    assertEq(FS.Exists(path), false)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(service:set("headStartSeconds", "9"), nil)
+    assertEq(store.read(backup), savedSettingsBytes)
+  end)
+end)
+
+for _, primary in ipairs({ "valid", "malformed", "unreadable" }) do
+  test("settings load gives a " .. primary .. " primary precedence over its backup", function()
+    local bytes = primary == "malformed" and "{broken" or '{"headStartSeconds":11}'
+    withSettings(bytes, function(service, path, corruptCopy, logs)
+      local backup = path .. ".saving-backup"
+      assert(store.write(backup, savedSettingsBytes))
+      local open = io.open
+      io.open = function(name, mode)
+        if primary == "unreadable" and name == path then return nil, "read denied", 13 end
+        return open(name, mode)
+      end
+      local ok, live = pcall(service.load, service)
+      io.open = open
+      assert(ok, live)
+      assertEq(live.headStartSeconds, primary == "valid" and 11 or defaults.headStartSeconds)
+      assertEq(store.read(path), bytes)
+      assertEq(store.read(backup), savedSettingsBytes)
+      assertEq(FS.Exists(corruptCopy), primary == "malformed")
+      assertEq(#logs, primary == "valid" and 0 or 1)
+    end)
+  end)
+end
+
 test("saving a raw edit preserves unknowns and drops retired entries", function()
   local env = serverBoot.boot({ config = serverBoot.encode(raw) })
   local path = env.dir .. "config.json"

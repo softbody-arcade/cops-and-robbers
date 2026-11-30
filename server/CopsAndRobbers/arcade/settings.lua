@@ -277,7 +277,7 @@ function M.new(path, decl, log)
   end
 
   function s:load()
-    local values, corrupt, bytes, readErr, code = store.decode(path)
+    local values, corrupt, bytes, readErr, code = store.decode(path, log)
     if readErr and code ~= 2 then
       log(basename .. " could not be read, using defaults: " .. tostring(readErr))
     elseif corrupt or bytes == "" then

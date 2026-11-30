@@ -81,7 +81,7 @@ function M.new(ctx)
   local board, leaderboardLocked
 
   function game:loadLeaderboard()
-    local decoded, corrupt, _, readErr, code = ctx.store.decode(leaderboardPath)
+    local decoded, corrupt, _, readErr, code = ctx.store.decode(leaderboardPath, log)
     leaderboardLocked = nil
     if readErr and code ~= 2 then
       leaderboardLocked = "the old file could not be read"

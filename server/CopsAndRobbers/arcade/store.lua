@@ -1,4 +1,5 @@
 local store = {}
+local backupSuffix = ".saving-backup"
 
 function store.read(path)
   local f, err, code = io.open(path, "rb")
@@ -50,7 +51,7 @@ function store.copy(src, dst)
 end
 
 function store.write(path, content)
-  local tmp, backup = path .. ".tmp", path .. ".saving-backup"
+  local tmp, backup = path .. ".tmp", path .. backupSuffix
   local function failed(err)
     os.remove(tmp)
     return nil, err
@@ -102,8 +103,30 @@ function store.writeJson(path, value)
   return saved, err
 end
 
-function store.decode(path)
+local function restoreMissing(path, log)
+  local backup = path .. backupSuffix
+  local file, err, code = io.open(backup, "rb")
+  if not file and code == 2 then return end
+  if file then
+    file:close()
+    if FS.Exists(path) then return true end
+    local restored
+    restored, err = os.rename(backup, path)
+    if restored then
+      log("restored " .. path .. " from " .. backup)
+      return true
+    end
+  end
+  return nil, "could not restore from " .. backup .. ": " .. tostring(err)
+end
+
+function store.decode(path, recoveryLog)
   local s, err, code = store.read(path)
+  if recoveryLog and code == 2 then
+    local restored, restoreErr = restoreMissing(path, recoveryLog)
+    if restoreErr then return nil, false, nil, restoreErr end
+    if restored then s, err, code = store.read(path) end
+  end
   if not s or s == "" then return nil, false, s, err, code end
   local ok, value = pcall(Util.JsonDecode, s)
   if not ok or type(value) ~= "table" then return nil, true, s end
