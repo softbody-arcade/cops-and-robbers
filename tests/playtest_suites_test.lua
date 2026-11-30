@@ -1238,7 +1238,7 @@ assert(start.poll(ctx) == "abort", "honor first matching message across both eve
 
 local function gapWorld(client)
   local fakeG = {}
-  local world = {G = fakeG, role = client or "first", own = {[1] = true}, readings = {signal = 0, orig = false}, existing = {[10] = true, [42] = true},
+  local world = {G = fakeG, settingsWrites = 0, role = client or "first", own = {[1] = true}, readings = {signal = 0, orig = false}, existing = {[10] = true, [42] = true},
     seat = nil, removed = {}, queued = {}, switching = false, spot = nil, free = false, ownMap = {}, vehicles = {["7-0"] = {gameVehicleID = 42}},
     pid = 7, parkedFlag = false, pending = {}, started = 0, stopped = 0, handlerFirst = true}
   world.trafficModule = {
@@ -1276,7 +1276,10 @@ local function gapWorld(client)
       getPlayerVehicle = function() local id = world.seat return id and {getID = function() return id end} or nil end,
       getObjectByID = function(_, id)
         if not world.existing[id] then return nil end
-        return {getID = function() return id end, queueLuaCommand = function(_, cmd)
+        return {getID = function() return id end,
+          getDynDataFieldbyName = function(_, field) return field == "spawnMeta" and world.spawnTags and world.spawnTags[id] end,
+          delete = function() world.existing[id] = nil end,
+          queueLuaCommand = function(_, cmd)
           world.queued[#world.queued + 1] = cmd
           local key = cmd:match('"(%w+)"')
           local reading = cmd:find("cnrOrig", 1, true) and "orig" or "signal"
@@ -1291,7 +1294,12 @@ local function gapWorld(client)
     gameplay_traffic = {removeTraffic = function(id) world.removed[#world.removed + 1] = id end,
       getTrafficData = function() return world.traffic or {} end,
       deleteVehicles = function() world.deletes = (world.deletes or 0) + 1 end,
-      spawnTraffic = function() world.spawns = (world.spawns or 0) + 1 end},
+      spawnTraffic = function() world.spawns = (world.spawns or 0) + 1 return world.spawns end},
+    getAllVehicles = function()
+      local vehicles = {}
+      for id in pairs(world.existing) do vehicles[#vehicles + 1] = world.game.be:getObjectByID(id) end
+      return vehicles
+    end,
     MPVehicleGE = {isOwn = function(id) return world.own[id] == true end,
       getOwnMap = function() return world.ownMap end, getVehicles = function() return world.vehicles end},
     MPConfig = {getNickname = function() return "Driver" end, getPlayerServerID = function() return world.pid end},
@@ -1449,6 +1457,7 @@ local function panelDriver(world, options)
         if text:find("^start") or text:find("^test") then
           if not options.neverPrep then panel.phase = "prep" end
           if options.placeSeat then world.seat = options.placeSeat end
+          if text:find("^test") and not options.noSetup then c.emit("cnr_roundSetup", {}) end
         elseif text == "go" then
           panel.phase = "running"
         elseif text == "end" and not options.neverIdle or text == "stop" then
@@ -1457,6 +1466,142 @@ local function panelDriver(world, options)
       end
     end
   end
+end
+
+do
+  for _, spec in ipairs({
+    {"check 1 / practice as runner", "c1", "runner"},
+    {"check 4 / practice as cop", "c4", "cop"},
+  }) do
+    local name, key, role = table.unpack(spec)
+    for _, withSetup in ipairs({true, false}) do
+      local world = gapWorld(nil)
+      local suite, ctx = newRun(world)
+      local step = gapStep(suite, name)
+      world.seat = 10
+      ctx.state.panel = {phase = "idle"}
+      step.enter(ctx)
+      ctx.emit("cnr_roundSetup", {})
+      assert(not step.poll(ctx) and sentCommand(ctx, "test " .. role))
+      ctx.state.panel.phase = "prep"
+      ctx.t = 5
+      assert(not step.poll(ctx), "practice ignores setup from before its command and prep alone")
+      if withSetup then
+        ctx.emit("cnr_roundSetup", {})
+        ctx.t = 6.9
+        assert(not step.poll(ctx), "practice waits for replacement to settle")
+        ctx.t = 7
+        assert(step.poll(ctx) and ctx.state.gap[key].car == 10, "practice accepts the settled car at its original id")
+      else
+        world.seat = 42
+        assert(not step.poll(ctx), "a changed seat cannot replace the setup event")
+        ctx.t = 90
+        assert(step.poll(ctx) and ctx.state.gap[key].unplaced)
+        assert(hasNote(ctx, name .. ": the round car was not placed within 90 seconds"))
+      end
+    end
+  end
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local step = gapStep(suite, "check 3a / switch into a traffic car")
+  world.seat = 10
+  local group, amount, attempts
+  attempts = 0
+  world.game.gameplay_traffic.spawnTraffic = function(n, cars)
+    attempts, amount, group = attempts + 1, n, cars
+    return 17
+  end
+  ctx.input = function(action)
+    ctx.inputs[#ctx.inputs + 1] = action
+    if world.traffic then world.seat = 50 end
+  end
+  assert(drive(step, ctx, function(c)
+    if c.t < 3 then assert(attempts == 0 and #c.inputs == 0, "switching off prevents spawn and input") end
+    if c.t == 3 then world.switching = true end
+    if c.t == 8 then
+      assert(attempts == 1 and amount == 3 and #group == amount, "switching on spawns exactly one group of three")
+      world.spawnTags = {[50] = group[1].spawnMeta, [51] = group[2].spawnMeta, [52] = group[3].spawnMeta}
+      world.existing[50], world.existing[51], world.existing[52], world.existing[53] = true, true, true, true
+      world.traffic = {[50] = {isAi = true}, [51] = {isAi = true}, [53] = {isAi = true}}
+    end
+  end))
+  assert(ctx.state.gap.c3a.lobbyCar == 50 and attempts == 1, "the suite switches into the spawned AI traffic")
+  world.existing[52] = nil
+  suite.cleanup(ctx)
+  assert(world.existing[50] and not world.existing[51] and not world.existing[52] and world.existing[53],
+    "cleanup keeps the seated car and unrelated traffic")
+  assert(world.settingsWrites == 0)
+  noFails(ctx, "lobby traffic cleanup")
+
+  for _, failure in ipairs({"missing", "error", "rejected"}) do
+    local broken = gapWorld(nil)
+    local brokenSuite, brokenCtx = newRun(broken)
+    local calls = 0
+    broken.seat, broken.switching = 10, true
+    local function spawn()
+      calls = calls + 1
+      if failure == "error" then error("spawn broke", 0) end
+    end
+    broken.game.gameplay_traffic.spawnTraffic = failure ~= "missing" and spawn or nil
+    assert(drive(gapStep(brokenSuite, step.name), brokenCtx, nil, 10) and brokenCtx.elapsed() == 120)
+    local notes = 0
+    for _, note in ipairs(brokenCtx.notes) do
+      if note:find("check 3a inconclusive: the suite could not spawn lobby traffic: ", 1, true) then
+        assert(failure ~= "error" or note:find("spawn broke", 1, true))
+        notes = notes + 1
+      end
+    end
+    assert(notes == 1 and calls == (failure == "missing" and 0 or 1), "spawn failure reports the reason once")
+    noFails(brokenCtx, "lobby traffic spawn failure")
+  end
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local start = gapStep(suite, "round / start")
+  ctx.state.panel = {phase = "idle"}
+  start.enter(ctx)
+  assert(not start.poll(ctx) and not sentCommand(ctx, "start Driver"), "round start waits for the guest's signal")
+  ctx.t = 120
+  assert(start.poll(ctx) and hasNote(ctx, "check 2 and 3b inconclusive") and hasNote(ctx, "in-game"))
+  assert(not sentCommand(ctx, "start Driver"))
+
+  local guest = gapWorld("second")
+  local guestSuite, guestCtx = newRun(guest)
+  local ready = gapStep(guestSuite, "setup / second client in game")
+  assert(guestSuite[2] == ready, "readiness runs before the rejoin sequence")
+  guest.game.worldReadyState, guest.seat = 1, 10
+  ready.enter(guestCtx)
+  assert(not ready.poll(guestCtx) and #guestCtx.sent == 0)
+  guest.game.worldReadyState = 2
+  assert(not ready.poll(guestCtx) and guestCtx.sent[1].payload.action == "open" and #guestCtx.signals == 0)
+  guestCtx.emit("cnr_panelState", {phase = "idle"})
+  assert(ready.poll(guestCtx) and guestCtx.signals[1] == "in-game")
+  ctx.t = 0
+  start.enter(ctx)
+  ctx.signalSet["second:" .. guestCtx.signals[1]] = true
+  start.poll(ctx)
+  assert(sentCommand(ctx, "start Driver"), "round start follows the guest's signal")
+
+  local seatlessSuite, seatlessCtx = newRun(guest)
+  local seatless = gapStep(seatlessSuite, ready.name)
+  guest.seat = nil
+  seatless.enter(seatlessCtx)
+  assert(not seatless.poll(seatlessCtx))
+  seatlessCtx.emit("cnr_panelState", {phase = "idle"})
+  seatlessCtx.t = 2.9
+  assert(not seatless.poll(seatlessCtx) and #seatlessCtx.signals == 0)
+  seatlessCtx.t = 3
+  assert(seatless.poll(seatlessCtx) and seatlessCtx.signals[1] == "in-game")
+
+  local timeoutSuite, timeoutCtx = newRun(guest)
+  guest.game.worldReadyState = 1
+  assert(drive(gapStep(timeoutSuite, ready.name), timeoutCtx, nil, 10) and timeoutCtx.elapsed() == 180)
+  assert(#timeoutCtx.signals == 0 and hasNote(timeoutCtx, "180 seconds"))
 end
 
 do
@@ -1779,7 +1924,7 @@ do
   ctx.state.panel = {phase = "running"}
   local original = world.game.gameplay_traffic.removeTraffic
   suite.cleanup(ctx)
-  assert(world.switching == true and not world.settingsWrites, "cleanup never writes the player's settings")
+  assert(world.switching == true and world.settingsWrites == 0, "cleanup never writes the player's settings")
   assert(hasNote(ctx, "trafficEnableSwitching is now true"), "cleanup reminds the player to switch it back")
   noFails(ctx, "cleanup")
   local stopped, restored
@@ -1906,6 +2051,7 @@ local function normalRun(driverOptions)
   local suite, ctx = newRun(world)
   ctx.state.panel = {phase = "idle", can = {go = true, reroll = true}}
   world.seat = 60
+  ctx.signalSet["second:in-game"] = true
   return world, suite, ctx, panelDriver(world, driverOptions)
 end
 
@@ -2441,7 +2587,7 @@ do
   unknownOwner.readings.orig = true
   local ownerSuite, ownerCtx = newRun(unknownOwner)
   ownerCtx.state.gap.round = true
-  ownerCtx.state.gap.c4 = {ran = true, running = 10}
+  ownerCtx.state.gap.c4 = {ran = true, car = 10}
   assert(drive(gapStep(ownerSuite, "check 4 / patch reading"), ownerCtx), "the patch step ends by itself")
   assert(not ownerCtx.state.gap.c4.patchSeen and ownerCtx.state.gap.c4.unmet, "a patch on a car of unknown ownership is no precondition")
   noFails(ownerCtx, "unknown owner")
@@ -2765,7 +2911,7 @@ do
     local suite, ctx = newRun(world)
     world.seat, world.own[10], world.async = 10, true, true
     ctx.state.gap.round = true
-    ctx.state.gap.c4 = {running = 10, ran = true}
+    ctx.state.gap.c4 = {car = 10, running = 11, ran = true}
     ctx.state.panel = {phase = "running"}
     world.readings.orig = true
     drive(gapStep(suite, "check 4 / patch reading"), ctx, function()

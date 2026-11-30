@@ -228,6 +228,14 @@ local function addRestore(g, what, fn)
   g.restore[#g.restore + 1] = {what = what, fn = fn}
 end
 
+local function recordLobbyTraffic(c)
+  for _, vehicle in ipairs(getAllVehicles()) do
+    if vehicle:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag then
+      c.spawned[vehicle:getID()] = true
+    end
+  end
+end
+
 local function cleanup(ctx)
   local g = ctx.state.gap
   if not g then return end
@@ -585,30 +593,34 @@ return function(helpers)
     end, function() sent = false end)
   end
 
-  local function practiceStep(name, description, role, key, ready, sameCarOk, each)
-    local sent = false
+  local function practiceStep(name, description, role, key, ready, each)
+    local sent, setupAt
     poll("first", name, 90, description, function(ctx)
       local g = gap(ctx)
       local c = g[key]
       if ready and not ready(g) then return true end
       if not sent then
         if phase(ctx) ~= "idle" then return end
-        g.lobbyId = seatedId()
         g.round = true
         g.activeKey = key
         if key == "c1" or key == "c3a" then trackPracticeCars(ctx, g, key) end
-        command(ctx, "test " .. role)
         sent = true
+        command(ctx, "test " .. role)
         return
       end
       if each then each(ctx, g) end
       local p = phase(ctx)
       local id = seatedId()
-      if (p == "prep" or p == "ready") and id and (sameCarOk or id ~= g.lobbyId) then
+      if (p == "prep" or p == "ready") and id and setupAt and ctx.t - setupAt >= REPLACE_SETTLE then
         c.car = id
         return true
       end
-    end, function() sent = false end, function(ctx)
+    end, function(ctx)
+      sent, setupAt = false, nil
+      ctx.listen("cnr_roundSetup", function()
+        if sent and gap(ctx).activeKey == key then setupAt = ctx.t end
+      end)
+    end, function(ctx)
       gap(ctx)[key].unplaced = true
       ctx.note(name .. ": the round car was not placed within 90 seconds")
     end)
@@ -703,6 +715,28 @@ return function(helpers)
       g.reads[key] = r
     end
     addRestore(g, "reply hook", function() _G.cnr110Reply = original end)
+  end)
+
+  local guestPanelAt
+  poll("second", "setup / second client in game", 180, "Waiting for this client to load the world and receive the Cops and Robbers panel state.", function(ctx)
+    if worldReadyState ~= 2 then return end
+    local g = gap(ctx)
+    if not g.panelOpen then
+      g.panelOpen = true
+      ctx.send("cnr_panel", {action = "open"})
+    end
+    if phase(ctx) ~= nil and (seatedId() or guestPanelAt and ctx.t - guestPanelAt >= 3) then
+      signal(ctx, "in-game")
+      return true
+    end
+  end, function(ctx)
+    guestPanelAt = nil
+    ctx.listen("cnr_panelState", function(data)
+      ctx.state.panel = data
+      if phase(ctx) ~= nil and not guestPanelAt then guestPanelAt = ctx.t end
+    end)
+  end, function(ctx)
+    ctx.note("The second client did not confirm it was in game within 180 seconds")
   end)
 
   poll("first", "setup / panel", 15, "Opening the host panel and checking that the server is idle, within 15 seconds.", function(ctx)
@@ -838,10 +872,10 @@ return function(helpers)
     end
   end
 
-  poll("first", "round / start", 120, "Starting a normal round with you as the runner and waiting up to two minutes for preparation. The second client joins it as a participant.", function(ctx)
+  poll("first", "round / start", 120, "Waiting for the second client to load, then starting a normal round with you as the runner. The suite waits up to two minutes for preparation.", function(ctx)
     local g = gap(ctx)
     if not g.roundSent then
-      if phase(ctx) ~= "idle" then return end
+      if phase(ctx) ~= "idle" or not (ctx.signaled and ctx.signaled("second", "in-game")) then return end
       g.round = true
       g.roundSent = true
       command(ctx, "start " .. MPConfig.getNickname())
@@ -855,8 +889,13 @@ return function(helpers)
       return true
     end
   end, function(ctx) gap(ctx).roundSent = false end, function(ctx)
-    gap(ctx).normal.unplaced = true
-    ctx.note("check 2 and 3b inconclusive: the normal round did not reach preparation (it needs the second client as a participant)")
+    local g = gap(ctx)
+    g.normal.unplaced = true
+    if ctx.signaled and ctx.signaled("second", "in-game") then
+      ctx.note("check 2 and 3b inconclusive: the normal round did not reach preparation")
+    else
+      ctx.note("check 2 and 3b inconclusive: the second client's in-game signal did not arrive within two minutes")
+    end
   end)
 
   local rejoin = helpers.request("round / rejoin the second client", "rejoin", "second",
@@ -1147,16 +1186,48 @@ return function(helpers)
     return {trafficPerPlayer = 3}
   end)
 
-  poll("first", "check 3a / switch into a traffic car", 120, "Turn on lobby traffic switching in the game settings yourself. The suite then switches into a traffic car with the vehicle switch input. It waits up to two minutes.", function(ctx)
+  poll("first", "check 3a / switch into a traffic car", 120, "Turn on lobby traffic switching in the game settings yourself. The suite then spawns three lobby traffic cars and uses the vehicle switch input. It waits up to two minutes.", function(ctx)
     local g = gap(ctx)
     local id = seatedId()
     local gt = gameplay_traffic
     local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     local switching = settings.getValue("trafficEnableSwitching") == true
-    local pool = g.c3a.aiPool
-    if id and switching and id ~= g.c3a.startSeat and pool[id] then
-      g.c3a.lobbyCar = id
-      ctx.note("check 3a precondition met: switched from car " .. tostring(g.c3a.startSeat) .. " into AI traffic car " .. id ..
+    local c = g.c3a
+    if switching and not c.spawnAttempted then
+      c.spawnAttempted = true
+      local ok, result = false, "gameplay_traffic.spawnTraffic is unavailable"
+      if type(gt) == "table" and type(gt.spawnTraffic) == "function" then
+        c.spawned = {}
+        c.trafficTag = "cnr_110_gaps:" .. tostring(c.spawned)
+        local group = {}
+        for i = 1, 3 do group[i] = {model = "pickup", spawnMeta = c.trafficTag} end
+        addRestore(g, "lobby traffic", function()
+          recordLobbyTraffic(c)
+          local seated = seatedId()
+          for vid in pairs(c.spawned) do
+            local vehicle = be:getObjectByID(vid)
+            if vid ~= seated and vehicle and vehicle:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag then
+              local deleted, err = pcall(vehicle.delete, vehicle)
+              if not deleted then ctx.fail("cleanup lobby traffic", tostring(err)) end
+            end
+          end
+        end)
+        ok, result = pcall(gt.spawnTraffic, #group, group)
+      end
+      if not ok or not result then
+        c.spawnFailed = true
+        ctx.note("check 3a inconclusive: the suite could not spawn lobby traffic: " ..
+          (ok and "the game returned no spawn group" or tostring(result)))
+      else
+        ctx.note("check 3a: lobby traffic spawn requested (group " .. tostring(result) .. ")")
+      end
+    end
+    if c.spawnFailed then return end
+    if c.spawned then recordLobbyTraffic(c) end
+    local pool = c.aiPool
+    if id and switching and id ~= c.startSeat and pool[id] then
+      c.lobbyCar = id
+      ctx.note("check 3a precondition met: switched from car " .. tostring(c.startSeat) .. " into AI traffic car " .. id ..
         " with trafficEnableSwitching on")
       return true
     end
@@ -1187,7 +1258,7 @@ return function(helpers)
       end)
     end
     g.nextSwitch = nil
-    say(ctx, "Turn on traffic switching in the game settings; the suite then switches into a traffic car")
+    say(ctx, "Turn on traffic switching in the game settings. The suite then spawns lobby traffic and switches into a traffic car.")
   end, function(ctx)
     ctx.note("check 3a inconclusive: no lobby traffic car was entered with traffic switching on within two minutes")
   end)
@@ -1196,7 +1267,7 @@ return function(helpers)
   local function registration(ctx, g)
     if phase(ctx) ~= "idle" then currentRegistration(ctx, g.c3a) end
   end
-  practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar, true, registration)
+  practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar, registration)
   goStep("check 3a / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c3a", 3, nil, registration)
   endStep("check 3a", "Ending the round and noting whether the round car survived traffic start.", "c3a", nil, registration)
 
@@ -1219,7 +1290,7 @@ return function(helpers)
     local g = gap(ctx)
     local c = g.c4
     if not g.round or not c.ran then return true end
-    c.first = c.first or c.running or seatedId()
+    c.first = c.first or c.car
     local patch = reading(ctx, "c4patch", c.first)
     if valueOf(patch, "boolean") == true then
       if patch.seat ~= c.first then
