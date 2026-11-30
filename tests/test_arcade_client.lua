@@ -463,6 +463,47 @@ test("reload leaves a stale game in auto mode when the engine refuses to unload 
   assertEq(assertStaleUnloadRefused(function() end), "game extension is still loaded after unload")
 end)
 
+local function surviveManagerUnload(env)
+  local unload = extensions.unload
+  extensions.unload = function(name)
+    if name ~= "copsAndRobbers" then unload(name) end
+  end
+  extensions.unload("arcade")
+  extensions.unload = unload
+  assertEq(arcade, nil)
+  assertEq(_G.copsAndRobbers, env.M)
+end
+
+test("an active game keeps updating after the manager unloads", function()
+  local env = bootClient()
+  local other = env.addObject(201, vec3(0, 40, 0))
+  env.mpVehicles["2-201"] = { gameVehicleID = other:getID(), isSpawned = true }
+  env.fire("cnr_roundSetup", {
+    role = "cop", runnerId = 2, model = "pickup", phase = "running", sightMaxMeters = 400,
+    sky = { weather = "rain" },
+  })
+  env.fire("cnr_roundCars", { keys = { "2-201" } })
+  env.fire("cnr_release", {})
+  env.fire("cnr_trafficStart", { count = 2 })
+  surviveManagerUnload(env)
+  local errors = recordErrors("cnr")
+  env.tick(3)
+  assertEq(#errors, 0)
+end)
+
+test("a surviving game unlocks inputs and resets the board when it unloads", function()
+  local env = bootClient()
+  setupRound(env)
+  assertEq(env.actionFilter.cnr_locked, true)
+  surviveManagerUnload(env)
+  local resets = countResets(env, "CnRBoard")
+  local errors = recordErrors("cnr")
+  extensions.unload("copsAndRobbers")
+  assertEq(countResets(env, "CnRBoard"), resets + 1)
+  assertEq(env.actionFilter.cnr_locked, false)
+  assertEq(#errors, 0)
+end)
+
 test("reload logs a single error when the engine throws and leaves the stale game loaded", function()
   local message = assertStaleUnloadRefused(failCleanup)
   assert(message:find("injected cleanup failure", 1, true))
@@ -572,6 +613,21 @@ test("a game whose manager was missing during load can finish unloading", functi
   assertEq(package.loaded["copsAndRobbers/hiding"], nil)
   assert(env.lastTrigger("CnRBoard"), "game did not finish leaving the server")
   assertEq(#errors, 0)
+end)
+
+test("a game whose manager was missing during load can toggle the model setting", function()
+  local env = bootClient({ entry = "empty" })
+  local ok, err = pcall(extensions.load, "copsAndRobbers")
+  assertEq(ok, false)
+  assert(tostring(err):find("arcade", 1, true), err)
+  local game = _G.copsAndRobbers
+  game.ui({ action = "setting", key = "model", value = false })
+  assertEq(env.written["settings/cnr_settings.json"].model, false)
+  game.ui({ action = "setting", key = "model", value = true })
+  assertEq(env.written["settings/cnr_settings.json"].model, true)
+  game.ui({ action = "setting", key = "lightning", value = false })
+  assertEq(env.written["settings/cnr_settings.json"].lightning, false)
+  env.tick(0.1)
 end)
 
 test("pin: leave and rejoin keeps one handler per event", function()

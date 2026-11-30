@@ -1,5 +1,6 @@
 dofile("tests/env_stubs.lua")
 math.atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
+local savedArcade = arcade
 local fake, heli, state
 local pos
 
@@ -3846,3 +3847,5 @@ test("grounded without a target and without any reference point leaves from its 
   end
   assertEq(state.flight, nil)
 end)
+
+arcade = savedArcade

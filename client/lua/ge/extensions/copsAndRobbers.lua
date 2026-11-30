@@ -1081,6 +1081,7 @@ local function updateCarCleanup()
 end
 
 local function onUpdate(dtReal, dtSim)
+  if not conditions then return end
   spectator.updateHitches(dtSim or dtReal or 0)
   clock = clock + (dtReal or 0)
   local m = manager()
@@ -1351,8 +1352,11 @@ function M.ui(msg)
     if playerSettings.set(prefs, msg.key, msg.value) then
       pcall(jsonWriteFile, playerSettings.FILE, prefs, true)
       hudfeed.settings(prefs)
-      if msg.key == "lightning" and not prefs.lightning then conditions.hideLightning() end
-      if msg.key == "model" and prefs.model and heliState.phase then heliVan.prepare(vanState) end
+      if msg.key == "lightning" and not prefs.lightning then
+        local m = manager()
+        if m and m.conditions then m.conditions.hideLightning() end
+      end
+      if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
     end
   elseif action == "toggleApp" then
     apps.toggle(msg.name)

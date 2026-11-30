@@ -170,11 +170,16 @@ function M.isTraffic(key)
   return owner ~= nil and ownerCar[owner] ~= nil and not roundCars[key]
 end
 
+local function conditionsService()
+  local manager = rawget(_G, "arcade")
+  return manager and manager.conditions
+end
+
 function M.setWeather(key)
   local was = weather
   weather = type(key) == "string" and key or nil
-  local conditions = arcade.conditions
-  if conditions.isBadWeather(was) and not conditions.isBadWeather(weather) then cleared = true end
+  local conditions = conditionsService()
+  if conditions and conditions.isBadWeather(was) and not conditions.isBadWeather(weather) then cleared = true end
 end
 
 function M.weather()
@@ -244,9 +249,9 @@ function M.tick(clock)
     lastHold = clock
     sendAll(list(), FREEZE_ON)
   end
-  if clock - lastLights >= LIGHTS_INTERVAL then
+  local conditions = conditionsService()
+  if conditions and clock - lastLights >= LIGHTS_INTERVAL then
     lastLights = clock
-    local conditions = arcade.conditions
     if conditions.isBadWeather(weather) or (held and conditions.isNight()) then
       sendAll(list(), HEADLIGHTS_ON)
     elseif cleared and not conditions.isNight() then

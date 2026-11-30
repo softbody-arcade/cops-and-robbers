@@ -190,6 +190,9 @@ local function showing(clock, info)
 end
 
 local function push(clock, info)
+  local manager = rawget(_G, "arcade")
+  local conditions = manager and manager.conditions
+  if not conditions then return end
   lastPush = clock
   visibleSent = true
   if helpOpen and apps.dismissed("howto") then
@@ -201,7 +204,6 @@ local function push(clock, info)
     appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") }
     if lobbyCheck then lobbyCheck() end
   end
-  local conditions = arcade.conditions
   local forecast = conditions.forecast()
   if forecast and info.heliOn then
     if groundingWeather[forecast.to] then

@@ -1,11 +1,20 @@
 local M = {}
 
+local function roofService()
+  local manager = rawget(_G, "arcade")
+  return manager and manager.conditions and manager.conditions.roof
+end
+
 function M.new()
-  return arcade.conditions.roof.new()
+  local roof = roofService()
+  if roof then return roof.new() end
+  return { covered = false, count = 0 }
 end
 
 function M.step(state, now)
-  return arcade.conditions.roof.step(state, now)
+  local roof = roofService()
+  if roof then return roof.step(state, now) end
+  return false
 end
 
 local SIGHT_REACH = 2
