@@ -12,7 +12,7 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig|"
+    r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig|cnrLightSync|"
     r"cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
     r"settings/cnr_(?:app_placements|help_seen)\.json)\b|^settings/cnr_settings\.json$|^/settings/cnr_vehicle_modes\.json$"
 )
@@ -106,6 +106,8 @@ with TemporaryDirectory() as directory:
         ("spectate.lua", 'log("W", "cnr_spectateExtra", "parked car")', False, "unlisted spectate log tag"),
         ("locks.lua", 'local groups = { "cnr_locked", "cnr_resetKey", "cnr_parts", "cnr_lightbar" }', True, "lock groups"),
         ("locks.lua", 'local patch = "if cnrOrig then cnrOrig = nil end"', True, "recovery patch global"),
+        ("lights.lua", 'local patch = "{ cnrLightSync = 1 }"', True, "light sync key"),
+        ("lights.lua", 'local patch = "{ cnrLightSyncExtra = 1 }"', False, "unlisted light sync key"),
         ("locks.lua", 'local patch = "if cnrOrigExtra then cnrOrigExtra = nil end"', False, "unlisted recovery patch global"),
         ("locks.lua", """notify("Teleporting is disabled during a Cops and Robbers round", "You can't spawn a car while watching the AI", "You can't remove a car while watching the AI")""", True, "lock notices"),
         ("locks.lua", 'notify("Teleporting is disabled during a Cops and Robbers round today")', False, "unlisted lock notice"),

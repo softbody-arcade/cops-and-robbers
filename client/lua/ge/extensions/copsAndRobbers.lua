@@ -56,8 +56,6 @@ local prefs
 local sirensAllowed = true
 local heliOn = false
 local routeDrawn = false
-local lightsState, lightsPlaced, lastLightsCheck = nil, false, 0
-local lastLightSync, lightSyncCount = 0, 0
 
 local function manager()
   return rawget(_G, "arcade")
@@ -329,8 +327,8 @@ local function onRoundSetup(data)
   applySetupSky(d.sky, phase)
   local skyLabel = conditions.prepLabel(d.sky)
   runnerOut = phase == "headstart" or phase == "running"
-  lightsState = ownLights.new(prefs.headlights)
-  lightsPlaced = false
+  local m = manager()
+  if m then m.lights.startRound() end
   local traffic = trafficService()
   if traffic then traffic.setWeather(conditions.weather()) end
   local frozen = phase == "prep" or phase == "applying" or phase == "ready" or phase == "countdown" or (phase == "headstart" and role == "cop")
@@ -674,7 +672,7 @@ local function endRound(leaving)
   local m = manager()
   if m then m.conditions.clearLightning() end
   if vanState then heliVan.clear(vanState) end
-  lightsState = nil
+  if m then m.lights.stop() end
   if m then m.conditions.restore(leaving) end
   if m and m.traffic then m.traffic.stop() end
   if m and m.tags then m.tags.set(nil) end
@@ -819,9 +817,7 @@ end
 local function updatePendingPlacement(cars)
   if not cars then return end
   for _, event in ipairs(cars.placementStep()) do
-    if event.kind == "placed" then
-      lightsPlaced = true
-    elseif event.kind == "registered" then
+    if event.kind == "registered" then
       local placedRebuild = pendingRebuild
       pendingRebuild = nil
       local spectate = spectateService()
@@ -863,34 +859,6 @@ local function updateLightsAndPatch()
   local traffic = trafficService()
   ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather()))
   ai.holdInputs()
-end
-
-local function updateOwnLights()
-  local cars = carsService()
-  if not (active and lightsState) or (cars and cars.pending()) then return end
-  if not lightsPlaced and clock - lastLightsCheck < 1 then return end
-  lastLightsCheck = clock
-  local veh = ownVehicle()
-  if not veh then return end
-  local traffic = trafficService()
-  local dark = conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather())
-  local cmd = ownLights.step(lightsState, prefs.headlights, dark, lightsPlaced)
-  lightsPlaced = false
-  if cmd then veh:queueLuaCommand(cmd == "on" and ownLights.HEADLIGHTS_ON or ownLights.HEADLIGHTS_OFF) end
-end
-
-local function updateLightSync()
-  if not (active or spectating) or clock - lastLightSync < ownLights.SYNC_INTERVAL then return end
-  lastLightSync = clock
-  lightSyncCount = lightSyncCount + 1
-  local cmd = ownLights.syncCommand(lightSyncCount)
-  local veh = active and ownVehicle()
-  if veh then veh:queueLuaCommand(cmd) end
-  for _, car in ipairs(ai.objects()) do car.obj:queueLuaCommand(cmd) end
-  local traffic = trafficService()
-  if traffic then
-    for _, obj in ipairs(traffic.objects()) do obj:queueLuaCommand(cmd) end
-  end
 end
 
 runnerObject = function(registeredOnly)
@@ -1049,8 +1017,10 @@ local function onUpdate(dtReal, dtSim)
   if #report > 0 then sendServer("cnr_aiVehicles", { ai = report }) end
   if traffic then traffic.step() end
   updateLightsAndPatch()
-  updateOwnLights()
-  updateLightSync()
+  if m then
+    m.lights.headlightStep()
+    m.lights.syncStep(ai.objects())
+  end
   if spectate then spectate.watchStep() end
   local runnerObj = (active and role == "cop" or spectating) and runnerObject() or nil
   local target = role == "runner" and ownVehicle() or runnerObj

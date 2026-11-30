@@ -2,6 +2,7 @@ local carModes = require("arcade/carModes")
 local carUtil = require("arcade/carUtil")
 local clock = require("arcade/clock")
 local game = require("arcade/game")
+local lights = require("arcade/lights")
 local traffic = require("arcade/traffic")
 
 local M = {}
@@ -209,6 +210,7 @@ function M.placementStep()
     local restore = carModes.restoreCommand(carModes.forModel(modesState, p.model))
     if restore then M.queue(veh, restore) end
     modesHoldUntil = now + MODES_SETTLE
+    lights.placed()
     events[1] = { kind = "placed", id = p.id }
   end
   local vid = carUtil.serverVid(veh)

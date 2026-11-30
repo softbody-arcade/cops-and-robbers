@@ -7,6 +7,7 @@ local clock = require("arcade/clock")
 local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
 local tags = require("arcade/tags")
+local lights = require("arcade/lights")
 local locks = require("arcade/locks")
 local spectate = require("arcade/spectate")
 local cars = require("arcade/cars")
@@ -19,6 +20,7 @@ resets.add("tags", tags)
 resets.add("cars", cars)
 resets.add("spectate", spectate)
 resets.add("world", world)
+resets.add("lights", lights)
 resets.add("traffic", traffic)
 resets.add("locks", locks)
 resets.add("apps", apps)
@@ -42,6 +44,10 @@ local conditions = {
 }
 local M = {
   conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
+  lights = {
+    startRound = lights.startRound, stop = lights.stop,
+    headlightStep = lights.headlightStep, syncStep = lights.syncStep,
+  },
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
 M.game = {
