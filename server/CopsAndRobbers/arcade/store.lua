@@ -1,4 +1,5 @@
 local store = {}
+local backupSuffix = ".saving-backup"
 
 function store.read(path)
   local f, err, code = io.open(path, "rb")
@@ -50,7 +51,7 @@ function store.copy(src, dst)
 end
 
 function store.write(path, content)
-  local tmp, backup = path .. ".tmp", path .. ".saving-backup"
+  local tmp, backup = path .. ".tmp", path .. backupSuffix
   local function failed(err)
     os.remove(tmp)
     return nil, err
@@ -102,11 +103,80 @@ function store.writeJson(path, value)
   return saved, err
 end
 
-function store.decode(path)
+local function readBackup(path)
+  local backup = path .. backupSuffix
+  local ok, exists = pcall(FS.Exists, backup)
+  if not ok then return nil, tostring(exists) end
+  if not exists then return nil, nil, 2 end
+  local inspected, regular = pcall(FS.IsFile, backup)
+  if not inspected then return nil, tostring(regular) end
+  if not regular then return nil, "not a regular file" end
+  return store.read(backup)
+end
+
+local function copyBackup(backup, dest, bytes)
+  local inspected, exists = pcall(FS.Exists, dest)
+  if not inspected then return nil, tostring(exists) end
+  if exists then return nil, "destination exists" end
+  local ok, copied, err = pcall(FS.Copy, backup, dest)
+  if not ok then return nil, tostring(copied) end
+  if not copied then return nil, err or "copy failed" end
+  if store.read(dest) ~= bytes then return nil, "destination does not contain the backup bytes" end
+  return true
+end
+
+function store.archiveSavingBackup(path, aside)
+  local backup = path .. backupSuffix
+  local bytes, err, code = readBackup(path)
+  if code == 2 then return true end
+  if not bytes then return nil, backup .. ": " .. tostring(err) end
+  local archive = aside .. backupSuffix
+  if store.read(archive) ~= bytes then
+    local copied, copyErr = copyBackup(backup, archive, bytes)
+    if not copied then return nil, backup .. ": " .. tostring(copyErr) end
+  end
+  local removed, removeErr = os.remove(backup)
+  if not removed then return nil, backup .. ": " .. tostring(removeErr) end
+  return true, archive
+end
+
+local function decodeBytes(bytes)
+  local ok, value = pcall(Util.JsonDecode, bytes)
+  if ok and type(value) == "table" then return value end
+end
+
+local function restoreMissing(path, log)
+  local backup = path .. backupSuffix
+  local bytes, err, code = readBackup(path)
+  if code == 2 then return end
+  if bytes then
+    if not decodeBytes(bytes) then
+      err = "backup is not valid JSON"
+    else
+      local copied
+      copied, err = copyBackup(backup, path, bytes)
+      if copied then
+        log("restored " .. path .. " from " .. backup)
+        local removed, removeErr = os.remove(backup)
+        if not removed then log("could not remove " .. backup .. ": " .. tostring(removeErr)) end
+        return
+      end
+    end
+  end
+  return "could not restore from " .. backup .. ": " .. tostring(err)
+end
+
+function store.decode(path, recoveryLog)
   local s, err, code = store.read(path)
+  local restoreErr
+  if recoveryLog and code == 2 then
+    restoreErr = restoreMissing(path, recoveryLog)
+    s, err, code = store.read(path)
+  end
+  local value = s and s ~= "" and decodeBytes(s)
+  if restoreErr and not value then return nil, false, nil, restoreErr end
   if not s or s == "" then return nil, false, s, err, code end
-  local ok, value = pcall(Util.JsonDecode, s)
-  if not ok or type(value) ~= "table" then return nil, true, s end
+  if not value then return nil, true, s end
   return value, false
 end
 

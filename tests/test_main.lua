@@ -1185,6 +1185,164 @@ local function readFileAt(path)
   return text
 end
 
+local savedBoardBytes = '{"format":2,"runs":[{"player":"Recovered","survivedSeconds":999,"map":"west_coast_usa","endedAt":1}]}\n'
+
+local function bootWithSavingBackup(primary)
+  local env = boot()
+  local store = require("arcade.store")
+  function FS.IsFile(path)
+    return store.read(path) ~= nil
+  end
+  function FS.Copy(from, to)
+    local bytes, err = store.read(from)
+    if not bytes then return false, err end
+    if FS.Exists(to) then return false, "File exists" end
+    local file, openErr = io.open(to, "wb")
+    if not file then return false, openErr end
+    local written, writeErr = file:write(bytes)
+    local closed, closeErr = file:close()
+    if not written or not closed then return false, writeErr or closeErr end
+    return true
+  end
+  FS.CreateDirectory(env.dir .. "data")
+  local path = env.dir .. "data/leaderboard.json"
+  if primary then assert(store.write(path, primary)) end
+  assert(store.write(path .. ".saving-backup", savedBoardBytes))
+  return env
+end
+
+test("leaderboard startup restores an interrupted save and appends future runs", function()
+  local env = bootWithSavingBackup()
+  env.reload()
+  local path = env.dir .. "data/leaderboard.json"
+  local restored = readFileAt(path)
+  local backup = readFileAt(path .. ".saving-backup")
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local rounds = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  runningRound(env)
+  env.panel(1, "end")
+  local saved = readFileAt(path)
+  env.cleanup()
+  assertEq(restored, savedBoardBytes)
+  assertEq(backup, nil)
+  assertEq(env.logHas("restored " .. path .. " from " .. path .. ".saving-backup"), true)
+  assertEq(#rounds, 1)
+  assertEq(rounds[1].player, "Recovered")
+  local runs = decodeJson(saved).runs
+  assertEq(#runs, 2)
+  assertEq(runs[1].player, "Recovered")
+  assertEq(runs[2].player, "Reinder")
+end)
+
+for _, operation in ipairs({ "Exists", "IsFile" }) do
+  test("leaderboard startup loads a primary restored during " .. operation, function()
+    local env = bootWithSavingBackup()
+    local path = env.dir .. "data/leaderboard.json"
+    local backup = path .. ".saving-backup"
+    local inspect = FS[operation]
+    FS[operation] = function(name)
+      if name == backup then assert(os.rename(backup, path)) end
+      return inspect(name)
+    end
+    local ok, err = pcall(env.reload)
+    FS[operation] = inspect
+    assert(ok, err)
+    env.call("cnr_board", 1, '{"action":"open"}')
+    local before = decodeJson(env.lastSent("cnr_boardState").data).rounds
+    runningRound(env)
+    env.panel(1, "end")
+    env.reload()
+    env.call("cnr_board", 1, '{"action":"open"}')
+    local after = decodeJson(env.lastSent("cnr_boardState").data).rounds
+    local saved = decodeJson(readFileAt(path)).runs
+    env.cleanup()
+    assertEq(#before, 1)
+    assertEq(before[1].player, "Recovered")
+    assertEq(#after, 2)
+    assertEq(#saved, 2)
+    assertEq(saved[1].player, "Recovered")
+    assertEq(saved[2].player, "Reinder")
+  end)
+end
+
+for _, failure in ipairs({
+  { label = "checking the restore destination", operation = "Exists" },
+  { label = "copying the recovery file", operation = "Copy" },
+  { label = "checking the quarantine destination", operation = "Exists", corrupt = true },
+  { label = "moving the malformed primary", operation = "Rename", corrupt = true },
+}) do
+  test("leaderboard startup locks writes when " .. failure.label .. " throws", function()
+    local malformed = failure.corrupt and "{broken" or nil
+    local env = failure.operation == "Rename" and boot() or bootWithSavingBackup(malformed)
+    local path = env.dir .. "data/leaderboard.json"
+    local backup = path .. ".saving-backup"
+    if failure.operation == "Rename" then
+      FS.CreateDirectory(env.dir .. "data")
+      assert(require("arcade.store").write(path, malformed))
+    end
+    local operation = FS[failure.operation]
+    FS[failure.operation] = function(from, to)
+      local candidate = failure.operation == "Copy" and to or from
+      if (failure.operation == "Exists" and failure.corrupt and candidate:find(path .. ".corrupt-", 1, true) == 1)
+        or (candidate == path and (not failure.corrupt or failure.operation == "Rename")) then
+        error("filesystem denied " .. failure.label, 0)
+      end
+      return operation(from, to)
+    end
+    local ok, err = pcall(env.reload)
+    FS[failure.operation] = operation
+    if ok then
+      runningRound(env)
+      env.panel(1, "end")
+    end
+    local primary, kept = readFileAt(path), readFileAt(backup)
+    env.cleanup()
+    assert(ok, err)
+    assertEq(primary, malformed)
+    assertEq(kept, failure.operation ~= "Rename" and savedBoardBytes or nil)
+    assertEq(env.logHas("filesystem denied " .. failure.label), true)
+    assertEq(env.logHas("runs are not saved until the server restarts"), true)
+    assertEq(env.logHas("leaderboard not saved:"), true)
+  end)
+end
+
+test("leaderboard startup keeps backup bytes and reports a failed restore", function()
+  local env = bootWithSavingBackup()
+  local path = env.dir .. "data/leaderboard.json"
+  local backup = path .. ".saving-backup"
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
+    if from == backup and to == path then return nil, "restore denied" end
+    return copy(from, to)
+  end
+  local ok, err = pcall(env.reload)
+  FS.Copy = copy
+  assert(ok, err)
+  runningRound(env)
+  env.panel(1, "end")
+  local primary, kept = readFileAt(path), readFileAt(backup)
+  env.cleanup()
+  assertEq(primary, nil)
+  assertEq(kept, savedBoardBytes)
+  assertEq(env.logHas(backup), true)
+  assertEq(env.logHas("restore denied"), true)
+  assertEq(env.logHas("runs are not saved until the server restarts"), true)
+end)
+
+test("a valid leaderboard takes precedence over its backup", function()
+  local bytes = '{"format":2,"runs":[{"player":"Primary","survivedSeconds":60,"map":"west_coast_usa","endedAt":1}]}'
+  local env = boot({ leaderboard = bytes, files = { ["data/leaderboard.json.saving-backup"] = savedBoardBytes } })
+  local path = env.dir .. "data/leaderboard.json"
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local rounds = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  local primary, kept = readFileAt(path), readFileAt(path .. ".saving-backup")
+  env.cleanup()
+  assertEq(primary, bytes)
+  assertEq(kept, savedBoardBytes)
+  assertEq(#rounds, 1)
+  assertEq(rounds[1].player, "Primary")
+end)
+
 test("an old leaderboard is moved aside as unreadable and the board starts empty", function()
   local old = '{"runs":[{"player":"Old","survivedSeconds":999,"map":"west_coast_usa","endedAt":1}]}'
   local env = boot({ leaderboard = old })
@@ -1202,6 +1360,59 @@ test("an old leaderboard is moved aside as unreadable and the board starts empty
   env.call("cnr_board", 1, '{"action":"open"}')
   assertEq(#decodeJson(env.lastSent("cnr_boardState").data).rounds, 0)
   env.cleanup()
+end)
+
+test("quarantining a malformed board keeps its stale backup out of future loads", function()
+  local malformed = "{broken"
+  local env = bootWithSavingBackup(malformed)
+  local path = env.dir .. "data/leaderboard.json"
+  local backup = path .. ".saving-backup"
+  local time, timestamp = os.time, os.time()
+  os.time = function() return timestamp end
+  local ok, err = pcall(env.reload)
+  os.time = time
+  assert(ok, err)
+  local prefix = path .. ".corrupt-" .. timestamp
+  local original, stale = readFileAt(prefix), readFileAt(prefix .. ".saving-backup")
+  local activeBackup = readFileAt(backup)
+  env.reload()
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local before = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  runningRound(env)
+  env.panel(1, "end")
+  env.reload()
+  env.call("cnr_board", 1, '{"action":"open"}')
+  local after = decodeJson(env.lastSent("cnr_boardState").data).rounds
+  env.cleanup()
+  assertEq(activeBackup, nil)
+  assertEq(original, malformed)
+  assertEq(stale, savedBoardBytes)
+  assertEq(#before, 0)
+  assertEq(#after, 1)
+  assertEq(after[1].player, "Reinder")
+end)
+
+test("a failed backup archive leaves the malformed leaderboard and backup in place", function()
+  local malformed = "{broken"
+  local env = bootWithSavingBackup(malformed)
+  local path = env.dir .. "data/leaderboard.json"
+  local backup = path .. ".saving-backup"
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
+    if from == backup then return false, "archive denied" end
+    return copy(from, to)
+  end
+  local ok, err = pcall(env.reload)
+  FS.Copy = copy
+  assert(ok, err)
+  runningRound(env)
+  env.panel(1, "end")
+  local original, stale = readFileAt(path), readFileAt(backup)
+  env.cleanup()
+  assertEq(original, malformed)
+  assertEq(stale, savedBoardBytes)
+  assertEq(env.logHas(backup .. ": archive denied"), true)
+  assertEq(env.logHas("runs are not saved until the server restarts"), true)
 end)
 
 test("the board app gets state on open, after a run and on a filter change", function()
@@ -4547,7 +4758,7 @@ end)
 
 test("a temporary leaderboard read error at startup cannot replace earlier runs", function()
   local bytes = '{"format":2,"runs":[{"player":"Old","survivedSeconds":999,"endedAt":1}]}'
-  local env = boot({ leaderboard = bytes })
+  local env = boot({ leaderboard = bytes, files = { ["data/leaderboard.json.saving-backup"] = savedBoardBytes } })
   local path = env.dir .. "data/leaderboard.json"
   local store = require("arcade.store")
   local read = store.read
@@ -4563,10 +4774,12 @@ test("a temporary leaderboard read error at startup cannot replace earlier runs"
   env.call("cnr_board", 1, '{"action":"open"}')
   local rounds = decodeJson(env.lastSent("cnr_boardState").data).rounds
   local saved = readFileAt(path)
+  local backup = readFileAt(path .. ".saving-backup")
   env.cleanup()
   assertEq(#rounds, 1)
   assertEq(rounds[1].player, "Reinder")
   assertEq(saved, bytes)
+  assertEq(backup, savedBoardBytes)
   assertEq(env.logHas("permission denied; runs are not saved until the server restarts"), true)
 end)
 

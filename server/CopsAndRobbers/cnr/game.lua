@@ -81,14 +81,25 @@ function M.new(ctx)
   local board, leaderboardLocked
 
   function game:loadLeaderboard()
-    local decoded, corrupt, _, readErr, code = ctx.store.decode(leaderboardPath)
+    local decoded, corrupt, bytes, readErr, code = ctx.store.decode(leaderboardPath, log)
     leaderboardLocked = nil
     if readErr and code ~= 2 then
       leaderboardLocked = "the old file could not be read"
       log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
-    elseif corrupt or not leaderboard.validShape(decoded) then
-      local aside = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
-      local moved, err = FS.Rename(leaderboardPath, aside)
+    elseif corrupt or bytes == "" or not leaderboard.validShape(decoded) then
+      local prefix = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
+      local aside, index = prefix, 1
+      local ok, moved, err = pcall(function()
+        while FS.Exists(aside) do
+          index = index + 1
+          aside = prefix .. "-" .. index
+        end
+        local archived, archive = ctx.store.archiveSavingBackup(leaderboardPath, aside)
+        if not archived then return nil, archive end
+        if archive then log("kept the previous leaderboard backup at " .. archive) end
+        return FS.Rename(leaderboardPath, aside)
+      end)
+      if not ok then err, moved = moved, nil end
       if not moved then
         leaderboardLocked = "the old file could not be moved aside"
         log(string.format("leaderboard.json was unreadable but could not be moved to %s (%s): runs are not saved until the server restarts", aside, tostring(err)))
