@@ -46,12 +46,27 @@ local function originals(s)
 end
 
 local function rolesIn(ctx)
-  local runner, cops = nil, 0
+  local runner, cops, participants = nil, 0, {}
   for _, row in ipairs(ctx.state.panel and ctx.state.panel.players or {}) do
     if row.role == "runner" then runner = row.name end
     if row.role == "cop" then cops = cops + 1 end
+    if row.role == "runner" or row.role == "cop" then participants[row.name] = row.role end
   end
-  return runner, cops
+  return runner, cops, participants
+end
+
+local function rosterChanges(before, after)
+  local changes = {}
+  for name, role in pairs(before) do
+    if after[name] ~= role then
+      changes[#changes + 1] = name .. " was " .. role .. ", now " .. (after[name] or "out of the round")
+    end
+  end
+  for name, role in pairs(after) do
+    if not before[name] then changes[#changes + 1] = name .. " added as " .. role end
+  end
+  table.sort(changes)
+  return changes
 end
 
 local function cleanup(ctx)
@@ -108,6 +123,7 @@ return function(helpers)
     function(ctx)
       local s = ctx.state
       s.loadedAt = ctx.t
+      s.carLists = {}
       ctx.listen("cnr_mode", function()
         s.joinedAt = s.joinedAt or ctx.t
       end)
@@ -123,7 +139,7 @@ return function(helpers)
         if not s.spectate then return end
         local keys = type(data) == "table" and data.keys
         if type(keys) ~= "table" then return end
-        s.cars = {at = ctx.t, keys = keys}
+        s.carLists[#s.carLists + 1] = keys
       end)
     end)
 
@@ -212,8 +228,9 @@ return function(helpers)
   setup("runner", "round running", 60, "Waiting up to a minute for the chase to run with this client as runner and a cop.",
     function(ctx)
       if phase(ctx) ~= "running" then return end
-      local runner, cops = rolesIn(ctx)
+      local runner, cops, participants = rolesIn(ctx)
       if runner ~= MPConfig.getNickname() or cops < 1 then return end
+      ctx.state.participants = participants
       ctx.pass("round running", "runner " .. runner .. ", " .. cops .. " cop(s)")
       return true
     end, nil,
@@ -236,7 +253,7 @@ return function(helpers)
     if s.spectate.phase ~= "running" then return "fail", "the spectate message was for phase " .. tostring(s.spectate.phase) end
     if s.spectate.ownsError then return "fail", "could not read the round cars at spectate: " .. s.spectate.ownsError end
     if s.spectate.owns then return "fail", "you owned a round car when the spectate message arrived" end
-    if ownsIn(s.cars.keys, pid) then return "fail", "the round cars include a car of yours" end
+    if ownsIn(s.carLists[#s.carLists], pid) then return "fail", "the round cars include a car of yours" end
     local ok, owned = pcall(roundCar, pid)
     if not ok then return "fail", "could not read the round cars: " .. tostring(owned) end
     if owned ~= nil then return "fail", "you own a round car while spectating" end
@@ -264,7 +281,7 @@ return function(helpers)
         end
         return
       end
-      if not s.cars then return end
+      if #s.carLists == 0 then return end
       local kind, detail = judge(ctx)
       ctx[kind](CHECK, detail)
       return true
@@ -297,6 +314,26 @@ return function(helpers)
       end
     end)
 
+  action("you", "still no round car", "Checking that you still have no round car after the map wait.",
+    function(ctx)
+      if ctx.signaled("runner", "setup-failed") then return end
+      local check = "no round car after loading"
+      local ok, owned = pcall(function()
+        local pid = assert(ownId(), "your server player ID is not available")
+        for _, keys in ipairs(ctx.state.carLists) do
+          if ownsIn(keys, pid) then return "a round car list included a car of yours" end
+        end
+        if roundCar(pid) ~= nil then return "you own a round car after loading" end
+      end)
+      if not ok then
+        ctx.fail(check, "could not read the round cars: " .. tostring(owned))
+      elseif owned then
+        ctx.fail(check, owned)
+      else
+        ctx.pass(check, "no round car assigned")
+      end
+    end)
+
   local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
   add(helpers.on("you", look), "Takes a screenshot of the spectator view for the agent to judge after the run.")
 
@@ -312,16 +349,19 @@ return function(helpers)
     end)
 
   local refreshFrom
-  setup("runner", "round goes on", 15, "Asking the panel for the current roster and checking that the round still runs with this runner and a cop.",
+  setup("runner", "round goes on", 15, "Asking the panel for a fresh roster and checking that the same players are still in the round in the same roles.",
     function(ctx)
       local s = ctx.state
       if s.panelSerial <= refreshFrom then return end
-      local runner, cops = rolesIn(ctx)
-      if phase(ctx) == "running" and #s.roundEnds == 0 and runner == MPConfig.getNickname() and cops >= 1 then
-        ctx.pass(ROUND_CHECK, "phase running, runner " .. runner .. ", " .. cops .. " cop(s)")
+      local _, _, participants = rolesIn(ctx)
+      local changes = rosterChanges(s.participants, participants)
+      local p = phase(ctx)
+      if p == "running" and #s.roundEnds == 0 and #changes == 0 then
+        ctx.pass(ROUND_CHECK, "phase running, same runner and cops")
       else
-        ctx.fail(ROUND_CHECK, "phase " .. tostring(phase(ctx)) .. ", runner " .. tostring(runner) .. ", " .. cops .. " cop(s)"
-          .. (#s.roundEnds > 0 and ", round ended: " .. table.concat(s.roundEnds, ", ") or ""))
+        ctx.fail(ROUND_CHECK, "phase " .. tostring(p)
+          .. (#s.roundEnds > 0 and "; round ended: " .. table.concat(s.roundEnds, ", ") or "")
+          .. (#changes > 0 and "; roster changed: " .. table.concat(changes, "; ") or ""))
       end
       return true
     end,

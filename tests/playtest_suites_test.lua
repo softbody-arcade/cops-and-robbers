@@ -1393,6 +1393,12 @@ local results, signals = runPart("you", joiner({at(1, MODE), at(1, spectate("run
 assert(verdict(results, "spectates the running round") == "pass", "a spectate in the running phase without a round car of yours passes")
 assert(signals.observed, "the late joiner signals observed after its check")
 
+results = runPart("you", joiner({
+  at(1, MODE), at(1, spectate("running")), at(1, cars({})), at(2, cars({"7-14"})), at(3, cars({})),
+}))
+assert(verdict(results, "spectates the running round") == "pass", "the first clean car list passes the initial check")
+assert(verdict(results, "no round car after loading") == "fail", "a late car list fails even if another list clears it")
+
 local function checkMap(update, setupFailedAt)
   local opts = joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({}))})
   local tick = opts.tick
@@ -1412,6 +1418,22 @@ local mapResults, observedAt, lookAt = checkMap()
 local mapKind, mapDetail = verdict(mapResults, "map loaded")
 assert(mapKind == "pass" and mapDetail == "5 s after the join", "a ready map passes after the five-second hold")
 assert(lookAt == 106 and observedAt >= lookAt, "LOOK follows the hold and observed follows LOOK")
+
+assert(verdict(mapResults, "no round car after loading") == "pass", "a clean spectator passes the recheck")
+
+mapResults = checkMap(function(t)
+  if t >= 2 then roundCar = "7-14" end
+end)
+roundCar = nil
+assert(verdict(mapResults, "no round car after loading") == "fail", "an ownership read detects a late car without a list")
+
+mapResults = checkMap(function(t)
+  if t >= 2 then roundCarError = "traffic read failed after loading" end
+end)
+roundCarError = nil
+local carKind, carDetail = verdict(mapResults, "no round car after loading")
+assert(carKind == "fail" and carDetail:find("traffic read failed after loading", 1, true),
+  "a failed ownership read after loading fails the recheck")
 
 mapResults, observedAt, lookAt = checkMap(function(t)
   ljEnv.worldReadyState = t < 12 and 1 or 2
@@ -1443,6 +1465,8 @@ mapResults, observedAt = checkMap(function()
 end, 103)
 assert(not verdict(mapResults, "map loaded") and observedAt == 103,
   "runner setup failure ends the map wait immediately, without a map verdict")
+
+assert(not verdict(mapResults, "no round car after loading"), "the recheck is silent when setup failed")
 
 results = runPart("you", joiner({at(1, MODE), at(1, spectate("running")), at(4, cars({"1-12", "7-14"}))}))
 assert(verdict(results, "spectates the running round") == "fail", "a delayed round car list that includes your car fails")
@@ -1512,6 +1536,7 @@ local function panel(opts)
       if data.action == "open" then
         if copLeaves and observedAt then state.players = {{name = "Runner", role = "runner", state = "ready"}} end
         if opts.copMissing and observedAt then state.players[2].state = "missing" end
+        if opts.refreshedPlayers and observedAt then state.players = opts.refreshedPlayers end
         push(listeners)
       elseif data.action == "settings" then
         listeners.cnr_panelReply({id = data.id, ok = not (opts.refuse and data.id == "latejoin-settings"), text = "ok"})
@@ -1566,6 +1591,19 @@ assert(verdict(runnerResults, "round goes on undisturbed") == "pass", "a cop mis
 
 runnerResults = runPart("runner", panel({copLeaves = true}))
 assert(verdict(runnerResults, "round goes on undisturbed") == "fail", "a round that lost its cop fails the round check")
+
+runnerResults = runPart("runner", panel({refreshedPlayers = {
+  {name = "Runner", role = "runner"}, {name = "Cop", role = "cop"}, {name = "Joiner", role = "cop"},
+}}))
+kind, detail = verdict(runnerResults, "round goes on undisturbed")
+assert(kind == "fail" and detail:find("Joiner", 1, true), "adding the joiner as a cop fails and names the joiner")
+
+runnerResults = runPart("runner", panel({refreshedPlayers = {
+  {name = "Runner", role = "runner"}, {name = "Joiner", role = "cop"},
+}}))
+kind, detail = verdict(runnerResults, "round goes on undisturbed")
+assert(kind == "fail" and detail:find("Joiner", 1, true) and detail:find("Cop", 1, true),
+  "replacing the original cop with the joiner fails and names both players")
 
 runnerResults, runnerSignals, runnerCtx, runnerSends = runPart("runner", panel({refuse = true}))
 assert(runnerSignals["setup-failed"], "a refused setting signals the failed setup to the other clients")
