@@ -33,56 +33,6 @@ test("a cop round places the car, reports it and shows the prep line", function(
   assertEq(h.prep.waiting, "Waiting for the host to press GO")
 end)
 
-test("a player reports the round car once BeamMP assigns its late server ID", function()
-  local env = bootClient()
-  local setup = copy(SETUP)
-  local ready = false
-  MPVehicleGE.getVehicleByGameID = function(id)
-    if ready then return { serverVehicleString = "1-" .. id } end
-  end
-  env.fire("cnr_roundSetup", setup)
-  env.tick(8)
-  assertEq(env.lastSent("cnr_myVehicle"), nil)
-  local roundCar = env.veh
-  env.veh = env.addObject(301, vec3(0, 0, 0))
-  ready = true
-  env.tick(0.25)
-  local report = env.lastSent("cnr_myVehicle")
-  assertEq(report and report.vid, roundCar:getID())
-  assertEq(env.teleported, 1)
-  env.tick(1)
-  assertEq(env.teleported, 1)
-end)
-
-test("prep freezes the local round car and GO releases it while BeamMP registration is pending", function()
-  local env = bootClient()
-  local setup = copy(SETUP)
-  setup.role = "runner"
-  MPVehicleGE.getVehicleByGameID = function() return nil end
-  env.fire("cnr_roundSetup", setup)
-  MPVehicleGE.isOwn = function() return false end
-  env.tick(1)
-  local function freezes(value)
-    local count = 0
-    for _, command in ipairs(env.veh.commands) do
-      if command == "controller.setFreeze(" .. value .. ")" then count = count + 1 end
-    end
-    return count
-  end
-  assertEq(freezes(1) > 0, true)
-  local initial = freezes(1)
-  env.tick(7)
-  assertEq(freezes(1) > initial, true)
-  initial = freezes(1)
-  env.fire("cnr_runnerGo", { headStartSeconds = 5 })
-  env.tick(1)
-  assertEq(freezes(0), 1); assertEq(freezes(1), initial)
-  MPVehicleGE.getVehicleByGameID = function() return { serverVehicleString = "1-3" } end
-  env.tick(1)
-  assertEq(env.lastSent("cnr_myVehicle").vid, 3)
-  assertEq(freezes(1), initial)
-end)
-
 test("helicopter events drive the status item", function()
   local env = bootClient()
   startCop(env)
@@ -1429,107 +1379,6 @@ test("only the tuning value that really changed shows, with the game's title", f
   local sent = env.lastSent("cnr_change")
   assertEq(#sent.changes, 1)
   assertEq(sent.changes[1].label, "Brake Force"); assertEq(sent.changes[1].from, "1"); assertEq(sent.changes[1].to, "0.6")
-end)
-
-local MODES_FILE = "/settings/cnr_vehicle_modes.json"
-
-local function hasCommand(env, text, from)
-  for i = from or 1, #env.veh.commands do
-    if env.veh.commands[i]:find(text, 1, true) then return true end
-  end
-  return false
-end
-
-test("your traction control and drive mode are noted during a round, not right after a new car", function()
-  local env = bootClient()
-  startCop(env)
-  local mark = #env.veh.commands + 1
-  env.tick(1)
-  assertEq(hasCommand(env, "arcade.vehicleModes", mark), false)
-  env.tick(4)
-  assertEq(hasCommand(env, "arcade.vehicleModes", mark), true)
-end)
-
-test("noted modes are saved and put back on the next car", function()
-  local env = bootClient()
-  startCop(env)
-  arcade.vehicleModes({ controller = { escConfigKey = "off", driveModesActiveMode = "sport" }, powertrain = { rearDiffMode = "locked" } })
-  assertEq(env.written[MODES_FILE].byModel.pickup.controller.escConfigKey, "off")
-  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
-  local mark = #env.veh.commands + 1
-  env.fire("cnr_roundSetup", copy(SETUP))
-  env.tick(1)
-  assertEq(hasCommand(env, "setState", mark), true)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, '"sport"', mark), true)
-  assertEq(hasCommand(env, '"locked"', mark), true)
-end)
-
-test("doors, bonnet and boot are never carried over to the next car", function()
-  local env = bootClient()
-  startCop(env)
-  arcade.vehicleModes({ controller = { escMode = "off", doorFL_coupler_groupState = "detached", hood_latch_groupState = "broken" } })
-  local saved = env.written[MODES_FILE].byModel.pickup.controller
-  assertEq(saved.escMode, "off"); assertEq(saved.doorFL_coupler_groupState, nil); assertEq(saved.hood_latch_groupState, nil)
-  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
-  local mark = #env.veh.commands + 1
-  env.fire("cnr_roundSetup", copy(SETUP))
-  env.tick(1)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "groupState", mark), false)
-end)
-
-test("only driver settings are carried over, never physical state", function()
-  local env = bootClient()
-  startCop(env)
-  arcade.vehicleModes({
-    controller = {
-      escConfigKey = "off", driveModesActiveMode = "sport", controlModes_modeIndex = 2, grb_bhv = "arcade", grb_mde = "S",
-      axleLiftMode = "up", liftAxleControl_mode = "auto", compressionBrakeCoef = 0.5, compressionBrakeLevelIndex = 2,
-      retarder_settingIndex = 1, pumpBrake_hillAssistCoef = 0.3, twoStep_enabled = true, twoStep_rpm = 4000,
-      antilag_mode = "on", autoLevel_front_targetLength = 0.2, lightbar_modeIndex = 1,
-      frzn = true, grb_idx = 4, postCrashBrake_state = "braking", postCrashBrake_crashCounter = 3, transbrakeActive = true,
-      jato_fuel = 10, jato_fuelCoef = 1, nitrousPurgeTimeRemaining = 2, hydraulicSuspension_FL_currentPosition = 0.4,
-      tirePressureControlActivePressureChange = -1, tirePressureControlFLPressure = 20, doorFL_coupler_groupState = "detached",
-    },
-    powertrain = { rearDiffMode = "locked", rangeboxMode = "low", pump_accumulatorOilVolume = 3 },
-  })
-  local saved = env.written[MODES_FILE].byModel.pickup
-  for _, k in ipairs({ "escConfigKey", "driveModesActiveMode", "controlModes_modeIndex", "grb_bhv", "grb_mde", "axleLiftMode",
-    "liftAxleControl_mode", "compressionBrakeCoef", "compressionBrakeLevelIndex", "retarder_settingIndex", "pumpBrake_hillAssistCoef",
-    "twoStep_enabled", "twoStep_rpm", "antilag_mode", "autoLevel_front_targetLength", "lightbar_modeIndex" }) do
-    assertEq(saved.controller[k] ~= nil, true, k)
-  end
-  for _, k in ipairs({ "frzn", "grb_idx", "postCrashBrake_state", "postCrashBrake_crashCounter", "transbrakeActive", "jato_fuel",
-    "jato_fuelCoef", "nitrousPurgeTimeRemaining", "hydraulicSuspension_FL_currentPosition", "tirePressureControlActivePressureChange",
-    "tirePressureControlFLPressure", "doorFL_coupler_groupState" }) do
-    assertEq(saved.controller[k], nil, k)
-  end
-  assertEq(saved.powertrain.rearDiffMode, "locked"); assertEq(saved.powertrain.rangeboxMode, "low")
-  assertEq(saved.powertrain.pump_accumulatorOilVolume, nil)
-end)
-
-test("a frozen state in the saved file never freezes the next car", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escConfigKey = "off", frzn = true } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "frzn", mark), false)
-end)
-
-test("door states already in the saved file are not put back", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off", doorRL_coupler_groupState = "detached" } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "groupState", mark), false)
-end)
-
-test("saved modes from an earlier session are used", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off" } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
 end)
 
 test("the runner gets an Apply button on his own change line, cops don't", function()
@@ -4967,25 +4816,6 @@ test("extra cars are removed after round placement and their own BeamMP registra
   env.ownCars[121] = true
   env.tick(2)
   assertEq(env.objects[121], nil)
-end)
-
-test("deleting the round car suspends cleanup until a replacement is placed", function()
-  local env = bootClient()
-  startCop(env)
-  env.veh:delete()
-  env.engineHook("onVehicleDestroyed", 100)
-  local replacement = env.addObject(140, vec3(3, 4, 0))
-  local spare = env.addObject(141, vec3(5, 8, 0))
-  env.ownCars = {[140] = true, [141] = true}
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
-  env.fire("cnr_roundCars", {keys = {"1-7"}})
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
-  env.mpVehicles["1-7"] = {gameVehicleID = 140}
-  MPVehicleGE.isOwn = function(id) return env.ownCars[id] end
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], nil)
 end)
 
 test("repainting or rebuilding while focused on an owned traffic car keeps the player's placed car", function()

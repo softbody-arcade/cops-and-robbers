@@ -1,0 +1,250 @@
+local carModes = require("arcade/carModes")
+local carUtil = require("arcade/carUtil")
+local clock = require("arcade/clock")
+local game = require("arcade/game")
+local traffic = require("arcade/traffic")
+
+local M = {}
+local SETUP_DELAY = 0.5
+local FREEZE_REASSERT = 0.5
+local POSE_JUMP = 30
+local MODES_INTERVAL = 3
+local MODES_SETTLE = 2.5
+local round, placement, retired, lastPose, roundModel
+local frozen = false
+local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
+local modesState = carModes.new()
+local disposable = {}
+local managerDeletes = {}
+
+local function active()
+  local ok, value = game.call("active")
+  return ok and value == true
+end
+
+function M.load()
+  local ok, saved = pcall(jsonReadFile, carModes.FILE)
+  modesState = carModes.new(ok and saved or nil)
+end
+
+function M.roundCar()
+  return round and round.id
+end
+
+local function roundVehicle()
+  local id = M.roundCar()
+  return id and getObjectByID(id)
+end
+
+function M.teleport(veh, pos, rot)
+  suppressResetUntil = clock.now() + 2
+  lastPose = { pos = pos, rot = rot }
+  spawn.safeTeleport(veh, pos, rot)
+end
+
+function M.clearPose()
+  lastPose = nil
+end
+
+function M.queue(car, cmd)
+  if type(car) == "number" then
+    car = getObjectByID(car)
+  elseif car and getObjectByID(car:getID()) ~= car then
+    return
+  end
+  if car then car:queueLuaCommand(cmd) end
+end
+
+function M.enter(veh)
+  if veh and getPlayerVehicle(0) ~= veh then be:enterVehicle(0, veh) end
+  return veh
+end
+
+function M.spawn(name, opt, lifetime)
+  local veh = core_vehicles.spawnNewVehicle(name, opt)
+  if veh then
+    if lifetime == "disposable" then
+      disposable[veh:getID()] = veh
+    elseif lifetime == "round" then
+      round = { id = veh:getID(), lifetime = lifetime }
+      roundModel, retired, placement = name, nil, nil
+    end
+  end
+  return veh
+end
+
+function M.delete(id)
+  disposable[id] = nil
+  local veh = getObjectByID(id)
+  if veh then veh:delete() end
+end
+
+function M.forget(id)
+  local managed = managerDeletes[id]
+  managerDeletes[id], disposable[id] = nil, nil
+  return managed
+end
+
+function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
+  local veh
+  if current then
+    rot = rot or carUtil.uprightRotation(current)
+    opt.rot = rot
+    veh = core_vehicles.replaceVehicle(name, opt)
+    if initialGrid and veh and pos then M.teleport(veh, pos, rot) end
+  else
+    if initialGrid then opt.pos, opt.rot = pos, rot end
+    veh = core_vehicles.spawnNewVehicle(name, opt)
+  end
+  roundModel = name
+  if not veh then return nil end
+  game.call("cancelCleanup")
+  local id = veh:getID()
+  round = { id = id, lifetime = "round", practice = opts and opts.practice }
+  retired = nil
+  if initialGrid then pos, rot = nil, nil end
+  placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name }
+  return id
+end
+
+function M.pending()
+  return placement ~= nil
+end
+
+function M.placing()
+  return placement ~= nil and placement.at ~= nil
+end
+
+function M.cancelPlacement()
+  placement = nil
+end
+
+local function ownKey()
+  return MPConfig and traffic.roundCar(MPConfig.getPlayerServerID())
+end
+
+function M.retire(id, practice)
+  if practice == nil then practice = round and round.practice end
+  round, placement = nil, nil
+  game.call("cancelCleanup")
+  if active() and not practice then
+    if id then retired = { id = id, key = ownKey() } end
+    game.call("scheduleCleanup")
+  end
+end
+
+function M.roundCarsChanged()
+  if retired and ownKey() ~= retired.key then retired = nil end
+end
+
+function M.adoptReplacement()
+  local key = ownKey()
+  local entry = key and MPVehicleGE.getVehicles()[key]
+  local id = entry and not entry.isDeleted and entry.isSpawned ~= false and tonumber(entry.gameVehicleID)
+  round = nil
+  if retired and retired.id == id and retired.key == key then return nil end
+  if id and getObjectByID(id) and MPVehicleGE.isOwn(id) then
+    round = { id = id, lifetime = "round" }
+    return id
+  end
+end
+
+function M.placementStep()
+  local p, now = placement, clock.now()
+  local events = {}
+  if not p or (p.at and now < p.at) then return events end
+  local veh = getObjectByID(p.id)
+  if not veh then
+    M.retire(p.id)
+    return { { kind = "missing", id = p.id } }
+  end
+  if p.at then
+    p.at = nil
+    if p.pos then M.teleport(veh, p.pos, p.rot) end
+    local restore = carModes.restoreCommand(carModes.forModel(modesState, p.model))
+    if restore then M.queue(veh, restore) end
+    modesHoldUntil = now + MODES_SETTLE
+    events[1] = { kind = "placed", id = p.id }
+  end
+  local vid = carUtil.serverVid(veh)
+  if vid then
+    placement = nil
+    events[#events + 1] = { kind = "registered", id = p.id, vid = vid }
+  end
+  return events
+end
+
+local function sendFreeze(on)
+  local veh = roundVehicle()
+  if veh then veh:queueLuaCommand("controller.setFreeze(" .. (on and 1 or 0) .. ")") end
+end
+
+function M.freeze(on, apply)
+  frozen = on
+  if apply ~= false then sendFreeze(on) end
+end
+
+function M.frozen()
+  return frozen
+end
+
+function M.endRound()
+  if frozen then sendFreeze(false) end
+  frozen = false
+  round, placement, lastPose, retired, roundModel = nil, nil, nil, nil, nil
+end
+
+function M.ownCarStep()
+  if not active() or M.placing() then return end
+  local veh = roundVehicle()
+  if not veh then return end
+  local pos, now = veh:getPosition(), clock.now()
+  if not lastPose or pos:distance(lastPose.pos) <= POSE_JUMP then
+    lastPose = { pos = pos, rot = carUtil.uprightRotation(veh) }
+  end
+  if frozen and now - lastFreezeAssert >= FREEZE_REASSERT then
+    lastFreezeAssert = now
+    veh:queueLuaCommand("controller.setFreeze(1)")
+  end
+end
+
+function M.nativeReset(id)
+  if not active() or clock.now() < suppressResetUntil then return end
+  local veh = carUtil.ownVehicle()
+  if not lastPose or not veh or veh:getID() ~= id then return end
+  M.teleport(veh, lastPose.pos, lastPose.rot)
+end
+
+function M.modesStep()
+  local now = clock.now()
+  if not active() or placement or now < modesHoldUntil or now - lastModesCapture < MODES_INTERVAL then return end
+  lastModesCapture = now
+  local veh = carUtil.ownVehicle()
+  if veh then veh:queueLuaCommand(carModes.CAPTURE) end
+end
+
+function M.vehicleModes(data)
+  if not active() or not roundModel then return end
+  if carModes.remember(modesState, roundModel, data) then
+    pcall(jsonWriteFile, carModes.FILE, { byModel = modesState.byModel, last = modesState.last }, true)
+  end
+end
+
+function M.leave()
+  M.endRound()
+  for id, original in pairs(disposable) do
+    local veh = getObjectByID(id)
+    disposable[id] = nil
+    if veh == original then
+      managerDeletes[id] = true
+      veh:delete()
+    end
+  end
+end
+
+function M.reset()
+  suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
+  M.leave()
+end
+
+return M

@@ -1319,7 +1319,6 @@ end
 
 local vehicleCallbacks = {
   { "onVehicleDestroyed", "vehicleDestroyed", 203 },
-  { "onVehicleResetted", "vehicleResetted", 204 },
 }
 
 test("each engine vehicle callback reaches the game once through arcade", function()

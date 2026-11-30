@@ -1,0 +1,440 @@
+dofile("tests/client_trace.lua")
+
+local SETUP = { role = "cop", runnerId = 2, model = "pickup", config = "vehicles/pickup/base.pc", phase = "prep", runnerPos = { x = 0, y = 0, z = 0 } }
+
+local function copy(t)
+  local c = {}
+  for k, v in pairs(t) do c[k] = v end
+  return c
+end
+
+local function startCop(env)
+  env.fire("cnr_roundSetup", copy(SETUP))
+  env.tick(1)
+end
+
+local MODES_FILE = "/settings/cnr_vehicle_modes.json"
+
+local function hasCommand(env, text, from)
+  for i = from or 1, #env.veh.commands do
+    if env.veh.commands[i]:find(text, 1, true) then return true end
+  end
+  return false
+end
+
+test("your traction control and drive mode are noted during a round, not right after a new car", function()
+  local env = bootClient()
+  startCop(env)
+  local mark = #env.veh.commands + 1
+  env.tick(1)
+  assertEq(hasCommand(env, "arcade.vehicleModes", mark), false)
+  env.tick(4)
+  assertEq(hasCommand(env, "arcade.vehicleModes", mark), true)
+end)
+
+test("noted modes are saved and put back on the next car", function()
+  local env = bootClient()
+  startCop(env)
+  arcade.vehicleModes({ controller = { escConfigKey = "off", driveModesActiveMode = "sport" }, powertrain = { rearDiffMode = "locked" } })
+  assertEq(env.written[MODES_FILE].byModel.pickup.controller.escConfigKey, "off")
+  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
+  local mark = #env.veh.commands + 1
+  env.fire("cnr_roundSetup", copy(SETUP))
+  env.tick(1)
+  assertEq(hasCommand(env, "setState", mark), true)
+  assertEq(hasCommand(env, '"off"', mark), true)
+  assertEq(hasCommand(env, '"sport"', mark), true)
+  assertEq(hasCommand(env, '"locked"', mark), true)
+end)
+
+test("doors, bonnet and boot are never carried over to the next car", function()
+  local env = bootClient()
+  startCop(env)
+  arcade.vehicleModes({ controller = { escMode = "off", doorFL_coupler_groupState = "detached", hood_latch_groupState = "broken" } })
+  local saved = env.written[MODES_FILE].byModel.pickup.controller
+  assertEq(saved.escMode, "off"); assertEq(saved.doorFL_coupler_groupState, nil); assertEq(saved.hood_latch_groupState, nil)
+  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
+  local mark = #env.veh.commands + 1
+  env.fire("cnr_roundSetup", copy(SETUP))
+  env.tick(1)
+  assertEq(hasCommand(env, '"off"', mark), true)
+  assertEq(hasCommand(env, "groupState", mark), false)
+end)
+
+test("only driver settings are carried over, never physical state", function()
+  local env = bootClient()
+  startCop(env)
+  arcade.vehicleModes({
+    controller = {
+      escConfigKey = "off", driveModesActiveMode = "sport", controlModes_modeIndex = 2, grb_bhv = "arcade", grb_mde = "S",
+      axleLiftMode = "up", liftAxleControl_mode = "auto", compressionBrakeCoef = 0.5, compressionBrakeLevelIndex = 2,
+      retarder_settingIndex = 1, pumpBrake_hillAssistCoef = 0.3, twoStep_enabled = true, twoStep_rpm = 4000,
+      antilag_mode = "on", autoLevel_front_targetLength = 0.2, lightbar_modeIndex = 1,
+      frzn = true, grb_idx = 4, postCrashBrake_state = "braking", postCrashBrake_crashCounter = 3, transbrakeActive = true,
+      jato_fuel = 10, jato_fuelCoef = 1, nitrousPurgeTimeRemaining = 2, hydraulicSuspension_FL_currentPosition = 0.4,
+      tirePressureControlActivePressureChange = -1, tirePressureControlFLPressure = 20, doorFL_coupler_groupState = "detached",
+    },
+    powertrain = { rearDiffMode = "locked", rangeboxMode = "low", pump_accumulatorOilVolume = 3 },
+  })
+  local saved = env.written[MODES_FILE].byModel.pickup
+  for _, k in ipairs({ "escConfigKey", "driveModesActiveMode", "controlModes_modeIndex", "grb_bhv", "grb_mde", "axleLiftMode",
+    "liftAxleControl_mode", "compressionBrakeCoef", "compressionBrakeLevelIndex", "retarder_settingIndex", "pumpBrake_hillAssistCoef",
+    "twoStep_enabled", "twoStep_rpm", "antilag_mode", "autoLevel_front_targetLength", "lightbar_modeIndex" }) do
+    assertEq(saved.controller[k] ~= nil, true, k)
+  end
+  for _, k in ipairs({ "frzn", "grb_idx", "postCrashBrake_state", "postCrashBrake_crashCounter", "transbrakeActive", "jato_fuel",
+    "jato_fuelCoef", "nitrousPurgeTimeRemaining", "hydraulicSuspension_FL_currentPosition", "tirePressureControlActivePressureChange",
+    "tirePressureControlFLPressure", "doorFL_coupler_groupState" }) do
+    assertEq(saved.controller[k], nil, k)
+  end
+  assertEq(saved.powertrain.rearDiffMode, "locked"); assertEq(saved.powertrain.rangeboxMode, "low")
+  assertEq(saved.powertrain.pump_accumulatorOilVolume, nil)
+end)
+
+test("a frozen state in the saved file never freezes the next car", function()
+  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escConfigKey = "off", frzn = true } } } } } })
+  local mark = #env.veh.commands + 1
+  startCop(env)
+  assertEq(hasCommand(env, '"off"', mark), true)
+  assertEq(hasCommand(env, "frzn", mark), false)
+end)
+
+test("door states already in the saved file are not put back", function()
+  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off", doorRL_coupler_groupState = "detached" } } } } } })
+  local mark = #env.veh.commands + 1
+  startCop(env)
+  assertEq(hasCommand(env, '"off"', mark), true)
+  assertEq(hasCommand(env, "groupState", mark), false)
+end)
+
+test("saved modes from an earlier session are used", function()
+  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off" } } } } } })
+  local mark = #env.veh.commands + 1
+  startCop(env)
+  assertEq(hasCommand(env, '"off"', mark), true)
+end)
+
+test("a player reports the round car once BeamMP assigns its late server ID", function()
+  local env = bootClient()
+  local setup = copy(SETUP)
+  local ready = false
+  MPVehicleGE.getVehicleByGameID = function(id)
+    if ready then return { serverVehicleString = "1-" .. id } end
+  end
+  env.fire("cnr_roundSetup", setup)
+  env.tick(8)
+  assertEq(env.lastSent("cnr_myVehicle"), nil)
+  local roundCar = env.veh
+  env.veh = env.addObject(301, vec3(0, 0, 0))
+  ready = true
+  env.tick(0.25)
+  local report = env.lastSent("cnr_myVehicle")
+  assertEq(report and report.vid, roundCar:getID())
+  assertEq(env.teleported, 1)
+  env.tick(1)
+  assertEq(env.teleported, 1)
+end)
+
+test("prep freezes the local round car and GO releases it while BeamMP registration is pending", function()
+  local env = bootClient()
+  local setup = copy(SETUP)
+  setup.role = "runner"
+  MPVehicleGE.getVehicleByGameID = function() return nil end
+  env.fire("cnr_roundSetup", setup)
+  MPVehicleGE.isOwn = function() return false end
+  env.tick(1)
+  local function freezes(value)
+    local count = 0
+    for _, command in ipairs(env.veh.commands) do
+      if command == "controller.setFreeze(" .. value .. ")" then count = count + 1 end
+    end
+    return count
+  end
+  assertEq(freezes(1) > 0, true)
+  local initial = freezes(1)
+  env.tick(7)
+  assertEq(freezes(1) > initial, true)
+  initial = freezes(1)
+  env.fire("cnr_runnerGo", { headStartSeconds = 5 })
+  env.tick(1)
+  assertEq(freezes(0), 1); assertEq(freezes(1), initial)
+  MPVehicleGE.getVehicleByGameID = function() return { serverVehicleString = "1-3" } end
+  env.tick(1)
+  assertEq(env.lastSent("cnr_myVehicle").vid, 3)
+  assertEq(freezes(1), initial)
+end)
+
+test("a destroyed round car is replaced by the next round car", function()
+  local env = bootClient()
+  startCop(env)
+  env.veh:delete()
+  env.engineHook("onVehicleDestroyed", 100)
+  local replacement = env.addObject(140, vec3(3, 4, 0))
+  local spare = env.addObject(141, vec3(5, 8, 0))
+  env.ownCars = {[140] = true, [141] = true}
+  env.tick(2)
+  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
+  env.fire("cnr_roundCars", {keys = {"1-7"}})
+  env.tick(2)
+  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
+  env.mpVehicles["1-7"] = {gameVehicleID = 140}
+  MPVehicleGE.isOwn = function(id) return env.ownCars[id] end
+  env.tick(2)
+  assertEq(env.objects[140], replacement); assertEq(env.objects[141], nil)
+end)
+
+local function toolsFor(env)
+  return assert(env.manager.cars, "manager provides the cars service")
+end
+
+local function place(env, opts)
+  return toolsFor(env).placeRound("pickup", {}, nil, nil, nil, env.veh, opts)
+end
+
+test("initial-grid placement teleports a replaced car and spawns a new one at its pose", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local pos, rot = vec3(10, 20, 30), quatFromDir(vec3(0, 1, 0), vec3(0, 0, 1))
+  assertEq(cars.placeRound("pickup", {}, pos, rot, true, env.veh), env.veh.id)
+  assertEq(#env.replaced, 1)
+  assertEq(env.replaced[1].opt.pos, nil)
+  assertEq(env.replaced[1].opt.rot, rot)
+  assertEq(env.veh.pos, pos)
+  assertEq(env.teleported, 1)
+  local id = cars.placeRound("pickup", {}, pos, rot, true, nil)
+  assertEq(#env.spawned, 1)
+  assertEq(env.spawned[1].veh.id, id)
+  assertEq(env.spawned[1].opt.pos, pos)
+  assertEq(env.spawned[1].opt.rot, rot)
+  env.manager.game.setClock(0.5)
+  cars.placementStep()
+  assertEq(env.teleported, 1)
+end)
+
+test("a round car is unfrozen and kept on leave", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local id = place(env)
+  cars.freeze(true)
+  cars.leave()
+  assertEq(env.objects[id], env.veh)
+  assertEq(env.veh.commands[#env.veh.commands], "controller.setFreeze(0)")
+  assertEq(cars.roundCar(), nil)
+  assertEq(cars.pending(), false)
+  assertEq(cars.frozen(), false)
+end)
+
+test("cars leave undoes what it holds", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local roundId = place(env)
+  local extra = cars.spawn("pickup", {}, "disposable")
+  cars.leave()
+  assertEq(env.objects[roundId], env.veh)
+  assertEq(env.objects[extra.id], nil)
+  assertEq(cars.roundCar(), nil)
+  assertEq(cars.pending(), false)
+end)
+
+test("round end unfreezes and forgets the round car", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  place(env)
+  cars.freeze(true)
+  cars.cancelPlacement()
+  cars.endRound()
+  assertEq(env.veh.commands[#env.veh.commands], "controller.setFreeze(0)")
+  assertEq(cars.roundCar(), nil)
+  assertEq(cars.pending(), false)
+end)
+
+test("a practice round car is not retired with a cleanup", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local scheduled = 0
+  env.manager.game.attach({ active = function() return true end, scheduleCleanup = function() scheduled = scheduled + 1 end })
+  local id = place(env, { practice = true })
+  env.engineHook("onVehicleDestroyed", id)
+  assertEq(cars.roundCar(), nil)
+  assertEq(scheduled, 0)
+end)
+
+test("queue reaches a car that is no longer a round car", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local id = place(env)
+  cars.endRound()
+  cars.queue(id, "by id")
+  cars.queue(env.veh, "by object")
+  assertEq(env.veh.commands[1], "by id")
+  assertEq(env.veh.commands[2], "by object")
+  env.veh:delete()
+  cars.queue(id, "gone")
+  cars.queue(env.veh, "gone")
+  assertEq(#env.veh.commands, 2)
+end)
+
+test("teleport suppresses a native reset for two seconds", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  env.manager.game.attach({ active = function() return true end })
+  local pos, rot = vec3(10, 20, 30), quatFromDir(vec3(0, 1, 0), vec3(0, 0, 1))
+  place(env)
+  cars.cancelPlacement()
+  cars.teleport(env.veh, pos, rot)
+  env.veh.pos = vec3(500, 500, 0)
+  env.manager.game.setClock(1.99)
+  cars.ownCarStep()
+  env.engineHook("onVehicleResetted", env.veh.id)
+  assertEq(env.teleported, 1)
+  env.manager.game.setClock(2)
+  env.engineHook("onVehicleResetted", env.veh.id)
+  assertEq(env.teleported, 2)
+  assertEq(env.veh.pos, pos)
+end)
+
+test("arcade.vehicleModes changes nothing without hooks", function()
+  local env = bootClient()
+  place(env)
+  env.manager.game.detach()
+  arcade.vehicleModes({ controller = { escMode = "off" } })
+  assertEq(env.written[MODES_FILE], nil)
+end)
+
+test("vehicle modes are captured and restored per model", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  env.manager.game.attach({ active = function() return true end })
+  place(env)
+  arcade.vehicleModes({ controller = { escMode = "off" } })
+  cars.placeRound("fullsize", {}, nil, nil, nil, env.veh)
+  arcade.vehicleModes({ controller = { escMode = "sport" } })
+  place(env)
+  env.manager.game.setClock(0.5)
+  cars.placementStep()
+  assertEq(env.written[MODES_FILE].byModel.fullsize.controller.escMode, "sport")
+  assertEq(env.written[MODES_FILE].byModel.pickup.controller.escMode, "off")
+  assertEq(hasCommand(env, '"off"'), true)
+  assertEq(hasCommand(env, '"sport"'), false)
+end)
+
+local function assertEvent(event, kind, id, vid)
+  assertEq(event.kind, kind)
+  assertEq(event.id, id)
+  assertEq(event.vid, vid)
+end
+
+test("placement reports placed and registered in one call when the server id is already known", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local id = place(env)
+  assertEq(cars.pending(), true)
+  assertEq(cars.placing(), true)
+  assertEq(#cars.placementStep(), 0)
+  env.manager.game.setClock(0.5)
+  local events = cars.placementStep()
+  assertEq(#events, 2)
+  assertEvent(events[1], "placed", id)
+  assertEvent(events[2], "registered", id, id)
+  assertEq(cars.pending(), false)
+end)
+
+test("placement reports registered on a later call when the server id arrives late", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local id = place(env)
+  local lookup = MPVehicleGE.getVehicleByGameID
+  MPVehicleGE.getVehicleByGameID = function() end
+  env.manager.game.setClock(0.5)
+  local events = cars.placementStep()
+  assertEq(#events, 1)
+  assertEvent(events[1], "placed", id)
+  assertEq(cars.pending(), true)
+  assertEq(cars.placing(), false)
+  MPVehicleGE.getVehicleByGameID = lookup
+  events = cars.placementStep()
+  assertEq(#events, 1)
+  assertEvent(events[1], "registered", id, id)
+end)
+
+test("placement reports missing when the car disappears", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local id = place(env)
+  env.veh:delete()
+  env.manager.game.setClock(0.5)
+  local events = cars.placementStep()
+  assertEq(#events, 1)
+  assertEvent(events[1], "missing", id)
+  assertEq(cars.roundCar(), nil)
+  assertEq(cars.pending(), false)
+end)
+
+test("a changed own round-car key clears the retired record", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  env.manager.game.attach({ active = function() return true end })
+  local id = place(env)
+  env.mpVehicles["1-1"] = { gameVehicleID = id }
+  env.fire("cnr_roundCars", { keys = { "1-1" } })
+  env.engineHook("onVehicleDestroyed", id)
+  assertEq(cars.adoptReplacement(), nil)
+  env.fire("cnr_roundCars", { keys = { "1-2" } })
+  env.fire("cnr_roundCars", { keys = { "1-1" } })
+  assertEq(cars.adoptReplacement(), id)
+end)
+
+test("cars reset also clears its timestamps", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  env.manager.game.attach({ active = function() return true end })
+  env.manager.game.setClock(10)
+  place(env)
+  cars.teleport(env.veh, env.veh.pos, {})
+  cars.cancelPlacement()
+  cars.freeze(true)
+  cars.ownCarStep()
+  cars.modesStep()
+  place(env)
+  env.manager.game.setClock(10.5)
+  cars.placementStep()
+  cars.reset()
+  env.manager.game.setClock(3)
+  place(env)
+  cars.cancelPlacement()
+  cars.freeze(true)
+  local before = #env.veh.commands
+  cars.ownCarStep()
+  cars.modesStep()
+  assertEq(#env.veh.commands, before + 2)
+  env.engineHook("onVehicleResetted", env.veh.id)
+  assertEq(env.teleported, 2)
+end)
+
+test("cars leave and reset are idle when nothing is held", function()
+  clientTraceRun({ effects = "full", steps = function(env, lines)
+    local cars = toolsFor(env)
+    local before = #lines
+    cars.leave()
+    cars.reset()
+    assertEq(#lines, before)
+  end })
+end)
+
+test("cars leave is idle after the game's normal cleanup", function()
+  clientTraceRun({ effects = "full", steps = function(env, lines)
+    startCop(env)
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    local before = #lines
+    toolsFor(env).leave()
+    assertEq(#lines, before)
+  end })
+end)
+
+test("arcade.cars and arcade/cars are different modules", function()
+  local server = require("arcade.cars")
+  local client = require("arcade/cars")
+  assert(server ~= client)
+  assertEq(debug.getinfo(server.new, "S").source, "@server/CopsAndRobbers/arcade/cars.lua")
+  assertEq(debug.getinfo(client.placeRound, "S").source, "@client/lua/ge/extensions/arcade/cars.lua")
+end)

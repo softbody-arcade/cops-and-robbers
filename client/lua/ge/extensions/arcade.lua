@@ -9,11 +9,13 @@ local traffic = require("arcade/traffic")
 local tags = require("arcade/tags")
 local locks = require("arcade/locks")
 local spectate = require("arcade/spectate")
+local cars = require("arcade/cars")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
 
 resets.add("tags", tags)
+resets.add("cars", cars)
 resets.add("spectate", spectate)
 resets.add("world", world)
 resets.add("traffic", traffic)
@@ -37,7 +39,7 @@ local conditions = {
   roof = { new = roof.new, step = roof.step },
 }
 local M = {
-  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate,
+  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
 M.game = {
@@ -128,6 +130,7 @@ local function onRoundCars(data)
   if not game.attached() then return end
   local previous = traffic.roundCarOwners()
   traffic.setRoundCars((jsonDecode(data) or {}).keys)
+  cars.roundCarsChanged()
   game.call("onRoundCars", previous)
 end
 
@@ -179,6 +182,7 @@ function M.onExtensionLoaded()
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
   end
   prefs.load()
+  cars.load()
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
 end
@@ -208,13 +212,14 @@ end
 
 function M.onVehicleDestroyed(id)
   spectate.forgetVehicle(id)
-  game.call("vehicleDestroyed", id)
+  if not cars.forget(id) then game.call("vehicleDestroyed", id) end
+  if id == cars.roundCar() then cars.retire(id) end
   locks.forget(id)
   world.vehicleGone(id)
 end
 
 function M.onVehicleResetted(id)
-  game.call("vehicleResetted", id)
+  cars.nativeReset(id)
 end
 
 function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
@@ -244,7 +249,7 @@ function M.requestReset(kind)
 end
 
 function M.vehicleModes(data)
-  game.call("vehicleModes", data)
+  cars.vehicleModes(data)
 end
 
 function M.onExtensionUnloaded()
