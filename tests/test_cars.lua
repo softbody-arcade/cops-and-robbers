@@ -520,3 +520,32 @@ test("parking, extra-car removal and game-requested deletes reach the destroyed 
   cars.delete(disposable.id)
   assertEq(table.concat(destroyed, ","), "120,100," .. disposable.id)
 end)
+
+test("failed disposable deletion keeps the car for retry and other cars are cleaned up", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local first = cars.spawn("pickup", {}, "disposable")
+  local other = cars.spawn("pickup", {}, "disposable")
+  local delete = first.delete
+  first.delete = function() error("engine refused deletion", 0) end
+  cars.leave()
+  assertEq(env.objects[other.id], nil)
+  assertEq(cars.isDisposable(first), true)
+  first.delete = delete
+  cars.reset()
+  assertEq(env.objects[first.id], nil)
+end)
+
+test("external destruction after a refused deletion reaches the game", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local deleted
+  env.manager.game.attach({ vehicleDestroyed = function(id) deleted = id end })
+  local car = cars.spawn("pickup", {}, "disposable")
+  local delete = car.delete
+  car.delete = function() error("engine refused deletion", 0) end
+  cars.leave()
+  delete(car)
+  env.engineHook("onVehicleDestroyed", car.id)
+  assertEq(deleted, car.id)
+end)

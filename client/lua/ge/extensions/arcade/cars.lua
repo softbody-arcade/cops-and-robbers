@@ -279,11 +279,17 @@ function M.leave()
   M.cancelCleanup()
   M.endRound()
   for id, original in pairs(disposable) do
-    local veh = getObjectByID(id)
-    disposable[id] = nil
-    if veh == original then
+    if getObjectByID(id) ~= original then
+      disposable[id] = nil
+    else
       selfDeleted[id] = true
-      veh:delete()
+      local ok = pcall(function() original:delete() end)
+      if not ok and getObjectByID(id) == original then
+        selfDeleted[id] = nil
+        log("E", "arcade", "could not delete disposable car " .. id)
+      elseif disposable[id] == original then
+        disposable[id] = nil
+      end
     end
   end
 end
