@@ -673,27 +673,25 @@ test("a game whose manager was missing during load can finish unloading", functi
   assertEq(#errors, 0)
 end)
 
-test("a game whose manager was missing during load can toggle the model setting", function()
+test("UI settings are ignored after a failed game load and work after arcade recovers", function()
   local env = bootClient({ entry = "empty" })
   local ok, err = pcall(extensions.load, "copsAndRobbers")
   assertEq(ok, false)
   assert(tostring(err):find("arcade", 1, true), err)
-  local game = _G.copsAndRobbers
-  assertEq(game.ui, nil)
-  local function upvalue(fn, name)
-    for i = 1, debug.getinfo(fn, "u").nups do
-      local key, value = debug.getupvalue(fn, i)
-      if key == name then return value end
-    end
-    error("missing upvalue: " .. name)
-  end
-  local ui = upvalue(upvalue(game.onExtensionLoaded, "attachGame"), "ui")
-  ui({ action = "setting", key = "model", value = false }, false)
-  assertEq(env.written["settings/cnr_settings.json"].model, false)
-  ui({ action = "setting", key = "model", value = true }, false)
-  assertEq(env.written["settings/cnr_settings.json"].model, true)
-  ui({ action = "setting", key = "lightning", value = false }, false)
-  assertEq(env.written["settings/cnr_settings.json"].lightning, false)
+  assertEq(arcade, nil)
+  assertEq(copsAndRobbers.ui, nil)
+  local settings = "settings/cnr_settings.json"
+  local modelOff = { action = "setting", key = "model", value = false }
+  if arcade then arcade.ui(modelOff) end
+  assertEq(env.written[settings], nil, "model-off click without arcade wrote preferences")
+
+  extensions.load("arcade")
+  arcade.ui(modelOff)
+  assertEq(env.written[settings] and env.written[settings].model, false, "model-off click after recovery")
+  arcade.ui({ action = "setting", key = "model", value = true })
+  assertEq(env.written[settings].model, true)
+  arcade.ui({ action = "setting", key = "lightning", value = false })
+  assertEq(env.written[settings].lightning, false)
   env.tick(0.1)
 end)
 

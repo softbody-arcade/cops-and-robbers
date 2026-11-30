@@ -3454,10 +3454,16 @@ test("turning Helicopter model on makes the copy at the click when the round has
   arcade.ui({ action = "setting", key = "model", value = true })
   assertEq(copies(env), 1)
   local write, writes = _G.writeFile, 0
+  local log, errors = _G.log, {}
   _G.writeFile = function(...) writes = writes + 1; return write(...) end
+  _G.log = function(level, tag, msg)
+    if level == "E" and tag == "arcade" then errors[#errors + 1] = msg end
+    log(level, tag, msg)
+  end
   local ok, err = pcall(arcade.ui, { action = "setting", key = "model", value = true })
-  _G.writeFile = write
+  _G.writeFile, _G.log = write, log
   if not ok then error(err, 0) end
+  assertEq(#errors, 0, errors[1] or "second model-on click logged an error")
   assertEq(writes, 0, "second model-on click rewrote the copy")
   assertEq(#env.materials, 3, "second model-on click repeated preparation")
   assertEq(env.sky.objects[HELI_VAN], nil)
