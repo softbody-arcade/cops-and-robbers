@@ -1435,6 +1435,22 @@ local carKind, carDetail = verdict(mapResults, "no round car after loading")
 assert(carKind == "fail" and carDetail:find("traffic read failed after loading", 1, true),
   "a failed ownership read after loading fails the recheck")
 
+do
+  local opts = joiner({at(1, MODE), at(1, spectate("running")), at(1, cars({}))})
+  local tick, lateList = opts.tick, false
+  opts.tick = function(listeners, c, stepName)
+    tick(listeners, c)
+    if stepName == "you / spectator view" and not lateList then
+      lateList = true
+      listeners.cnr_roundCars({keys = {"7-14"}})
+    end
+  end
+  local rows, flags = runPart("you", opts)
+  assert(lateList, "the test delivered a car list during the screenshot")
+  assert(verdict(rows, "no round car after loading") == "fail", "a car list arriving during the screenshot fails the recheck")
+  assert(flags.observed, "the joiner still signals observed after a failed recheck")
+end
+
 mapResults, observedAt, lookAt = checkMap(function(t)
   ljEnv.worldReadyState = t < 12 and 1 or 2
   ljEnv.core_gamestate.loading = function() return t < 10 end

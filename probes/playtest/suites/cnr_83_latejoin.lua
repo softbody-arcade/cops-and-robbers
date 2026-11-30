@@ -314,9 +314,12 @@ return function(helpers)
       end
     end)
 
-  action("you", "still no round car", "Checking that you still have no round car after the map wait.",
+  local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
+  add(helpers.on("you", look), "Takes a screenshot of the spectator view for the agent to judge after the run.")
+
+  action("you", "signal observed", "Checks that you still have no round car after the map wait and the screenshot, then tells the other clients that you have observed the round.",
     function(ctx)
-      if ctx.signaled("runner", "setup-failed") then return end
+      if ctx.signaled("runner", "setup-failed") then ctx.signal("observed") return end
       local check = "no round car after loading"
       local ok, owned = pcall(function()
         local pid = assert(ownId(), "your server player ID is not available")
@@ -332,13 +335,8 @@ return function(helpers)
       else
         ctx.pass(check, "no round car assigned")
       end
+      ctx.signal("observed")
     end)
-
-  local look = helpers.look("you / spectator view", "Does the late joiner see the running round from the spectator camera?")
-  add(helpers.on("you", look), "Takes a screenshot of the spectator view for the agent to judge after the run.")
-
-  action("you", "signal observed", "Tells the other clients that you have observed the round.",
-    function(ctx) ctx.signal("observed") end)
 
   add(helpers.on("runner", helpers.waitFor("runner / wait until you observed", "you", "observed", 600)),
     "Keeps the round running until your game has joined and observed it, up to ten minutes.")
