@@ -2343,6 +2343,111 @@ test("station discovery keeps a primary changed during backup", function()
   assertEq(primary, edited)
 end)
 
+local function writeStationFixture(path, bytes)
+  local file = assert(io.open(path, "wb"))
+  assert(file:write(bytes))
+  assert(file:close())
+end
+
+for _, primary in ipairs({false, '{"stations":[]}'}) do
+  test("station discovery keeps a host primary written just before replacement, existing=" .. tostring(primary ~= false), function()
+    local env, path
+    if primary then
+      env, path = bootWithStations(primary)
+    else
+      env = boot()
+      path = env.dir .. "data/stations/west_coast_usa.json"
+    end
+    local remove, rename, copy = FS.Remove, FS.Rename, FS.Copy
+    local edited = '\000 host edit\r\n'
+    local injected = false
+    local function replacePrimary()
+      if injected then return end
+      injected = true
+      writeStationFixture(path, edited)
+    end
+    FS.Remove = function(name)
+      if name == path then replacePrimary() end
+      return remove(name)
+    end
+    FS.Rename = function(from, to)
+      if from == path then replacePrimary() end
+      return rename(from, to)
+    end
+    FS.Copy = function(from, to)
+      if not primary and to == path then replacePrimary() end
+      return copy(from, to)
+    end
+    env.call("cnr_stations", 1, stationReport)
+    local saved = readFileAt(path)
+    local logged = env.logHas("could not save west_coast_usa.json")
+    env.cleanup()
+    assertEq(injected, true)
+    assertEq(saved, edited)
+    assertEq(logged, true)
+  end)
+end
+
+test("station discovery keeps both versions when a host wins during publication", function()
+  local original = '{"stations":[]}'
+  local env, path = bootWithStations(original)
+  local edited = '{host publication edit'
+  local copy, rename = FS.Copy, FS.Rename
+  FS.Copy = function(from, to)
+    if to == path then writeStationFixture(path, edited) end
+    return copy(from, to)
+  end
+  FS.Rename = function(from, to)
+    if to == path then writeStationFixture(path, edited) end
+    return rename(from, to)
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local held = path .. ".station-save-original"
+  local saved, displaced = readFileAt(path), readFileAt(held)
+  local logged = env.logHas(held)
+  env.cleanup()
+  assertEq(saved, edited)
+  assertEq(displaced, original)
+  assertEq(logged, true)
+end)
+
+test("station discovery keeps a host edit made immediately after publication", function()
+  local original = '{"stations":[]}'
+  local env, path = bootWithStations(original)
+  local edited = '{host edit after copy'
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
+    local ok, err = copy(from, to)
+    if to == path and ok then writeStationFixture(path, edited) end
+    return ok, err
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local saved, displaced = readFileAt(path), readFileAt(path .. ".station-save-original")
+  env.cleanup()
+  assertEq(saved, edited)
+  assertEq(displaced, original)
+end)
+
+test("station startup reports interrupted replacement and discovery retains its files", function()
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  local staged, held = path .. ".station-save", path .. ".station-save-original"
+  local original = '{old station bytes'
+  writeStationFixture(staged, "{}")
+  writeStationFixture(held, original)
+  env.reload()
+  local reportedOnStartup = env.logHas(held)
+  env.call("cnr_stations", 1, stationReport)
+  local saved, displaced, stagedBytes = readFileAt(path), readFileAt(held), readFileAt(staged)
+  local logged = env.logHas("could not save west_coast_usa.json")
+  env.cleanup()
+  assertEq(reportedOnStartup, true)
+  assertEq(logged, true)
+  assertEq(saved, nil)
+  assertEq(displaced, original)
+  assertEq(stagedBytes, "{}")
+end)
+
 test("station startup and discovery contain a thrown read error", function()
   local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'
   local env, path = bootWithStations(bytes)
@@ -2367,22 +2472,24 @@ for _, canRestore in ipairs({true, false}) do
   test("last-station removal preserves original bytes on a thrown rename, restore=" .. tostring(canRestore), function()
     local bytes = '{"stations":[{"x":0,"y":0,"z":0}]}\r\n'
     local env, path = bootWithStations(bytes)
-    local rename, restore = FS.Rename, os.rename
+    local held = path .. ".station-save-original"
+    local rename, copy = FS.Rename, FS.Copy
     FS.Rename = function(from, to)
-      if to == path then error("injected rename exception") end
-      return rename(from, to)
+      local ok, err = rename(from, to)
+      if from == path and ok then error("injected rename exception") end
+      return ok, err
     end
-    os.rename = function(from, to)
-      if to == path and not canRestore then error("injected restore exception") end
-      return restore(from, to)
+    FS.Copy = function(from, to)
+      if from == held and to == path and not canRestore then error("injected restore exception") end
+      return copy(from, to)
     end
     env.positions[1] = 0
     local called, err = pcall(env.call, "cnr_panel", 1, '{"action":"station","op":"remove"}')
-    os.rename = restore
-    local saved, backup = readFileAt(path), readFileAt(path .. ".saving-backup")
+    local saved, backup = readFileAt(path), readFileAt(held)
+    local staged = readFileAt(path .. ".station-save")
     local count = panelOf(env).stationCount
     local logged = env.logHas("injected rename exception")
-    local backupLogged = env.logHas("original kept at " .. path .. ".saving-backup")
+    local backupLogged = env.logHas(held)
     env.cleanup()
     assert(called, err)
     assertEq(count, 1)
@@ -2390,6 +2497,7 @@ for _, canRestore in ipairs({true, false}) do
     if canRestore then
       assertEq(saved, bytes)
       assertEq(backup, nil)
+      assertEq(staged, nil)
     else
       assertEq(saved, nil)
       assertEq(backup, bytes)
@@ -4783,6 +4891,14 @@ test("an unsaved evolving setup keeps the build and its step", function()
   env.cleanup()
 end)
 
+local function denyStationPublication(path)
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
+    if from == path .. ".station-save" and to == path then return false, "publication denied" end
+    return copy(from, to)
+  end
+end
+
 for _, op in ipairs({ "add", "remove" }) do
   test("a failed station " .. op .. " keeps the station list", function()
     local env = boot()
@@ -4790,10 +4906,10 @@ for _, op in ipairs({ "add", "remove" }) do
     env.positions[1] = 0
     if op == "remove" then env.call("cnr_panel", 1, '{"action":"station","op":"add"}') end
     local count, bytes = panelOf(env).stationCount, readFileAt(path)
-    denyRenameFrom(path .. ".tmp", path .. ".tmp: rename denied")
+    denyStationPublication(path)
     env.call("cnr_panel", 1, encode({ action = "station", op = op }))
     assertEq(decodeJson(env.lastSent("cnr_panelReply").data).text, "Could not save west_coast_usa.json")
-    assertEq(env.logHas("could not save west_coast_usa.json: " .. path .. ".tmp: rename denied"), true)
+    assertEq(env.logHas("could not save west_coast_usa.json: publication denied"), true)
     assertEq(panelOf(env).stationCount, count)
     assertEq(readFileAt(path), bytes)
     env.cleanup()
@@ -4803,7 +4919,7 @@ end
 test("discovered stations stay usable for the session when their save fails", function()
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
-  denyRenameFrom(path .. ".tmp")
+  denyStationPublication(path)
   env.call("cnr_stations", 1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3,"r":12}]}')
   env.call("cnr_panel", 1, '{"action":"stations"}')
   local stations = decodeJson(sentTo(env, "cnr_stationList", 1)).stations
@@ -4812,7 +4928,7 @@ test("discovered stations stay usable for the session when their save fails", fu
   assertEq(stations[1].y, 2)
   assertEq(stations[1].z, 3)
   assertEq(readFileAt(path), nil)
-  assertEq(env.logHas("could not save west_coast_usa.json: rename denied"), true)
+  assertEq(env.logHas("could not save west_coast_usa.json: publication denied"), true)
   env.cleanup()
 end)
 

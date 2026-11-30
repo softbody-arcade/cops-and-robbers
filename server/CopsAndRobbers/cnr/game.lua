@@ -632,7 +632,14 @@ function M.new(ctx)
   end
 
   function game:loadStations()
-    local bytes, err, code = readStationFile(stationsPath())
+    local path = stationsPath()
+    local inspected, pending = pcall(ctx.store.pendingConditional, path)
+    if not inspected then
+      log("could not check for a pending station save for " .. game.mapName .. ": " .. tostring(pending))
+    elseif pending then
+      log(pending)
+    end
+    local bytes, err, code = readStationFile(path)
     if not bytes and code ~= 2 then
       log("could not read station data for " .. game.mapName .. ": " .. tostring(err))
     end

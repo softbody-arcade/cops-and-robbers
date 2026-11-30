@@ -50,7 +50,94 @@ function store.copy(src, dst)
   return true
 end
 
+local function conditionalPaths(path)
+  return path .. ".station-save", path .. ".station-save-original"
+end
+
+local function recoveryMessage(path, staged, held)
+  return "pending station save: stop other writers and check " .. path .. "; restore from "
+    .. held .. " if the primary is missing, or archive the displaced file if the primary exists; "
+    .. "remove " .. staged .. " after recovery"
+end
+
+function store.pendingConditional(path)
+  local staged, held = conditionalPaths(path)
+  if FS.Exists(staged) or FS.Exists(held) then return recoveryMessage(path, staged, held) end
+end
+
+local function writeConditional(path, content, expected)
+  local staged, held = conditionalPaths(path)
+  local pending = store.pendingConditional(path)
+  if pending then return nil, pending end
+  if expected == false then
+    local _, err, code = store.read(path .. backupSuffix)
+    if code ~= 2 then return nil, "check recovery file " .. path .. backupSuffix .. ": " .. (err or "file exists") end
+  end
+
+  local temp = os.tmpname()
+  local stagedCall, claimed, claimErr = pcall(function()
+    local written, err = writeBytes(temp, content)
+    if not written then return nil, err end
+    return store.copyVerified(temp, staged, content)
+  end)
+  os.remove(temp)
+  if not stagedCall or not claimed then
+    return nil, tostring(claimErr or claimed) .. "; " .. recoveryMessage(path, staged, held)
+  end
+
+  local moveAttempted = false
+  local function abort(err)
+    local recoveryCall, restored, restoreErr = pcall(function()
+      if not moveAttempted then return true end
+      local moved, readErr, code = store.read(held)
+      if code == 2 then return true end
+      if not moved then return nil, readErr end
+      local ok, copyErr = store.copyVerified(held, path, moved)
+      if not ok then return nil, copyErr end
+      if store.read(held) ~= moved then return nil, "displaced station file changed during recovery" end
+      return os.remove(held)
+    end)
+    if not recoveryCall or not restored then
+      return nil, tostring(err) .. "; recovery incomplete (" .. tostring(restoreErr or restored)
+        .. "); " .. recoveryMessage(path, staged, held)
+    end
+    local cleared, clearErr = os.remove(staged)
+    if not cleared then
+      return nil, tostring(err) .. "; " .. tostring(clearErr) .. "; " .. recoveryMessage(path, staged, held)
+    end
+    return nil, tostring(err)
+  end
+
+  local called, published, err = pcall(function()
+    if FS.Exists(held) then return nil, recoveryMessage(path, staged, held) end
+    if expected ~= false then
+      moveAttempted = true
+      local moved, moveErr = FS.Rename(path, held)
+      if not moved then return nil, moveErr or "could not move the station file" end
+      local bytes, readErr = store.read(held)
+      if not bytes then return nil, readErr or "could not read the displaced file" end
+      if bytes ~= expected then return nil, "station file changed before replacement" end
+    end
+    return store.copyVerified(staged, path, content)
+  end)
+  if not called or not published then return abort(err or published) end
+
+  local cleaned, ok, cleanErr = pcall(function()
+    if expected ~= false then
+      if store.read(held) ~= expected then return nil, "displaced station file changed during replacement" end
+      local removed, err = os.remove(held)
+      if not removed then return nil, err end
+    end
+    return os.remove(staged)
+  end)
+  if not cleaned or not ok then
+    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held)
+  end
+  return true
+end
+
 function store.write(path, content, expected)
+  if expected ~= nil then return writeConditional(path, content, expected) end
   local tmp, backup = path .. ".tmp", path .. backupSuffix
   local function failed(err)
     os.remove(tmp)
@@ -62,9 +149,6 @@ function store.write(path, content, expected)
   local read, original, readErr, code = pcall(store.read, path)
   if not read then return failed(tostring(original)) end
   if not original and code ~= 2 then return failed(readErr) end
-  if expected ~= nil and (original or false) ~= expected then
-    return failed("file changed before replacement")
-  end
   if original then
     local copied, copyErr = writeBytes(backup, original)
     if not copied then
