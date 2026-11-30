@@ -1,7 +1,6 @@
 local M = {}
 
 local game = require("copsAndRobbers/game")
-local inputs = require("copsAndRobbers/inputs")
 local startGrid = require("copsAndRobbers/startGrid")
 local roads = require("copsAndRobbers/roads")
 local vehicles = require("copsAndRobbers/vehicles")
@@ -72,7 +71,6 @@ local buildBaselineAt, buildBaseline
 local lastChangeKey, lastChanges, lastChangeCheck = "", {}, 0
 local modesState = modes.new()
 local modesHoldUntil, lastModesCapture = 0, 0
-local requestReset
 local runnerObject
 local helpSeen = false
 local prefs
@@ -120,6 +118,11 @@ end
 
 local function manager()
   return rawget(_G, "arcade")
+end
+
+local function locksService()
+  local m = manager()
+  return m and m.locks
 end
 
 local function trafficService()
@@ -206,17 +209,18 @@ local function onSetupAI(data)
   end
   local d = jsonDecode(data) or {}
   local center, heading
+  local locks = locksService()
   local watchingAI = spectating and d.aiOnly == true
   if spectating then
     center, heading = watchCenter()
     if d.aiOnly == true then
-      inputs.lock(true, requestReset, true, true, true)
+      if locks then locks.lock(true, true, true, true) end
       leaveWatchedAI()
     end
   end
-  inputs.lockSpawns(false)
+  if locks then locks.lockSpawns(false) end
   local ok, err = pcall(ai.setup, d, center, heading)
-  inputs.lockSpawns(watchingAI)
+  if locks then locks.lockSpawns(watchingAI) end
   hidingBuiltAt = -math.huge
   if not ok then error(err, 0) end
   if watchingAI or (active and drivingPractice) then
@@ -268,7 +272,9 @@ local function setupPosition(d)
 end
 
 local function checkBinding(notice)
-  local bound = inputs.resetIsBound()
+  local locks = locksService()
+  if not locks then return end
+  local bound = locks.resetIsBound()
   hudfeed.warning("binding", not bound and BINDING_WARNING or nil)
   if notice and not bound then hudfeed.event(BINDING_WARNING, clock, "warn") end
 end
@@ -336,12 +342,15 @@ local function onRoundSetup(data)
   resetAllowed, serverResetAllowed, resetLockUntil = false, false, nil
   lastHint = nil
   lastPose = nil
-  inputs.lock(true, requestReset, d.practice == true)
-  inputs.setResetKey()
-  local mayChange = d.phase == "prep" and evolving and role == "runner"
-  inputs.setPartsMenu(mayChange)
-  inputs.setLightbarKeys(role == "runner")
-  inputs.lockEditing(mayChange and "paint" or "all")
+  local locks = locksService()
+  if locks then
+    locks.lock(true, d.practice == true)
+    locks.setResetKey()
+    local mayChange = d.phase == "prep" and evolving and role == "runner"
+    locks.setPartsMenu(mayChange)
+    locks.setLightbarKeys(role == "runner")
+    locks.lockEditing(mayChange and "paint" or "all")
+  end
   checkBinding(true)
 
   if d.practice then ai.remove() end
@@ -395,9 +404,12 @@ local function onSpectate(data)
   spectating, statusActive, sightMax = true, false, 0
   groundSight.configure(0)
   runnerId = d.runnerId
-  inputs.lock(true, requestReset, true, true)
-  inputs.setPartsMenu(false)
-  inputs.lockEditing("all")
+  local locks = locksService()
+  if locks then
+    locks.lock(true, true, true)
+    locks.setPartsMenu(false)
+    locks.lockEditing("all")
+  end
   local traffic = trafficService()
   if traffic then traffic.removeOwn() end
   spectator.park()
@@ -446,8 +458,11 @@ local function onCountdown(data)
   local d = jsonDecode(data) or {}
   conditions.startClock(0)
   hudfeed.prep(nil)
-  inputs.setPartsMenu(false)
-  inputs.lockEditing("all")
+  local locks = locksService()
+  if locks then
+    locks.setPartsMenu(false)
+    locks.lockEditing("all")
+  end
   startTimer(tonumber(d.seconds), "Runner starts in")
 end
 
@@ -535,8 +550,11 @@ local function onRebuild(data)
   if not active or type(d.config) ~= "table" then return end
   rebuildId = tonumber(d.rebuild)
   buildBaselineAt, buildBaseline = nil, nil
-  inputs.setPartsMenu(false)
-  inputs.lockEditing("all")
+  local locks = locksService()
+  if locks then
+    locks.setPartsMenu(false)
+    locks.lockEditing("all")
+  end
   hudfeed.applying(true)
   roundConfig = role == "cop" and vehicles.copConfig(roundModel, d.config) or d.config
   local veh = enterCar(roundVehicle())
@@ -663,7 +681,8 @@ end
 local function setResetAllowed(allowed)
   if allowed ~= resetAllowed then
     resetAllowed = allowed
-    inputs.setResetKey()
+    local locks = locksService()
+    if locks then locks.setResetKey() end
   end
 end
 
@@ -690,7 +709,8 @@ local function endRound(leaving)
   local aiCars = ai.detach()
   groundSight.configure(0)
   ai.removeCars(aiCars)
-  inputs.lockSpawns(false)
+  local locks = locksService()
+  if locks then locks.lockSpawns(false) end
   if leaving then
     spectator.drop()
   else
@@ -734,7 +754,7 @@ local function endRound(leaving)
     if veh then veh:queueLuaCommand("controller.setFreeze(0)") end
   end
   lastPose = nil
-  inputs.unlockAll()
+  if locks then locks.unlockAll() end
 end
 
 local function onRoundEnd(data)
@@ -910,10 +930,11 @@ local function updateModes()
 end
 
 local function updateLightsAndPatch()
-  if not (active or spectating) or not inputs.patchDue(clock) then return end
-  local veh = active and ownVehicle()
+  local locks = locksService()
+  if not locks then return end
+  local due, veh = locks.patchStep()
+  if not due then return end
   if veh then
-    veh:queueLuaCommand(inputs.VEHICLE_PATCH)
     local n = ownLights.lightbarSignal(role, statusActive, prefs.siren, sirensAllowed)
     if n == 0 then veh:queueLuaCommand(ownLights.LIGHTBAR_OFF)
     elseif n then veh:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
@@ -1146,7 +1167,8 @@ local function onUpdate(dtReal, dtSim)
   updateHeli(target)
   updateBuild()
   updateModes()
-  if active or spectating then inputs.enforceEditLock() end
+  local locks = m and m.locks
+  if locks and (active or spectating) then locks.enforceEditLock() end
   hudfeed.update(clock, {
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
     resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, infoSeenAt = infoSeenAt, infoTag = infoTag,
@@ -1181,7 +1203,7 @@ local function onVehicleResetted(gameVid)
   teleport(veh, lastPose.pos, lastPose.rot)
 end
 
-requestReset = function(kind)
+local function requestReset(kind)
   if not active then return end
   local veh = ownVehicle()
   if not veh then return end
@@ -1341,7 +1363,6 @@ local function onExtensionLoaded()
   hudfeed.settings(prefs)
   apps.refreshApps()
   apps.start(clock)
-  inputs.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   hudfeed.onLobbyRefresh(checkBinding)
   attachGame(arcade)
@@ -1387,8 +1408,11 @@ local function onExtensionLoaded()
     hudfeed.prepWaiting("go")
     hudfeed.queued(nil)
     buildBaselineAt, buildBaseline = nil, nil
-    inputs.setPartsMenu(false)
-    inputs.lockEditing("all")
+    local locks = locksService()
+    if locks then
+      locks.setPartsMenu(false)
+      locks.lockEditing("all")
+    end
   end)
   registerEvent("cnr_queued", function(data)
     local d = jsonDecode(data) or {}

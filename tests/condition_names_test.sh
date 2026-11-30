@@ -12,8 +12,13 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod)\b|^settings/cnr_settings\.json$"
+    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig)\b|^settings/cnr_settings\.json$"
 )
+allowed_lock_notices = {
+    "Teleporting is disabled during a Cops and Robbers round",
+    "You can't spawn a car while watching the AI",
+    "You can't remove a car while watching the AI",
+}
 allowed_object_names = re.compile(r"cnr_(?:lightning_bolt_(?:[0-9]+_[0-9]+)?|thunder_[0-9]*)")
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
 lua_literals = re.compile(r"""\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
@@ -35,7 +40,7 @@ def mask_allowed_literal(match):
     if literal[0] not in ('"', "'"):
         return literal
     value = literal[1:-1]
-    if allowed_names.fullmatch(value) or allowed_object_names.fullmatch(value):
+    if allowed_names.fullmatch(value) or allowed_object_names.fullmatch(value) or value in allowed_lock_notices:
         return " "
     path = art_paths.fullmatch(literal)
     if path and ".." not in path[2].split("/"):
@@ -87,6 +92,11 @@ with TemporaryDirectory() as directory:
         ("sky.lua", 'local s = "/art/sound/cnr/thunder_1.ogg"', True, "listed art path"),
         ("sky.lua", 'local s = "/art/sound/cnr/../../x/cnrSecret.lua"', False, "art path leaving its folder"),
         ("sky.lua", 'log("cnr_lightning_bolt_2_1", "cnr_thunder_1")', True, "generated object name literals"),
+        ("locks.lua", 'local groups = { "cnr_locked", "cnr_resetKey", "cnr_parts", "cnr_lightbar" }', True, "lock groups"),
+        ("locks.lua", 'local patch = "if cnrOrig then cnrOrig = nil end"', True, "recovery patch global"),
+        ("locks.lua", 'local patch = "if cnrOrigExtra then cnrOrigExtra = nil end"', False, "unlisted recovery patch global"),
+        ("locks.lua", """notify("Teleporting is disabled during a Cops and Robbers round", "You can't spawn a car while watching the AI", "You can't remove a car while watching the AI")""", True, "lock notices"),
+        ("locks.lua", 'notify("Teleporting is disabled during a Cops and Robbers round today")', False, "unlisted lock notice"),
         ("sky.lua", "local HELIState", False, "game word in an acronym"),
         ("sky.lua", "local runners, helipad, runnerpos", False, "plural and joined game words"),
         ("arcade.lua", 'local GAME_EXTENSION = "copsAndRobbers"\nprotectedCleanup(f, GAME_EXTENSION, true)', True, "game name constant as a call argument"),

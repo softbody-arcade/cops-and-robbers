@@ -1307,7 +1307,7 @@ test("forwarders do nothing for a detached but loaded game", function()
 end)
 
 test("the recovery patch calls arcade", function()
-  local patch = require("copsAndRobbers/inputs").VEHICLE_PATCH
+  local patch = require("arcade/locks").VEHICLE_PATCH
   assert(patch:find('arcade.requestReset("place")', 1, true), "no place reset call")
   assert(patch:find('arcade.requestReset("road")', 1, true), "no road reset call")
   assertEq(patch:find("copsAndRobbers", 1, true), nil)

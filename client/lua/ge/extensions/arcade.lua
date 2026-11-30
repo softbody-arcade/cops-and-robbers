@@ -7,6 +7,7 @@ local clock = require("arcade/clock")
 local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
 local tags = require("arcade/tags")
+local locks = require("arcade/locks")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
@@ -14,6 +15,7 @@ local world = require("arcade/world")
 resets.add("tags", tags)
 resets.add("world", world)
 resets.add("traffic", traffic)
+resets.add("locks", locks)
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -33,7 +35,7 @@ local conditions = {
   roof = { new = roof.new, step = roof.step },
 }
 local M = {
-  conditions = conditions, world = world, traffic = traffic, tags = tags,
+  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks,
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
 M.game = {
@@ -197,11 +199,13 @@ end
 
 function M.onBeforeVehicleReplaced(id)
   game.call("vehicleReplaced", id)
+  locks.forget(id)
   world.vehicleGone(id)
 end
 
 function M.onVehicleDestroyed(id)
   game.call("vehicleDestroyed", id)
+  locks.forget(id)
   world.vehicleGone(id)
 end
 

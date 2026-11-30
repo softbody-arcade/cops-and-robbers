@@ -1,3 +1,7 @@
+local game = require("arcade/game")
+local clock = require("arcade/clock")
+local carUtil = require("arcade/carUtil")
+
 local M = {}
 
 local LOCKED_ACTIONS = {
@@ -55,23 +59,18 @@ local REMOVE_MESSAGE = "You can't remove a car while watching the AI"
 
 local editMode
 local spawnsLocked = false
-local notify = function() end
-
-function M.setNotify(fn)
-  notify = fn
-end
-local wrapped = {}
+local wrapped, blockedGroups, patched = {}, {}, {}
 
 local function blocker()
-  notify(LOCK_MESSAGE, "warn")
+  game.notify(LOCK_MESSAGE, "warn")
 end
 
 local function spawnBlocker()
-  notify(SPAWN_MESSAGE, "warn")
+  game.notify(SPAWN_MESSAGE, "warn")
 end
 
 local function removeBlocker()
-  notify(REMOVE_MESSAGE, "warn")
+  game.notify(REMOVE_MESSAGE, "warn")
 end
 
 local function wrap(moduleName, name, block)
@@ -118,7 +117,7 @@ function M.lockEditing(mode)
   M.enforceEditLock()
 end
 
-local originalBigMapTeleport, originalResetGameplay, originalLastRoad
+local bigMapHook, resetHook, roadHook
 local lastVehiclePatch = -math.huge
 
 local function lockedActions(freeCam, spectator, aiCars)
@@ -151,74 +150,111 @@ end
 
 local function guardBigMapTeleport(on)
   local bigMap = rawget(_G, "freeroam_bigMapMode")
-  if not bigMap then return end
-  if on and not originalBigMapTeleport then
-    originalBigMapTeleport = bigMap.teleportToPoi
+  if on and bigMap and not bigMapHook then
+    bigMapHook = { owner = bigMap, original = bigMap.teleportToPoi }
     bigMap.teleportToPoi = function()
-      notify("Teleporting is disabled during a Cops and Robbers round", "warn")
+      game.notify("Teleporting is disabled during a Cops and Robbers round", "warn")
     end
-  elseif not on and originalBigMapTeleport then
-    bigMap.teleportToPoi = originalBigMapTeleport
-    originalBigMapTeleport = nil
+  elseif not on and bigMapHook then
+    bigMapHook.owner.teleportToPoi = bigMapHook.original
+    bigMapHook = nil
   end
 end
 
-local function hookResetButtons(on, requestReset)
+local function hookResetButtons(on)
   if on then
-    if not originalResetGameplay then
-      originalResetGameplay = rawget(_G, "resetGameplay")
-      rawset(_G, "resetGameplay", function() requestReset("place") end)
+    if not resetHook then
+      resetHook = { original = rawget(_G, "resetGameplay") }
+      rawset(_G, "resetGameplay", function() game.call("requestReset", "place") end)
     end
-    if spawn and not originalLastRoad then
-      originalLastRoad = spawn.teleportToLastRoad
-      spawn.teleportToLastRoad = function() requestReset("road") end
+    if spawn and not roadHook then
+      roadHook = { owner = spawn, original = spawn.teleportToLastRoad }
+      spawn.teleportToLastRoad = function() game.call("requestReset", "road") end
     end
     lastVehiclePatch = -math.huge
   else
-    if originalResetGameplay then
-      rawset(_G, "resetGameplay", originalResetGameplay)
-      originalResetGameplay = nil
+    if resetHook then
+      rawset(_G, "resetGameplay", resetHook.original)
+      resetHook = nil
     end
-    if originalLastRoad then
-      spawn.teleportToLastRoad = originalLastRoad
-      originalLastRoad = nil
+    if roadHook then
+      roadHook.owner.teleportToLastRoad = roadHook.original
+      roadHook = nil
     end
-    local veh = getPlayerVehicle(0)
-    if veh then veh:queueLuaCommand(VEHICLE_UNPATCH) end
   end
 end
 
-function M.lock(on, requestReset, freeCam, spectator, aiCars)
+local function setGroup(name, actions, blocked)
+  core_input_actionFilter.setGroup(name, actions)
+  core_input_actionFilter.addAction(0, name, blocked)
+  blockedGroups[name] = blocked or nil
+end
+
+local function setLock(on, freeCam, spectator, aiCars)
   local cmds = rawget(_G, "commands")
   if on and not freeCam and cmds and cmds.isFreeCamera and cmds.isFreeCamera() then cmds.setGameCamera() end
-  core_input_actionFilter.setGroup("cnr_locked", lockedActions(freeCam, spectator, aiCars))
-  core_input_actionFilter.addAction(0, "cnr_locked", on)
+  setGroup("cnr_locked", lockedActions(freeCam, spectator, aiCars), on)
   guardBigMapTeleport(on)
-  hookResetButtons(on, requestReset)
+  hookResetButtons(on)
+end
+
+function M.lock(on, freeCam, spectator, aiCars)
+  setLock(on, freeCam, spectator, aiCars)
+  if not on then
+    local veh = getPlayerVehicle(0)
+    if veh then veh:queueLuaCommand(VEHICLE_UNPATCH) end
+    patched = {}
+  end
 end
 
 function M.setResetKey()
-  core_input_actionFilter.setGroup("cnr_resetKey", RESET_ACTIONS)
-  core_input_actionFilter.addAction(0, "cnr_resetKey", false)
+  setGroup("cnr_resetKey", RESET_ACTIONS, false)
 end
 
 function M.setPartsMenu(allowed)
-  core_input_actionFilter.setGroup("cnr_parts", PARTS_ACTIONS)
-  core_input_actionFilter.addAction(0, "cnr_parts", not allowed)
+  setGroup("cnr_parts", PARTS_ACTIONS, not allowed)
 end
 
 function M.setLightbarKeys(locked)
-  core_input_actionFilter.setGroup("cnr_lightbar", LIGHTBAR_ACTIONS)
-  core_input_actionFilter.addAction(0, "cnr_lightbar", locked == true)
+  setGroup("cnr_lightbar", LIGHTBAR_ACTIONS, locked == true)
+end
+
+local function releaseEditsAndGroups()
+  M.setResetKey()
+  M.setPartsMenu(true)
+  M.setLightbarKeys(false)
+  M.lockEditing(nil)
 end
 
 function M.unlockAll()
   spawnsLocked = false
   M.lock(false)
-  M.setResetKey()
-  M.setPartsMenu(true)
-  M.setLightbarKeys(false)
-  M.lockEditing(nil)
+  releaseEditsAndGroups()
+end
+
+function M.held()
+  return not not (next(blockedGroups) or bigMapHook or resetHook or roadHook or next(wrapped) or next(patched))
+end
+
+function M.forget(id)
+  patched[id] = nil
+end
+
+function M.leave()
+  editMode, spawnsLocked = nil, false
+  if not M.held() then return end
+  setLock(false)
+  releaseEditsAndGroups()
+  for id in pairs(patched) do
+    local veh = getObjectByID(id)
+    if veh then veh:queueLuaCommand(VEHICLE_UNPATCH) end
+    patched[id] = nil
+  end
+end
+
+function M.reset()
+  lastVehiclePatch = -math.huge
+  M.leave()
 end
 
 function M.resetIsBound()
@@ -230,9 +266,24 @@ function M.resetIsBound()
   return false
 end
 
-function M.patchDue(clock)
-  if clock - lastVehiclePatch < VEHICLE_PATCH_INTERVAL then return false end
-  lastVehiclePatch = clock
+function M.patchStep()
+  local ok, active = game.call("active")
+  active = ok and active == true
+  if not active then
+    local watching, spectating = game.call("spectating")
+    if not watching or spectating ~= true then return false end
+  end
+  local now = clock.now()
+  if now - lastVehiclePatch < VEHICLE_PATCH_INTERVAL then return false end
+  lastVehiclePatch = now
+  if active then
+    local veh = carUtil.ownVehicle()
+    if veh then
+      veh:queueLuaCommand(M.VEHICLE_PATCH)
+      patched[veh:getID()] = true
+      return true, veh
+    end
+  end
   return true
 end
 
