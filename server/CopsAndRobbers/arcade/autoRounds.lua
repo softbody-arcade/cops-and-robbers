@@ -50,11 +50,17 @@ function autoRounds.register(p, ctx)
 
   p:command("reload", function(pid, cmd, m)
     if ctx.isActive() then return m.refuse(pid, "Stop the round before reloading") end
-    local _, warnings, _, fallback = ctx.reloadRound()
+    local _, warnings, _, fallback, panelWarning = ctx.reloadRound()
     ctx.pushRules()
     if fallback then return m.reply(pid, fallback, "warn") end
     if warnings and #warnings > 0 then
-      return m.reply(pid, "Config applied with warnings. " .. table.concat(warnings, ". "), "warn")
+      local summary = "Config applied with warnings."
+      if panelWarning then summary = summary .. " " .. panelWarning .. "." end
+      local more = #warnings - 1
+      if more > 0 then
+        summary = summary .. string.format(" %d more warning%s.", more, more == 1 and "" or "s")
+      end
+      return m.reply(pid, summary .. " See server log.", "warn")
     end
     m.reply(pid, "Config reloaded")
   end)

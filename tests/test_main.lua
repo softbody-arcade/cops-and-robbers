@@ -2327,10 +2327,23 @@ test("reload warns about invalid settings and applies valid settings", function(
   local logged = env.logHas("config: trafficPerPlayer has invalid value -1")
   env.cleanup()
   assertEq(reply.tone, "warn", reply.text)
-  assertEq(reply.text:find("trafficPerPlayer has invalid value -1, using 0", 1, true) ~= nil, true)
-  assertEq(reply.text:find("unknown setting typo ignored", 1, true) ~= nil, true)
+  assertEq(reply.text, "Config applied with warnings. trafficPerPlayer uses its default (0). 1 more warning. See server log.")
   assertEq(rules.headStartSeconds, 9)
   assertEq(rules.trafficPerPlayer, 0)
+  assertEq(logged, true)
+end)
+
+test("reload bounds the host reply and keeps raw diagnostics in the server log", function()
+  local env = boot()
+  local fields = { '"trafficPerPlayer":{}' }
+  for i = 1, 40 do fields[#fields + 1] = '"obsolete' .. i .. '":true' end
+  editConfig(env, "{" .. table.concat(fields, ",") .. "}")
+  env.panel(1, "reload")
+  local reply = lastReply(env)
+  local logged = env.logHas("config: unknown setting obsolete40 ignored")
+  env.cleanup()
+  assertEq(reply.tone, "warn")
+  assertEq(reply.text, "Config applied with warnings. trafficPerPlayer uses its default (0). 40 more warnings. See server log.")
   assertEq(logged, true)
 end)
 

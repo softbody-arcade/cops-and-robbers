@@ -112,6 +112,7 @@ end
 
 function M.merge(raw, decl)
   local cfg, warnings = {}, {}
+  local panelWarning
   raw = type(raw) == "table" and raw or {}
   for key, default in pairs(decl.DEFAULTS) do
     local v = raw[key]
@@ -126,6 +127,10 @@ function M.merge(raw, decl)
         else
           warning = string.format("%s has invalid value %s, using %s", key, tostring(v), tostring(default))
         end
+        if not panelWarning then
+          panelWarning = key .. " uses its default"
+          if type(default) ~= "table" then panelWarning = panelWarning .. " (" .. tostring(default) .. ")" end
+        end
         warnings[#warnings + 1] = warning
       end
     else
@@ -138,17 +143,19 @@ function M.merge(raw, decl)
   end
   table.sort(unknown)
   for _, key in ipairs(unknown) do
+    panelWarning = panelWarning or "An unknown setting was ignored"
     warnings[#warnings + 1] = string.format("unknown setting %s ignored", key)
   end
   for _, ranges in ipairs({ decl.RANGES or {}, decl.TIMING_RANGES }) do
     for minKey, maxKey in pairs(ranges) do
       if cfg[maxKey] < cfg[minKey] then
         warnings[#warnings + 1] = string.format("%s (%s) is below %s, using %s", maxKey, tostring(cfg[maxKey]), minKey, tostring(cfg[minKey]))
+        panelWarning = panelWarning or (maxKey .. " was raised to match " .. minKey)
         cfg[maxKey] = cfg[minKey]
       end
     end
   end
-  return cfg, warnings
+  return cfg, warnings, panelWarning
 end
 
 local function parseValue(default, text)
@@ -262,13 +269,13 @@ end
 
 function M.new(path, decl, log)
   local s = {}
-  local live, warnings, raw
+  local live, warnings, raw, panelWarning
   local basename = path:match("[^/\\]+$")
   log = log or print
 
   local function use(values)
     raw = values
-    live, warnings = M.merge(raw, decl)
+    live, warnings, panelWarning = M.merge(raw, decl)
   end
 
   local function failed(err, reply)
@@ -293,7 +300,7 @@ function M.new(path, decl, log)
     end
     use(values or {})
     for _, w in ipairs(warnings) do log("config: " .. w) end
-    return live, warnings, raw, fallback
+    return live, warnings, raw, fallback, panelWarning
   end
 
   function s:effective()
