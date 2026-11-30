@@ -12,7 +12,9 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig)\b|^settings/cnr_settings\.json$|^/settings/cnr_vehicle_modes\.json$"
+    r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig|"
+    r"cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
+    r"settings/cnr_(?:app_placements|help_seen)\.json)\b|^settings/cnr_settings\.json$|^/settings/cnr_vehicle_modes\.json$"
 )
 allowed_lock_notices = {
     "Teleporting is disabled during a Cops and Robbers round",
@@ -77,6 +79,11 @@ def check_file(path, side, names, manager=False):
 
 with TemporaryDirectory() as directory:
     cases = [
+        ("apps.lua", 'local app, dir = "copsAndRobbersHud", "CopsAndRobbersHud"', True, "app id and folder"),
+        ("apps.lua", 'local paths = { "settings/cnr_app_placements.json", "settings/cnr_help_seen.json" }', True, "app settings paths"),
+        ("placement.lua", "return app.settings.cnrAutoPlaced == true", True, "layout marker"),
+        ("apps.lua", 'local dir = "CopsAndRobbersHudExtra"', False, "unlisted app folder"),
+        ("apps.lua", 'local file = "settings/cnr_help_seen_backup.json"', False, "unlisted app settings path"),
         ("tags.lua", 'log("E", "cnr_hiding", "minimap draw failed")', True, "tags log name"),
         ("tags.lua", 'log("E", "cnr_hiding_extra", "minimap draw failed")', False, "unlisted tags log name"),
         ("sky.lua", "local lastRunnerPos = nil", False, "lastRunnerPos"),

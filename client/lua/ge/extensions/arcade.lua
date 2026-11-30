@@ -10,6 +10,7 @@ local tags = require("arcade/tags")
 local locks = require("arcade/locks")
 local spectate = require("arcade/spectate")
 local cars = require("arcade/cars")
+local apps = require("arcade/apps")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
@@ -20,6 +21,7 @@ resets.add("spectate", spectate)
 resets.add("world", world)
 resets.add("traffic", traffic)
 resets.add("locks", locks)
+resets.add("apps", apps)
 
 local GAME_EXTENSION = "copsAndRobbers"
 
@@ -43,10 +45,20 @@ local M = {
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
 M.game = {
-  attach = game.attach,
+  attach = function(hooks)
+    game.attach(hooks)
+    apps.refreshApps()
+    apps.start()
+  end,
   detach = game.detach,
   unloaded = game.unloaded,
   setClock = game.setClock,
+}
+M.apps = {
+  open = apps.open, close = apps.close, toggle = apps.toggle, isOpen = apps.isOpen,
+  dismissed = apps.dismissed, placed = apps.placed, update = apps.update,
+  helpSeen = apps.helpSeen, setRoute = apps.setRoute, clearRoute = apps.clearRoute,
+  leave = apps.leave,
 }
 local lightningState = lightning.new()
 local registeredEvents = {}
@@ -252,12 +264,31 @@ function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
   if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
 end
 
+function M.onGameStateUpdate()
+  if game.attached() then apps.layoutChanged() end
+end
+
+function M.onWorldReadyState(state)
+  if game.attached() and state == 2 then apps.start() end
+end
+
 function M.ui(msg)
   if not game.attached() or type(msg) ~= "table" then return end
   local changed = false
   if msg.action == "setting" then
     changed = prefs.set(msg.key, msg.value)
     if changed and msg.key == "lightning" and msg.value == false then conditions.hideLightning() end
+  end
+  if msg.action == "toggleApp" then
+    apps.toggle(msg.name)
+  end
+  if msg.action == "help" then
+    if msg.open == true then
+      apps.open("howto")
+    else
+      apps.close("howto")
+      apps.markHelpSeen()
+    end
   end
   game.call("ui", msg, changed)
 end
@@ -274,6 +305,9 @@ function M.onExtensionUnloaded()
   unloadGame()
   for _, name in ipairs(world.pending()) do
     log("E", "arcade", "could not remove scene object: " .. name)
+  end
+  for _, operation in ipairs(apps.pending()) do
+    log("E", "arcade", "could not " .. operation.kind .. " layout: " .. operation.layout)
   end
   if RemoveEventHandler then
     for _, name in ipairs(registeredEvents) do protectedCleanup(RemoveEventHandler, name, "arcade") end

@@ -1,6 +1,5 @@
 local hud = require("copsAndRobbers/hud")
 local groundingWeather = require("copsAndRobbers/groundingWeather")
-local apps = require("copsAndRobbers/apps")
 
 local M = {}
 
@@ -192,16 +191,17 @@ end
 local function push(clock, info)
   local manager = rawget(_G, "arcade")
   local conditions = manager and manager.conditions
+  local apps = manager and manager.apps
   if not conditions then return end
   lastPush = clock
   visibleSent = true
-  if helpOpen and apps.dismissed("howto") then
+  if apps and helpOpen and apps.dismissed("howto") then
     helpOpen = false
     apps.close("howto", true)
   end
   if not info.active and clock - appsCheckedAt >= APPS_CHECK_INTERVAL then
     appsCheckedAt = clock
-    appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") }
+    if apps then appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") } end
     if lobbyCheck then lobbyCheck() end
   end
   local forecast = conditions.forecast()
@@ -234,7 +234,8 @@ function M.update(clock, info)
   elseif visibleSent then
     hide()
   end
-  apps.update(clock)
+  local manager = rawget(_G, "arcade")
+  if manager and manager.apps then manager.apps.update() end
 end
 
 return M
