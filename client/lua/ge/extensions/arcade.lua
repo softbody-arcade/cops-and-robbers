@@ -32,7 +32,10 @@ local conditions = {
   },
   roof = { new = roof.new, step = roof.step },
 }
-local M = { conditions = conditions, world = world, traffic = traffic, tags = tags, prefs = prefs }
+local M = {
+  conditions = conditions, world = world, traffic = traffic, tags = tags,
+  prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
+}
 M.game = {
   attach = game.attach,
   detach = game.detach,

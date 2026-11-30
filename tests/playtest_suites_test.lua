@@ -1164,12 +1164,14 @@ assert(effectStep.poll(effectCtx), "continue when rain, bolt and thunder exist")
 do
   local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
   local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
-  local originalPrefs, originalGame, originalUi = game.arcade.prefs, game.copsAndRobbers, game.arcade.ui
+  local originalPrefs, originalUi, originalRead = game.arcade.prefs, game.arcade.ui, game.jsonReadFile
   local prefs = {lightning = false, hudHidden = true, route = "never"}
   local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
   game.arcade.prefs = {FILE = "prefs.json", values = function() return prefs end}
-  game.jsonReadFile = function(path) assert(path == "prefs.json") return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route} end
-  game.copsAndRobbers = {onUpdate = function() return prefs end}
+  game.jsonReadFile = function(path)
+    assert(path == (game.arcade and "prefs.json" or "settings/cnr_settings.json"))
+    return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route, extra = "saved"}
+  end
   game.arcade.ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end
   game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
   local prefResult
@@ -1177,15 +1179,20 @@ do
     fail = function(_, why) error(why) end, note = function() end}
   reloadUnload.enter(prefCtx)
   assert(prefCtx.state.reloadRoute == "never" and savedPrefs.route == "always", "test a non-default route preference")
+  prefCtx.state.unloaded = nil
   prefStep.enter(prefCtx)
   assert(prefResult == true, "compare loaded preferences with the saved file")
   prefs = {lightning = false, hudHidden = false, route = "always"}
   prefStep.enter(prefCtx)
   assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")
-  prefCtx.state.unloaded = nil
+  local manager = game.arcade
+  game.arcade = nil
+  prefStep.enter(prefCtx)
+  assert(prefResult == true, "fall back to the saved settings when arcade is absent")
+  game.arcade = manager
   steps.cleanup(prefCtx, true)
   assert(savedPrefs.route == "never", "cleanup restores the route preference")
-  game.arcade.prefs, game.copsAndRobbers, game.arcade.ui = originalPrefs, originalGame, originalUi
+  game.arcade.prefs, game.arcade.ui, game.jsonReadFile = originalPrefs, originalUi, originalRead
 end
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")

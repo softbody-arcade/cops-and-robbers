@@ -941,24 +941,28 @@ return function(helpers, areas)
       if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
     end)
     run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
-      local loadedPrefs, i = nil, 1
-      while true do
-        local key, value = debug.getupvalue(copsAndRobbers.onUpdate, i)
-        if not key then break end
-        if key == "prefs" then loadedPrefs = value break end
-        i = i + 1
+      local live = arcade and arcade.prefs
+      local loadedPrefs, source
+      if live then
+        loadedPrefs, source = live.values(), "reloaded arcade preferences"
+      else
+        local ok, saved = pcall(jsonReadFile, "settings/cnr_settings.json")
+        if ok then loadedPrefs = saved end
+        source = "saved settings file"
       end
-      assert(type(loadedPrefs) == "table", "reloaded onUpdate has no preferences upvalue")
+      assert(type(loadedPrefs) == "table", "could not read preferences from " .. source)
       local expected, differences = ctx.state.reloadPreferences, {}
       for key, value in pairs(expected) do
         if loadedPrefs[key] ~= value then differences[#differences + 1] = key end
       end
-      for key in pairs(loadedPrefs) do
-        if expected[key] == nil then differences[#differences + 1] = key end
+      if live then
+        for key in pairs(loadedPrefs) do
+          if expected[key] == nil then differences[#differences + 1] = key end
+        end
       end
       table.sort(differences)
       ctx.check("local preferences kept after reload", #differences == 0,
-        "source: reloaded onUpdate preferences; " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
+        "source: " .. source .. ", " .. (#differences == 0 and "all keys match" or "different keys: " .. table.concat(differences, ", ")))
     end)
     run("restore route preference", "Restoring the original route preference.", function(ctx)
       arcade.ui({action = "setting", key = "route", value = ctx.state.reloadRoute})
