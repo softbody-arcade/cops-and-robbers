@@ -43,9 +43,15 @@ function conditions.clearLightning()
   lightning.clear(lightningState)
 end
 
+local function errorText(err)
+  local ok, text = pcall(tostring, err)
+  if ok and type(text) == "string" then return text end
+  return "(error object could not be converted)"
+end
+
 local function protectedCleanup(fn, ...)
   local ok, err = pcall(fn, ...)
-  if not ok then log("E", "arcade", tostring(err)) end
+  if not ok then log("E", "arcade", errorText(err)) end
 end
 
 function conditions.reset()
@@ -97,18 +103,20 @@ end
 local function unloadGame(stale)
   protectedCleanup(setExtensionUnloadMode, GAME_EXTENSION, "auto")
   local ok, err = pcall(extensions.unload, GAME_EXTENSION)
-  if not ok and not stale then log("E", "arcade", tostring(err)) end
-  local gone = false
-  protectedCleanup(function()
-    gone = not extensions.isExtensionLoaded(GAME_EXTENSION)
-    if not gone then
-      local message = "game extension is still loaded after unload"
-      if stale and not ok then message = message .. ": " .. tostring(err) end
-      log("E", "arcade", message)
-    elseif stale and not ok then
-      log("E", "arcade", tostring(err))
-    end
-  end)
+  local unloadError = not ok and errorText(err) or nil
+  if unloadError and not stale then log("E", "arcade", unloadError) end
+  local checked, loaded = pcall(extensions.isExtensionLoaded, GAME_EXTENSION)
+  local gone = checked and not loaded
+  if not checked then
+    if stale and unloadError then log("E", "arcade", unloadError) end
+    log("E", "arcade", errorText(loaded))
+  elseif loaded then
+    local message = "game extension is still loaded after unload"
+    if stale and unloadError then message = message .. ": " .. unloadError end
+    log("E", "arcade", message)
+  elseif stale and unloadError then
+    log("E", "arcade", unloadError)
+  end
   protectedCleanup(clearModules, GAME_EXTENSION, true)
   return gone
 end

@@ -468,6 +468,46 @@ test("reload logs a single error when the engine throws and leaves the stale gam
   assert(message:find("injected cleanup failure", 1, true))
 end)
 
+test("manager unload contains a throwing unload error formatter", function()
+  local env = bootClient()
+  local unload = extensions.unload
+  local err = setmetatable({}, { __tostring = function() error("formatter failed") end })
+  extensions.unload = function(name)
+    unload(name)
+    if name == "copsAndRobbers" then error(err, 0) end
+  end
+  local errors = recordErrors()
+  local ok = pcall(env.manager.onExtensionUnloaded)
+  extensions.unload = unload
+  assertEq(ok, true)
+  assertEq(errors[1], "(error object could not be converted)")
+  assertEq(require("arcade/game").attached(), false)
+end)
+
+test("a stale unload error is logged when the registration check also fails", function()
+  local env = bootClient()
+  local unload, isLoaded = extensions.unload, extensions.isExtensionLoaded
+  extensions.unload = function(name)
+    if name == "copsAndRobbers" then error("engine unload failed", 0) end
+    unload(name)
+  end
+  extensions.unload("arcade")
+  local checks = 0
+  extensions.isExtensionLoaded = function(name)
+    if name == "copsAndRobbers" then
+      checks = checks + 1
+      if checks > 1 then error("registration check failed", 0) end
+    end
+    return isLoaded(name)
+  end
+  local errors = recordErrors()
+  extensions.load("arcade")
+  extensions.unload, extensions.isExtensionLoaded = unload, isLoaded
+  local text = table.concat(errors, "\n")
+  assert(text:find("engine unload failed", 1, true), text)
+  assert(text:find("registration check failed", 1, true), text)
+end)
+
 test("a game reloaded under the same manager gets fresh modules after cleanup fails", function()
   local env = bootClient()
   local hiding = require("copsAndRobbers/hiding")
