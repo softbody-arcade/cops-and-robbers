@@ -16,7 +16,7 @@ local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
 local modesState = carModes.new()
 local disposable = {}
-local selfDeleted = {}
+local deleting, pendingDeletions = {}, {}
 local nextCleanup
 
 local function active()
@@ -75,12 +75,32 @@ function M.spawn(name, opt, lifetime)
   return veh
 end
 
+local function deleteVehicle(id, vehicle, byManager)
+  local previous = deleting[id]
+  local deletion = { vehicle = vehicle, byManager = byManager }
+  deleting[id] = deletion
+  local ok, err = pcall(function() vehicle:delete() end)
+  deleting[id] = previous
+  local removed = getObjectByID(id) ~= vehicle
+  if removed then
+    if disposable[id] == vehicle then disposable[id] = nil end
+    if not deletion.handled then
+      local pending = pendingDeletions[id] or {}
+      pending[#pending + 1] = deletion
+      pendingDeletions[id] = pending
+    end
+  end
+  return ok, err, removed
+end
+
 function M.delete(id)
   local original = disposable[id]
   local veh = getObjectByID(id)
-  if veh and (not original or veh == original) then veh:delete() end
-  if original and disposable[id] == original and getObjectByID(id) ~= original then
+  if original and veh ~= original then
     disposable[id] = nil
+  elseif veh then
+    local ok, err = deleteVehicle(id, veh, false)
+    if not ok then error(err, 0) end
   end
 end
 
@@ -93,12 +113,18 @@ function M.vehicleReplaced(id)
 end
 
 function M.forget(id)
-  local original = selfDeleted[id]
-  if original then
-    selfDeleted[id] = nil
+  local deletion = deleting[id]
+  if deletion and not deletion.handled then
+    deletion.handled = true
+  else
+    local pending = pendingDeletions[id]
+    deletion = pending and table.remove(pending, 1)
+    if pending and #pending == 0 then pendingDeletions[id] = nil end
+  end
+  if deletion then
     local current = getObjectByID(id)
-    if current ~= original and disposable[id] == original then disposable[id] = nil end
-    return true, current ~= nil and current ~= original
+    if current and current ~= deletion.vehicle then return false, true end
+    return deletion.byManager, false
   end
   disposable[id] = nil
   return false
@@ -289,15 +315,9 @@ function M.leave()
     if getObjectByID(id) ~= original then
       disposable[id] = nil
     else
-      local pending = selfDeleted[id]
-      selfDeleted[id] = original
-      local ok = pcall(function() original:delete() end)
-      local remains = getObjectByID(id) == original
-      if remains and not ok then
-        if selfDeleted[id] == original then selfDeleted[id] = pending end
+      local ok, _, removed = deleteVehicle(id, original, true)
+      if not ok and not removed then
         log("E", "arcade", "could not delete disposable car " .. id)
-      elseif not remains and disposable[id] == original then
-        disposable[id] = nil
       end
     end
   end

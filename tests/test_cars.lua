@@ -594,22 +594,99 @@ test("manager cleanup retries a deletion that leaves the disposable car in place
   assertEq(env.objects[car.id], nil)
 end)
 
-test("a delayed manager deletion callback leaves a reused round car alone", function()
+local function spawnAtId(env, cars, id, lifetime)
+  local spawn = core_vehicles.spawnNewVehicle
+  core_vehicles.spawnNewVehicle = function() return env.addObject(id) end
+  local car = cars.spawn("pickup", {}, lifetime)
+  core_vehicles.spawnNewVehicle = spawn
+  return car
+end
+
+for _, scenario in ipairs({ { "game" }, { "manager" }, { "manager", "manager" } }) do
+  test("delayed deletion callbacks leave a reused round car alone: " .. table.concat(scenario, ", "), function()
+    local env = bootClient()
+    local cars = toolsFor(env)
+    local destroyed = 0
+    env.manager.game.attach({ vehicleDestroyed = function() destroyed = destroyed + 1 end })
+    local id = 201
+    for _, source in ipairs(scenario) do
+      spawnAtId(env, cars, id, "disposable")
+      if source == "game" then cars.delete(id) else cars.leave() end
+      assertEq(env.objects[id], nil)
+    end
+    local replacement = spawnAtId(env, cars, id, "round")
+    for i = 1, #scenario do
+      env.engineHook("onVehicleDestroyed", id)
+      assertEq(cars.roundCar(), id, "delayed callback " .. i)
+    end
+    assertEq(destroyed, 0, "stale callbacks skipped the game")
+    replacement:delete()
+    env.engineHook("onVehicleDestroyed", id)
+    assertEq(cars.roundCar(), nil)
+    assertEq(destroyed, 1, "current destruction reached the game")
+  end)
+end
+
+test("a delayed game-requested deletion reaches the game when the ID is unused", function()
   local env = bootClient()
   local cars = toolsFor(env)
-  local disposable = cars.spawn("pickup", {}, "disposable")
+  local destroyed
+  env.manager.game.attach({ vehicleDestroyed = function(id) destroyed = id end })
+  local car = cars.spawn("pickup", {}, "disposable")
+  cars.delete(car.id)
+  assertEq(env.objects[car.id], nil)
+  env.engineHook("onVehicleDestroyed", car.id)
+  assertEq(destroyed, car.id)
+end)
+
+test("delayed callbacks at an unused ID keep their original deletion sources", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local destroyed = 0
+  env.manager.game.attach({ vehicleDestroyed = function() destroyed = destroyed + 1 end })
+  local first = cars.spawn("pickup", {}, "disposable")
+  cars.delete(first.id)
+  spawnAtId(env, cars, first.id, "disposable")
   cars.leave()
-  assertEq(env.objects[disposable.id], nil)
-  local replacement = env.addObject(disposable.id)
-  local spawn = core_vehicles.spawnNewVehicle
-  core_vehicles.spawnNewVehicle = function() return replacement end
-  cars.spawn("pickup", {}, "round")
-  core_vehicles.spawnNewVehicle = spawn
-  env.engineHook("onVehicleDestroyed", disposable.id)
-  assertEq(cars.roundCar(), replacement.id)
-  replacement:delete()
-  env.engineHook("onVehicleDestroyed", replacement.id)
-  assertEq(cars.roundCar(), nil)
+  assertEq(env.objects[first.id], nil)
+  env.engineHook("onVehicleDestroyed", first.id)
+  assertEq(destroyed, 1, "game-requested deletion reached the game")
+  env.engineHook("onVehicleDestroyed", first.id)
+  assertEq(destroyed, 1, "manager deletion skipped the game")
+end)
+
+test("a current synchronous game deletion reaches the game before an older delayed manager callback", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local destroyed = 0
+  env.manager.game.attach({ vehicleDestroyed = function() destroyed = destroyed + 1 end })
+  local first = cars.spawn("pickup", {}, "disposable")
+  cars.leave()
+  local second = spawnAtId(env, cars, first.id, "disposable")
+  local delete = second.delete
+  function second:delete()
+    delete(self)
+    env.engineHook("onVehicleDestroyed", self.id)
+  end
+  cars.delete(second.id)
+  assertEq(destroyed, 1)
+  env.engineHook("onVehicleDestroyed", first.id)
+  assertEq(destroyed, 1)
+end)
+
+test("external destruction after a silent manager deletion failure reaches the game", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local destroyed
+  env.manager.game.attach({ vehicleDestroyed = function(id) destroyed = id end })
+  local car = cars.spawn("pickup", {}, "disposable")
+  local delete = car.delete
+  function car:delete() end
+  cars.leave()
+  assertEq(env.objects[car.id], car)
+  delete(car)
+  env.engineHook("onVehicleDestroyed", car.id)
+  assertEq(destroyed, car.id)
 end)
 
 test("external destruction after a refused deletion reaches the game", function()
