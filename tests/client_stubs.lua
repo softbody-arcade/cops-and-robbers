@@ -246,7 +246,7 @@ function bootClient(opts)
   _G.log = function() end
   local function ownMap()
     local own = {}
-    if env.veh and env.objects[env.veh.id] then own[env.veh.id] = { gameVehicleID = env.veh.id } end
+    if env.veh and env.objects[env.veh.id] == env.veh then own[env.veh.id] = { gameVehicleID = env.veh.id } end
     for id in pairs(env.gameTraffic) do own[id] = { gameVehicleID = id } end
     for id in pairs(env.ownCars or {}) do
       if env.objects[id] then own[id] = { gameVehicleID = id } end
@@ -336,7 +336,7 @@ function bootClient(opts)
     end,
     getFileOriginInfo = function(_, path) return { archivePath = (opts.origins or {})[path] } end,
   }
-  env.files = opts.gameFiles or {}
+  env.files = deepcopy(opts.gameFiles or {})
   env.materials = {}
   _G.readFile = function(path) return env.files[path] end
   _G.writeFile = function(path, data)

@@ -520,19 +520,40 @@ test("recording works when CLIENT_TRACE_DIR contains an apostrophe", function()
   assertEq(written, "a\nb\n")
 end)
 
+local function resolveInterpreter(command)
+  local lookup = assert(io.popen("command -v " .. shellQuote(command)))
+  local path = lookup:read("*l")
+  lookup:close()
+  if not path then return nil end
+  local resolved = assert(io.popen("realpath -e -- " .. shellQuote(path)))
+  local absolute = resolved:read("*l")
+  resolved:close()
+  return absolute
+end
+
 test("probes run on the interpreter of the parent run", function()
   local dir = tempDir()
   local link = dir .. "/luax"
-  local real = io.popen("command -v " .. shellQuote(clientTraceInterpreter())):read("*l")
-  assert(os.execute("ln -s " .. shellQuote(real) .. " " .. shellQuote(link)))
+  local real = resolveInterpreter(clientTraceInterpreter())
+  if not real then
+    os.execute("rm -rf " .. shellQuote(dir))
+    return
+  end
+  local fixture = assert(io.popen("mktemp -d ./.client-trace-XXXXXX"))
+  local relativeDir = assert(fixture:read("*l"))
+  assert(fixture:close())
+  local relative = relativeDir .. "/lua"
+  assert(os.execute("ln -s " .. shellQuote(real) .. " " .. shellQuote(relative)))
+  assert(os.execute("ln -s " .. shellQuote(assert(resolveInterpreter(relative))) .. " " .. shellQuote(link)))
   local probe = dir .. "/which.lua"
   local file = assert(io.open(probe, "wb"))
   file:write('dofile("tests/client_trace.lua")\nlocal f = io.open(arg[1], "wb"); f:write(clientTraceInterpreter()); f:close()\n')
   file:close()
   local out = dir .. "/which.txt"
-  assert(os.execute(shellQuote(link) .. " " .. shellQuote(probe) .. " " .. shellQuote(out)))
+  local ran = os.execute(shellQuote(link) .. " " .. shellQuote(probe) .. " " .. shellQuote(out))
   local seen = readAll(out)
-  os.execute("rm -rf " .. dir)
+  os.execute("rm -rf " .. shellQuote(dir) .. " " .. shellQuote(relativeDir))
+  assert(ran, "could not launch interpreter through symlink")
   assertEq(seen, link)
 end)
 
@@ -607,4 +628,32 @@ test("the file fakes share one store", function()
       assertEq(readFile("/vehicles/new_2.dae"), nil)
     end,
   })
+end)
+
+test("a reused vehicle ID does not confer ownership", function()
+  clientTraceRun({
+    entry = entry,
+    effects = "full",
+    steps = function(env)
+      env.addObject(env.veh.id)
+      assertEq(MPVehicleGE.isOwn(env.veh.id), false)
+      assertEq(MPVehicleGE.getOwnMap()[env.veh.id], nil)
+    end,
+  })
+end)
+
+test("a scenario can reuse its game file seed", function()
+  local path = "/vehicles/seed_1.dae"
+  local scenario = {
+    entry = entry,
+    effects = "full",
+    boot = { gameFiles = { [path] = "seed" } },
+    steps = function()
+      assertEq(readFile(path), "seed")
+      FS:removeFile(path)
+      assertEq(readFile(path), nil)
+    end,
+  }
+  clientTraceRun(scenario)
+  clientTraceRun(scenario)
 end)
