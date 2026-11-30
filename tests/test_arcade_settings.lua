@@ -311,6 +311,36 @@ test("settings load keeps a primary published during recovery", function()
   end)
 end)
 
+for _, operation in ipairs({ "Exists", "IsFile" }) do
+  test("settings recovery handles an exception from " .. operation, function()
+    withSettings(nil, function(service, path, _, logs)
+      local backup = path .. ".saving-backup"
+      assert(store.write(backup, savedSettingsBytes))
+      local original = FS[operation]
+      FS[operation] = function(name)
+        if name == backup then error("inspection failed") end
+        return original(name)
+      end
+      local ok, live = pcall(service.load, service)
+      FS[operation] = original
+      assert(ok, live)
+      sameValues(live, defaults)
+      assertEq(store.read(backup), savedSettingsBytes)
+      assert(logs[1]:find(backup, 1, true) and logs[1]:find("inspection failed", 1, true))
+    end)
+  end)
+end
+
+test("settings restart after a partial recovery copy keeps the intact backup", function()
+  withSettings("{", function(service, path, corruptCopy)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(store.read(corruptCopy), "{")
+  end)
+end)
+
 test("settings load leaves a directory at the backup path", function()
   withSettings(nil, function(service, path, _, logs)
     local backup = path .. ".saving-backup"

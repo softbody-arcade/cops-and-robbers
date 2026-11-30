@@ -105,8 +105,12 @@ end
 
 local function readBackup(path)
   local backup = path .. backupSuffix
-  if not FS.Exists(backup) then return nil, nil, 2 end
-  if not FS.IsFile(backup) then return nil, "not a regular file" end
+  local ok, exists = pcall(FS.Exists, backup)
+  if not ok then return nil, tostring(exists) end
+  if not exists then return nil, nil, 2 end
+  local inspected, regular = pcall(FS.IsFile, backup)
+  if not inspected then return nil, tostring(regular) end
+  if not regular then return nil, "not a regular file" end
   return store.read(backup)
 end
 
