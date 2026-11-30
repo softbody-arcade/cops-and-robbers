@@ -36,7 +36,7 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_all")
 
 Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks; the rig area asks it first, and passes by itself when a car is present. The optional `cnrCopSightProbe` adds sight range readings. The map-change check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
 
-For the #110 checks, leave room for three traffic cars in BeamNG's vehicle limit. Have an evolving build available before running the cars area. The night area needs a cop car with a siren for the two light-bar states. In the How to play area, rejoin from the multiplayer menu without closing BeamNG so the suite can continue. Use a disposable layout or return the moved HUD to its previous position after the check.
+For the #110 checks, leave room for three traffic cars in BeamNG's vehicle limit. Have an evolving build available before running the cars area. The night area needs a cop car with a siren for the two light-bar states. In the How to play area, rejoin from the multiplayer menu without closing BeamNG so the suite can continue. Use a disposable layout or return the moved leaderboard to its previous position after the check.
 
 To run one area, use its suite name:
 

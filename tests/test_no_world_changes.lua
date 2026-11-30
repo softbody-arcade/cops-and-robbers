@@ -62,6 +62,8 @@ local qualified = {
   extensions = set("hook"),
 }
 
+local resetHooks = { spawn = "teleportToLastRoad", freeroam_bigMapMode = "teleportToPoi" }
+
 local function worldChanges(source)
   local tokens, errors = tokenize(source), {}
   local function value(i)
@@ -80,6 +82,8 @@ local function worldChanges(source)
       effect = receiver .. "." .. name
     elseif member and receiver == "core_vehicles"
         and (name:match("^spawn") or name:match("^replace") or name:match("^clone") or name:match("^remove")) then
+      effect = receiver .. "." .. name
+    elseif member and resetHooks[receiver] == name and value(i + 1) == "=" then
       effect = receiver .. "." .. name
     elseif globalWrites[name] and value(i + 1) == "=" and (not member or receiver == "_G") then
       effect = name
@@ -129,6 +133,8 @@ local rejected = {
   "core_input_actionFilter.setGroup(name, actions)",
   "resetGameplay = handler",
   "rawset(_G, \"resetGameplay\", handler)",
+  "spawn.teleportToLastRoad = handler",
+  "freeroam_bigMapMode.teleportToPoi = handler",
   "_G.teleportToLastRoad = handler",
   "_G['teleportToPoi'] = handler",
   "_G[ [=[teleportToPoi]=] ] = handler",

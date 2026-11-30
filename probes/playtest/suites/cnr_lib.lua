@@ -1502,7 +1502,7 @@ return function(helpers, areas)
       end
     end)
     when(function(ctx) return ctx.state.helpFirst end, function()
-      ask("close How to play", "Move the HUD and save its position. Then click Close on How to play. Did Close dismiss it?", "Move and save the HUD, then use the How to play Close button within five minutes.")
+      ask("close How to play", "Open the leaderboard, move it in the layout editor, and save its position. Then click Close on How to play. Did Close dismiss it?", "Move and save the leaderboard, then use the How to play Close button within five minutes.")
       poll("second rejoin", 302, "Rejoin the same server again without restarting BeamNG. Waiting for the next cnr_mode and layout.", function(ctx)
         local s = ctx.state
         if not s.closedHelp then
@@ -1520,7 +1520,7 @@ return function(helpers, areas)
         ctx.state.closedHelp = arcade.apps.helpSeen() and not arcade.apps.isOpen("howto")
       end)
       when(function(ctx) return ctx.state.helpRejoined end, function()
-        ask("moved app after rejoin", "Is the HUD still in the saved position after rejoining?", "Compare the HUD position after rejoining and answer within five minutes.")
+        ask("moved app after rejoin", "Reopen the leaderboard. Is it in the position you saved before rejoining?", "Compare the leaderboard position after reopening it and answer within five minutes.")
       end)
     end)
     run("restore help flag", "Restoring the original How to play flag.", function(ctx)
