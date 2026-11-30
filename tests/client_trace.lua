@@ -236,6 +236,9 @@ function clientTraceRun(scenario)
   local fakeGlobals = { "commands", "ui_apps_minimap_vehicles", "gameplay_parking" }
   local previousGlobals = {}
   for _, name in ipairs(fakeGlobals) do previousGlobals[name] = rawget(_G, name) end
+  if not full then
+    for _, name in ipairs(fakeGlobals) do rawset(_G, name, nil) end
+  end
   local ok, err = pcall(function()
     local options = { engineFakes = full }
     for key, value in pairs(scenario.boot or {}) do options[key] = value end
