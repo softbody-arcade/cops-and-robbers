@@ -154,6 +154,20 @@ local kept = warning .. "kept a copy as " .. copyName
 local function withSettings(bytes, check)
   local env = serverBoot.boot({ files = { ["game.json"] = bytes } })
   local path = env.dir .. "game.json"
+  function FS.IsFile(path)
+    return store.read(path) ~= nil
+  end
+  function FS.Copy(from, to)
+    local bytes, err = store.read(from)
+    if not bytes then return false, err end
+    if FS.Exists(to) then return false, "File exists" end
+    local file, openErr = io.open(to, "wb")
+    if not file then return false, openErr end
+    local written, writeErr = file:write(bytes)
+    local closed, closeErr = file:close()
+    if not written or not closed then return false, writeErr or closeErr end
+    return true
+  end
   local logs = {}
   local service = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
   local date, copy = os.date, store.copy
@@ -269,17 +283,58 @@ test("settings load restores an interrupted save and later edits preserve its va
   end)
 end)
 
+test("settings load keeps a primary published during recovery", function()
+  withSettings(nil, function(service, path)
+    local backup = path .. ".saving-backup"
+    local newer = '{"headStartSeconds":11}'
+    assert(store.write(backup, savedSettingsBytes))
+    local function competingSave()
+      local file = assert(io.open(path, "wb"))
+      assert(file:write(newer))
+      assert(file:close())
+    end
+    local rename, copy = os.rename, FS.Copy
+    os.rename = function(from, to)
+      if from == backup and to == path then competingSave() end
+      return rename(from, to)
+    end
+    FS.Copy = function(from, to)
+      if from == backup and to == path then competingSave() end
+      return copy(from, to)
+    end
+    local ok, live = pcall(service.load, service)
+    os.rename, FS.Copy = rename, copy
+    assert(ok, live)
+    assertEq(store.read(path), newer)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(live.headStartSeconds, 11)
+  end)
+end)
+
+test("settings load leaves a directory at the backup path", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    FS.CreateDirectory(backup)
+    assert(store.write(backup .. "/sentinel", "keep"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "/sentinel"), "keep")
+    assertEq(FS.Exists(path), false)
+    assert(logs[1] and logs[1]:find(backup, 1, true))
+    assertEq(table.concat(logs):find("restored", 1, true), nil)
+  end)
+end)
+
 test("settings load reports a failed restore and keeps the backup bytes", function()
   withSettings(nil, function(service, path, _, logs)
     local backup = path .. ".saving-backup"
     assert(store.write(backup, savedSettingsBytes))
-    local rename = os.rename
-    os.rename = function(from, to)
+    local copy = FS.Copy
+    FS.Copy = function(from, to)
       if from == backup and to == path then return nil, "restore denied" end
-      return rename(from, to)
+      return copy(from, to)
     end
     local ok, live = pcall(service.load, service)
-    os.rename = rename
+    FS.Copy = copy
     assert(ok, live)
     sameValues(live, defaults)
     assert(logs[1] and logs[1]:find("restore denied", 1, true) and logs[1]:find(backup, 1, true))
