@@ -157,20 +157,22 @@ with TemporaryDirectory() as directory:
 
 server = Path("server/CopsAndRobbers/arcade")
 client = Path("client/lua/ge/extensions/arcade")
-manager = client.with_suffix(".lua")
-errors = check_file(manager, "client", True, manager=True)
-for folder, side, modules in (
-    (server, "server", "sky weather climate strikeSchedule conditions"),
-    (client, "client", None),
-):
-    if modules is None:
-        moved = set(folder.rglob("*.lua"))
-    else:
-        moved = {folder / (name + ".lua") for name in modules.split()}
-    for path in sorted(moved.union(folder.rglob("*.lua"))):
-        errors.extend(check_file(path, side, path in moved))
 game = client.with_name("copsAndRobbers")
-for path in [game.with_suffix(".lua"), *sorted(game.rglob("*.lua"))]:
+manager = client.with_suffix(".lua")
+
+client_modules = sorted(client.rglob("*.lua"))
+game_modules = sorted(game.rglob("*.lua"))
+for folder, modules in ((client, client_modules), (game, game_modules)):
+    if not modules:
+        raise SystemExit(f"{folder}: no Lua modules found")
+
+errors = check_file(manager, "client", True, manager=True)
+moved_server_modules = {server / (name + ".lua") for name in "sky weather climate strikeSchedule conditions".split()}
+for path in sorted(moved_server_modules.union(server.rglob("*.lua"))):
+    errors.extend(check_file(path, "server", path in moved_server_modules))
+for path in client_modules:
+    errors.extend(check_file(path, "client", True))
+for path in [game.with_suffix(".lua"), *game_modules]:
     errors.extend(check_file(path, "game", False))
 if errors:
     raise SystemExit("\n".join(errors))

@@ -64,6 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make package
+      - run: bash tests/package_contents_test.sh
       - uses: actions/upload-artifact@v7
         with:
           name: cops-and-robbers-${{ github.event.pull_request.head.sha || github.sha }}
