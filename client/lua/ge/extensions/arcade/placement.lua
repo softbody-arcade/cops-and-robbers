@@ -69,6 +69,56 @@ function M.activate(state)
   state.active = true
 end
 
+local function saveRemoval(env, layout)
+  local ok = pcall(env.api.saveLayout, layout)
+  local written = env.readLayout(layout.filename)
+  return ok and written and same(written.apps or {}, layout.apps or {}), written
+end
+
+local function try(fn, ...)
+  local ok, result = pcall(fn, ...)
+  return ok and result ~= false
+end
+
+local function resetCopy(env, name, layout)
+  local original = env.readOriginal(name)
+  if type(original) ~= "table" or not same(original.apps or {}, layout.apps or {}) then return true end
+  return try(env.api.resetLayout, name)
+end
+
+function M.retry(operation, env)
+  local name = operation.layout
+  local layout = env.readLayout(name)
+  if not layout then
+    for _, available in ipairs(env.api.getAvailableLayouts() or {}) do
+      if available.filename == name then layout = deepCopy(available); break end
+    end
+  end
+  if not layout then return true end
+
+  if operation.kind == "resetCopy" then
+    if not env.api.resetLayout then return false end
+    return resetCopy(env, name, layout)
+  end
+  if operation.kind == "removeUserFile" then
+    if not same(operation.data, layout.apps or {}) then return true end
+    return try(env.removeUserFile, name)
+  end
+
+  local removed = false
+  for _, expected in ipairs(operation.data) do
+    for i, app in ipairs(layout.apps or {}) do
+      if same(expected, app) then
+        table.remove(layout.apps, i)
+        removed = true
+        break
+      end
+    end
+  end
+  if not removed then return true end
+  return saveRemoval(env, layout)
+end
+
 function M.leave(state, env, closeLayout)
   local group = state.group
   state.active = false
@@ -76,10 +126,11 @@ function M.leave(state, env, closeLayout)
   local api = env.api
   local saved = env.savedPlacements
   local changed = false
+  local pending = {}
   for _, layout in ipairs(api.getAvailableLayouts() or {}) do
     local name = layout.filename
     local fresh = env.readLayout(name) or deepCopy(layout)
-    local removed = false
+    local removed = {}
     for i = #(fresh.apps or {}), 1, -1 do
       local app = fresh.apps[i]
       if app.appName == state.appName and (name == closeLayout or (type(app.settings) == "table" and app.settings.cnrAutoPlaced == true)) then
@@ -92,36 +143,43 @@ function M.leave(state, env, closeLayout)
           end
         end
         table.remove(fresh.apps, i)
-        removed = true
+        removed[#removed + 1] = app
       end
     end
-    if removed then
-      api.saveLayout(fresh)
-      fresh = env.readLayout(name) or layout
+    if #removed > 0 then
+      local savedLayout, written = saveRemoval(env, fresh)
+      if not savedLayout then
+        pending[#pending + 1] = { kind = "remove", layout = name, data = removed }
+      end
+      fresh = written or layout
     end
     if group.createdCopy[name] and api.resetLayout and env.readOriginal then
       local original = env.readOriginal(name)
       if type(original) == "table" and same(original.apps or {}, fresh.apps or {}) then
-        api.resetLayout(name)
+        if not try(api.resetLayout, name) then
+          pending[#pending + 1] = { kind = "resetCopy", layout = name }
+        end
         group.createdCopy[name] = nil
       end
     end
     local modApps = group.hidMod[name]
     if modApps and env.removeUserFile and same(modApps, fresh.apps or {}) then
-      env.removeUserFile(name)
+      if not try(env.removeUserFile, name) then
+        pending[#pending + 1] = { kind = "removeUserFile", layout = name, data = modApps }
+      end
       group.hidMod[name] = nil
     end
   end
   if changed then env.savePlacements() end
   local current = api.getCurrentLayout()
-  if type(current) == "table" and current.filename then api.setCurrentLayout(current.filename) end
+  if type(current) == "table" and current.filename then pcall(api.setCurrentLayout, current.filename) end
+  return pending
 end
 
 function M.tick(state, env)
   if not state.active then return false end
   if not env.appExists then
-    M.leave(state, env)
-    return false
+    return false, M.leave(state, env)
   end
   local api = env.api
   local current = api.getCurrentLayout()

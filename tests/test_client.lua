@@ -471,7 +471,7 @@ end)
 test("toggle opens and closes the leaderboard", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   env.tick(4, 0.5)
   apps.toggle("board")
   env.tick(0.5, 0.5)
@@ -525,7 +525,7 @@ test("closing a board remembers each layout, then leaving with it open saves the
   local first = { left = "7em", top = "50%", width = "28em", height = "20em" }
   layoutEntry(L, L.name, board).placement = first
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   local other = layoutEntry(L, L.other, board)
   assertEq(other.placement.left, "1em")
@@ -544,7 +544,7 @@ test("closing a board remembers each layout, then leaving with it open saves the
   arcade.ui(toggle)
   assertEq(layoutEntry(L, L.name, board).placement.width, "51em")
   L.current = L.other
-  again.M.onGameStateUpdate({})
+  again.engineHook("onGameStateUpdate", {})
   again.tick(1, 0.25)
   local restored = layoutEntry(L, L.other, board).placement
   assertEq(restored.right, 12)
@@ -615,7 +615,7 @@ end)
 test("isOpen sees an app the player added", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   assertEq(apps.isOpen("panel"), false)
   table.insert(L.disk[L.name].apps, { appName = "copsAndRobbersPanel" })
   assertEq(apps.isOpen("panel"), true)
@@ -626,7 +626,7 @@ end)
 test("leaving the server removes the HUD apps, How to play and the apps it opened, not ones the player added", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   env.tick(4, 0.5)
   apps.toggle("board")
   arcade.ui({ action = "help", open = true })
@@ -664,7 +664,7 @@ test("a layout switch is picked up right away, not after the slow check", functi
   env.tick(4, 0.5)
   assertEq(#L.added, 2)
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   assertEq(#L.added, 4)
   assertEq(#L.disk[L.other].apps, 2)
@@ -1786,7 +1786,7 @@ test("How to play removed by the player counts as closed, without marking it see
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
   assertEq(env.written[HELP_FILE], nil)
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   assertEq(#L.disk[L.other].apps, 2)
   L.current = L.name

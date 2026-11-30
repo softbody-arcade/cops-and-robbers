@@ -1,4 +1,4 @@
-local placement = require("copsAndRobbers/placement")
+local placement = require("arcade/placement")
 
 local function deepcopy(t)
   if type(t) ~= "table" then return t end

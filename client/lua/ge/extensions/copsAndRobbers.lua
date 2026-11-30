@@ -7,7 +7,6 @@ local roads = require("copsAndRobbers/roads")
 local vehicles = require("copsAndRobbers/vehicles")
 local ai = require("copsAndRobbers/ai")
 local hudfeed = require("copsAndRobbers/hudfeed")
-local apps = require("copsAndRobbers/apps")
 local groundSight = require("copsAndRobbers/groundSight")
 local buildDiff = require("copsAndRobbers/build")
 local modes = require("copsAndRobbers/modes")
@@ -30,7 +29,6 @@ local MODES_INTERVAL = 3
 local MODES_SETTLE = 2.5
 local RESET_LOCK = 2
 local HIDING_INTERVAL = 1
-local HELP_FILE = "settings/cnr_help_seen.json"
 local BINDING_WARNING = "Bind a reset or recover button to reset during rounds"
 
 local sendServer, ownVehicle = game.sendServer, game.ownVehicle
@@ -75,7 +73,6 @@ local modesState = modes.new()
 local modesHoldUntil, lastModesCapture = 0, 0
 local requestReset
 local runnerObject
-local helpSeen = false
 local prefs = playerSettings.load(nil)
 local sirensAllowed = true
 local heliOn = false
@@ -572,17 +569,19 @@ end
 
 local function onLastSeen(data)
   local d = jsonDecode(data) or {}
+  local m = manager()
+  local apps = m and m.apps
   local never, always = prefs.route == "never", prefs.route == "always"
   infoTag = d.live and "LIVE" or nil
   infoSeenAt = nil
   if never and routeDrawn then
-    game.clearRoute()
+    if apps then apps.clearRoute() end
     routeDrawn = false
   end
   local inSight = d.live and d.route == false
   if inSight and not always then
     if not never then
-      game.clearRoute()
+      if apps then apps.clearRoute() end
       routeDrawn = false
     end
     infoTag, infoParts, infoSeenAt = "IN SIGHT", nil, nil
@@ -591,10 +590,7 @@ local function onLastSeen(data)
   if inSight then infoTag = "IN SIGHT" end
   if not d.pos then return end
   local target = vec3(d.pos.x, d.pos.y, d.pos.z)
-  if not never and core_groundMarkers then
-    pcall(core_groundMarkers.setPath, target)
-    routeDrawn = true
-  end
+  if not never and apps and apps.setRoute(target) then routeDrawn = true end
   local veh = ownVehicle()
   if veh then
     local here = veh:getPosition()
@@ -632,13 +628,11 @@ local function onMode(data)
   local outdated = d.version and d.version ~= CLIENT_VERSION
   hudfeed.warning("version", outdated and string.format("Your copy is %s, the server runs %s: rejoin to update", CLIENT_VERSION, d.version) or nil)
   hudfeed.connect(true)
-  if not helpSeen then
-    local ok, seen = pcall(jsonReadFile, HELP_FILE)
-    helpSeen = ok and type(seen) == "table" and seen.seen == true
-    if not helpSeen then
-      hudfeed.help(true)
-      apps.open("howto")
-    end
+  local m = manager()
+  local apps = m and m.apps
+  if apps and not apps.helpSeen() then
+    hudfeed.help(true)
+    apps.open("howto")
   end
 end
 
@@ -724,7 +718,7 @@ local function endRound(leaving)
   infoSeenAt = nil
   spotted, nearestParts = nil, nil
   runnerId = nil
-  game.clearRoute()
+  if m and m.apps then m.apps.clearRoute() end
   routeDrawn = false
   penaltyActive = false
   timerEnd = nil
@@ -1222,7 +1216,8 @@ local function leaveServer()
   protectedCleanup(hudfeed.clearResult)
   protectedCleanup(hudfeed.leave)
   protectedCleanup(hudfeed.connect, false)
-  protectedCleanup(apps.leave)
+  local m = manager()
+  if m and m.apps then protectedCleanup(m.apps.leave) end
   protectedCleanup(guihooks.trigger, "CnRPanel", {})
   protectedCleanup(guihooks.trigger, "CnRBoard", {})
 end
@@ -1276,18 +1271,9 @@ local function ui(msg, changed)
       end
       if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
     end
-  elseif action == "toggleApp" then
-    apps.toggle(msg.name)
   elseif action == "help" then
     hudfeed.help(msg.open == true)
-    if msg.open == true then
-      apps.open("howto")
-    else
-      apps.close("howto")
-      helpSeen = true
-      pcall(jsonWriteFile, HELP_FILE, { seen = true }, true)
-    end
-  elseif action ~= "hello" then
+  elseif action ~= "hello" and action ~= "toggleApp" then
     return
   end
   hudfeed.pushNow()
@@ -1339,8 +1325,6 @@ local function onExtensionLoaded()
   local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
   prefs = playerSettings.load(readOk and savedPrefs or nil)
   hudfeed.settings(prefs)
-  apps.refreshApps()
-  apps.start(clock)
   inputs.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
   hudfeed.onLobbyRefresh(checkBinding)
@@ -1467,12 +1451,6 @@ M.onExtensionUnloaded = function()
   protectedCleanup(clearGameModules)
   local m = manager()
   if m and m.game then pcall(m.game.unloaded) end
-end
-M.onGameStateUpdate = function()
-  apps.layoutChanged(clock)
-end
-M.onWorldReadyState = function(st)
-  if st == 2 then apps.start(clock) end
 end
 M.onUpdate = onUpdate
 

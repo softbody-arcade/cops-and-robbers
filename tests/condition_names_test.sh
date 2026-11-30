@@ -12,7 +12,9 @@ game_stems = ("runner", "heli")
 camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
-    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod)\b"
+    r"trafficStart|roundCars|trafficCars|hiding|lightning_flash|lightning)|cnrLightningBoltRod|"
+    r"cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
+    r"settings/cnr_(?:app_placements|help_seen)\.json)\b"
 )
 allowed_object_names = re.compile(r"cnr_(?:lightning_bolt_(?:[0-9]+_[0-9]+)?|thunder_[0-9]*)")
 art_paths = re.compile(r"""(["'])(/art/(?:shapes/cnrLightning|sound/cnr)/[\w./-]*)\1""")
@@ -72,6 +74,11 @@ def check_file(path, side, names, manager=False):
 
 with TemporaryDirectory() as directory:
     cases = [
+        ("apps.lua", 'local app, dir = "copsAndRobbersHud", "CopsAndRobbersHud"', True, "app id and folder"),
+        ("apps.lua", 'local paths = { "settings/cnr_app_placements.json", "settings/cnr_help_seen.json" }', True, "app settings paths"),
+        ("placement.lua", "return app.settings.cnrAutoPlaced == true", True, "layout marker"),
+        ("apps.lua", 'local dir = "CopsAndRobbersHudExtra"', False, "unlisted app folder"),
+        ("apps.lua", 'local file = "settings/cnr_help_seen_backup.json"', False, "unlisted app settings path"),
         ("tags.lua", 'log("E", "cnr_hiding", "minimap draw failed")', True, "tags log name"),
         ("tags.lua", 'log("E", "cnr_hiding_extra", "minimap draw failed")', False, "unlisted tags log name"),
         ("sky.lua", "local lastRunnerPos = nil", False, "lastRunnerPos"),

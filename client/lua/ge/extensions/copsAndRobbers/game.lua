@@ -30,10 +30,6 @@ function M.compass(from, to)
   return COMPASS[math.floor((angle + 22.5) / 45) % 8 + 1]
 end
 
-function M.clearRoute()
-  if core_groundMarkers then pcall(core_groundMarkers.setPath, nil) end
-end
-
 function M.carName(model)
   local ok, m = pcall(core_vehicles.getModel, model)
   local info = ok and type(m) == "table" and m.model
