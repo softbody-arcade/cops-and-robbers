@@ -16,7 +16,6 @@ local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
 
 local CLIENT_VERSION = "2.18.0"
-local LIGHTS_OFF = "electrics.set_lightbar_signal(0)"
 local CHANGE_CHECK_INTERVAL = 1
 local BASELINE_DELAY = 1.5
 local RESET_LOCK = 2
@@ -688,7 +687,12 @@ local function endRound(leaving)
   hidingTarget = nil
   runnerShown = true
   local own = ownVehicle()
-  if wasActive and wasRole == "cop" and own then own:queueLuaCommand(LIGHTS_OFF) end
+  if m then
+    if wasActive and wasRole == "cop" and own then
+      m.world.clearVehicle(own, "lightbar", ownLights.LIGHTBAR_OFF)
+    end
+    m.world.forgetVehicles("lightbar")
+  end
   infoParts = nil
   infoTag = nil
   infoSeenAt = nil
@@ -849,14 +853,18 @@ local function updateResetLock()
 end
 
 local function updateLightsAndPatch()
-  local locks = locksService()
-  if not locks then return end
-  local due, vehicle = locks.patchStep()
+  local m = manager()
+  if not m or not m.locks then return end
+  local due, vehicle = m.locks.patchStep()
   if not due then return end
   if vehicle then
     local n = ownLights.lightbarSignal(role, statusActive, prefs.siren, sirensAllowed)
-    if n == 0 then vehicle:queueLuaCommand(ownLights.LIGHTBAR_OFF)
-    elseif n then vehicle:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
+    if n == 0 then
+      m.cars.queue(vehicle, ownLights.LIGHTBAR_OFF)
+    elseif n then
+      local command = n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY
+      m.world.setVehicle(vehicle, "lightbar", command, ownLights.LIGHTBAR_OFF)
+    end
   end
   local traffic = trafficService()
   ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather()))
