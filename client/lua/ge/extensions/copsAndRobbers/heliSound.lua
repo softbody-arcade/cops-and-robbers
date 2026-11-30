@@ -1,4 +1,9 @@
 local M = {}
+local world
+
+function M.setWorld(service)
+  world = service
+end
 
 M.NAME = "cnr_heli_sound"
 M.FILE = "/art/sound/cnr/heli_rotor.ogg"
@@ -40,8 +45,7 @@ local function usable(p)
 end
 
 local function remove()
-  local obj = scenetree.findObject(M.NAME)
-  if obj then obj:delete() end
+  if world and not world.removeObject(M.NAME) then error("rotor sound could not be removed", 0) end
 end
 
 local function removeLeftover(s)
@@ -61,22 +65,10 @@ local function leftover(s, clock)
 end
 
 local function create(p)
-  local obj = createObject("SFXEmitter")
-  if Sim and Sim.upcast then obj = Sim.upcast(obj) end
-  local ok, err = pcall(function()
-    for _, f in ipairs(FIELDS) do obj:setField(f[1], 0, f[2]) end
-    obj.canSave = false
-    obj:registerObject(M.NAME)
-  end)
-  if not ok then
-    pcall(function() obj:delete() end)
-    error(err, 0)
-  end
-  if not scenetree.findObject(M.NAME) then
-    obj:delete()
-    error("rotor sound did not register", 0)
-  end
-  scenetree.MissionGroup:addObject(obj)
+  local obj, err = world.createObject("SFXEmitter", M.NAME, function(emitter)
+    for _, f in ipairs(FIELDS) do emitter:setField(f[1], 0, f[2]) end
+  end, { upcast = true, checkMessage = "rotor sound did not register" })
+  if not obj then error(err, 0) end
   obj:setPosition(p)
   obj:play()
   return obj
@@ -159,13 +151,14 @@ local function step(s, pos, level, clock, dt, camPos, castRay)
   ease(s, target, dt)
   writeVolume(s, obj, target)
   if not wanted and s.vol <= 0 then
-    obj:delete()
+    remove()
     s.vol, s.written, s.muffle, s.blocked, s.rayAt = 0, nil, 1, false, nil
     s.leftoverAt = clock
   end
 end
 
 function M.tick(s, pos, level, clock, camPos, castRay)
+  if not world then return end
   clock = clock or 0
   local dt = s.clock and math.min(M.MAX_STEP, math.max(0, clock - s.clock)) or 0
   s.clock = clock

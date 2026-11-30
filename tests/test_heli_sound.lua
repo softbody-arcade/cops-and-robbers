@@ -2,11 +2,14 @@ local saved = { vec3 = _G.vec3, log = _G.log, createObject = _G.createObject, Si
 local NAME = "cnr_heli_sound"
 local sound
 local objects, made, logs
-local finds = 0
+local finds, nextId = 0, 0
 local noRegister = false
 
 local function newEmitter(class)
   local obj = { class = class, fields = {}, writes = {}, positions = 0, calls = {} }
+  nextId = nextId + 1
+  local id = nextId
+  function obj:getID() return id end
   function obj:setField(name, _, value) self.fields[name] = value end
   function obj:setVolumePitchCT(v, pitch, cone, t)
     self.writes[#self.writes + 1] = { v = v, pitch = pitch, cone = cone, t = t }
@@ -50,6 +53,11 @@ local function load()
       finds = finds + 1
       return objects[name]
     end,
+    findObjectById = function(id)
+      for _, obj in pairs(objects) do
+        if obj.getID and obj:getID() == id then return obj end
+      end
+    end,
     MissionGroup = { addObject = function(_, obj)
       obj.inMission = true
       obj.calls[#obj.calls + 1] = "addObject"
@@ -57,6 +65,7 @@ local function load()
   }
   package.loaded["copsAndRobbers/heliSound"] = nil
   sound = require("copsAndRobbers/heliSound")
+  sound.setWorld(assert(loadfile("client/lua/ge/extensions/arcade/world.lua"))())
 end
 
 local P = { x = 100, y = 200, z = 50 }
@@ -466,7 +475,7 @@ test("a failing cleanup between rounds retries at the idle rate and the next rot
   assertEq(#logs, 2)
 end)
 
-test("a stale emitter that resists deletion is cleaned up before next-round playback", function()
+test("the rotor sound's repeated failed delete keeps its retry", function()
   for _, failsAt in ipairs({ "round end", "idle tick" }) do
     load()
     local s = sound.new()

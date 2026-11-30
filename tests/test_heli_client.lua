@@ -1,4 +1,4 @@
-dofile("tests/env_stubs.lua")
+dofile("tests/client_stubs.lua")
 math.atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
 local savedArcade = arcade
 local fake, heli, state
@@ -16,6 +16,7 @@ local function load()
   for _, n in ipairs({ "copsAndRobbers/heli", "copsAndRobbers/shelter", "arcade/roof", "copsAndRobbers/heliFlight", "copsAndRobbers/heliSearch", "copsAndRobbers/beam", "copsAndRobbers/tunnels", "copsAndRobbers/roadSearch" }) do package.loaded[n] = nil end
   arcade = { conditions = { roof = require("arcade/roof") } }
   heli = require("copsAndRobbers/heli")
+  heli.setWorld(assert(loadfile("client/lua/ge/extensions/arcade/world.lua"))())
   state = heli.new()
   pos = vec3(10, 20, 5)
 end
@@ -3846,6 +3847,28 @@ test("grounded without a target and without any reference point leaves from its 
     heli.lightTick(state, nil, false, c)
   end
   assertEq(state.flight, nil)
+end)
+
+test("after the registry reset no helicopter object remains", function()
+  local env = bootClient({
+    gameFiles = {
+      ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>',
+    },
+  })
+  env.fire("cnr_roundSetup", {
+    role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "running", sky = { time = "night" }, heli = { phase = "arriving", seconds = 60, seed = 17 },
+  })
+  env.tick(2, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(0.25, 0.25)
+  for _, name in ipairs({ "cnr_heli_light", "cnr_heli_sound", "cnr_heli_van" }) do
+    assert(env.sky.objects[name], name)
+  end
+  arcade.world.reset()
+  for name in pairs(env.sky.objects) do
+    assert(not name:find("^cnr_heli_"), name)
+  end
 end)
 
 arcade = savedArcade

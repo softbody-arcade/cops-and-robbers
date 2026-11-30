@@ -27,13 +27,16 @@ end
 local van, model
 local objects, logs, files, written, reads, events, draws, removed, dirs, unloaded
 local FULL, PARTIAL
-local finds = 0
+local finds, nextId = 0, 0
 local noRegister, failWrite, failRead
 
 local function contains(text, part) return text:find(part, 1, true) ~= nil end
 
 local function newStatic(class)
   local obj = { class = class, fields = {}, posrots = {} }
+  nextId = nextId + 1
+  local id = nextId
+  function obj:getID() return id end
   function obj:setField(name, _, value) self.fields[name] = value end
   function obj:registerObject(name)
     self.name = name
@@ -70,6 +73,11 @@ local function load(opts)
     findObject = function(name)
       finds = finds + 1
       return objects[name]
+    end,
+    findObjectById = function(id)
+      for _, obj in pairs(objects) do
+        if obj.getID and obj:getID() == id then return obj end
+      end
     end,
     MissionGroup = { addObject = function(_, obj) obj.inMission = true end },
   }
@@ -129,6 +137,7 @@ local function load(opts)
   }
   package.loaded["copsAndRobbers/heliVan"] = nil
   van = require("copsAndRobbers/heliVan")
+  van.setWorld(assert(loadfile("client/lua/ge/extensions/arcade/world.lua"))())
 end
 
 local function flight(x, y, z, vx, vy)
@@ -372,6 +381,15 @@ test("a new flight starts a fresh pose", function()
   van.tick(s, flight(0, 0, 100, 0, 10), 41 * 0.05, true)
   assertEq(s.pose.pitch, 0)
   assertNear(s.pose.yaw, math.pi / 2, 1e-9)
+end)
+
+test("a fresh load sweeps the warm-up name", function()
+  load()
+  local stale = newStatic("TSStatic")
+  stale:registerObject(NAME .. "_warm")
+  van.tick(van.new(), nil, 0, true)
+  assertEq(stale.deleted, true)
+  assertEq(objects[NAME .. "_warm"], nil)
 end)
 
 test("no flight removes it at once, it is found by name and made again, a leftover is swept about once a second", function()

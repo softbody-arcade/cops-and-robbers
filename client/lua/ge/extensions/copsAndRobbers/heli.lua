@@ -4,6 +4,11 @@ local beam = require("copsAndRobbers/beam")
 local search = require("copsAndRobbers/heliSearch")
 
 local M = {}
+local world
+
+function M.setWorld(service)
+  world = service
+end
 
 M.COVER_INTERVAL = 0.25
 M.COVER_HEIGHT = 1.5
@@ -99,8 +104,7 @@ local function forgetLight(state)
 end
 
 local function removeLight(state)
-  local obj = scenetree.findObject(M.LIGHT_NAME)
-  if obj then obj:delete() end
+  if world and not world.removeObject(M.LIGHT_NAME) then error("searchlight cleanup failed", 0) end
   forgetLight(state)
 end
 
@@ -169,24 +173,19 @@ end
 local function setUpLight(obj)
   for _, f in ipairs(FIELDS) do obj:setField(f[1], 0, tostring(f[2])) end
   pcall(applyField, obj, "flareType", M.FLARE_TYPE)
-  obj.canSave = false
-  obj:registerObject(M.LIGHT_NAME)
 end
 
 local function createLight(state)
-  local obj = createObject("SpotLight")
-  if not obj then return false end
-  local ok, err = pcall(setUpLight, obj)
-  if not ok then
-    pcall(function() obj:delete() end)
+  local checkMessage = "searchlight did not register"
+  local obj, err = world.createObject("SpotLight", M.LIGHT_NAME, setUpLight, { checkMessage = checkMessage })
+  if not obj then
+    if err == checkMessage then
+      lightError(state, err)
+      return false
+    end
+    if err == "no SpotLight" then return false end
     error(err, 0)
   end
-  if not scenetree.findObject(M.LIGHT_NAME) then
-    obj:delete()
-    lightError(state, "searchlight did not register")
-    return false
-  end
-  scenetree.MissionGroup:addObject(obj)
   state.light = obj
   state.aim = M.newAim()
   state.fx = { mode = "hover", t0 = 0 }
@@ -474,6 +473,7 @@ function M.lightTick(state, target, night, clock, opts)
       end
     end
   end
+  if not world then return end
   if state.failed then
     if leftover(state, clock) then pcall(removeLight, state) end
   else

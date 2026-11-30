@@ -278,7 +278,10 @@ end
 
 local heliState, soundState, vanState
 
-local function initHeli()
+local function initHeli(world)
+  heli.setWorld(world)
+  heliSound.setWorld(world)
+  heliVan.setWorld(world)
   heliState = heli.new()
   soundState = heliSound.new()
   vanState = heliVan.new()
@@ -1285,7 +1288,7 @@ local function onExtensionLoaded()
   unloaded = false
   local arcade = manager()
   conditions = arcade.conditions
-  initHeli()
+  initHeli(arcade and arcade.world)
   local ok, saved = pcall(jsonReadFile, modes.FILE)
   modesState = modes.new(ok and saved or nil)
   local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
