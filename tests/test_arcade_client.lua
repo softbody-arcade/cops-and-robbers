@@ -1306,13 +1306,6 @@ test("forwarders do nothing for a detached but loaded game", function()
   assertEq(env.teleported, before)
 end)
 
-test("the recovery patch calls arcade", function()
-  local patch = require("arcade/locks").VEHICLE_PATCH
-  assert(patch:find('arcade.requestReset("place")', 1, true), "no place reset call")
-  assert(patch:find('arcade.requestReset("road")', 1, true), "no road reset call")
-  assertEq(patch:find("copsAndRobbers", 1, true), nil)
-end)
-
 local function bootWithHook(name, hook)
   return bootClient({ beforeLoad = function()
     local game = require("arcade").game

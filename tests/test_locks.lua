@@ -186,3 +186,110 @@ test("resetIsBound is published", function()
   core_input_bindings.bindings[1].contents.bindings[1].unused = true
   assertEq(inputs.resetIsBound(), false)
 end)
+
+test("the recovery patch calls arcade", function()
+  local patch = require("arcade/locks").VEHICLE_PATCH
+  assert(patch:find('arcade.requestReset("place")', 1, true), "no place reset call")
+  assert(patch:find('arcade.requestReset("road")', 1, true), "no road reset call")
+  assertEq(patch:find("copsAndRobbers", 1, true), nil)
+end)
+
+test("server leave releases locks without looking up action templates again", function()
+  local env = bootClient({ engineFakes = true })
+  local reset, road, poi = resetGameplay, spawn.teleportToLastRoad, freeroam_bigMapMode.teleportToPoi
+  local edit = core_vehicle_partmgmt.setNewParts
+  env.fire("cnr_roundSetup", { role = "runner", runnerId = 1, model = "pickup", phase = "running" })
+  env.tick(1)
+  assertEq(env.actionFilter.cnr_locked, true)
+  assertEq(patchCount(env.veh, "if not cnrOrig"), 1)
+  local lookups = 0
+  core_input_actionFilter.getActionTemplates = function()
+    lookups = lookups + 1
+    error("action templates unavailable")
+  end
+  env.serverLeave()
+  assertEq(env.actionFilter.cnr_locked, false)
+  assertEq(env.actionFilter.cnr_parts, false)
+  assertEq(env.actionFilter.cnr_lightbar, false)
+  assertEq(resetGameplay, reset)
+  assertEq(spawn.teleportToLastRoad, road)
+  assertEq(freeroam_bigMapMode.teleportToPoi, poi)
+  assertEq(core_vehicle_partmgmt.setNewParts, edit)
+  assertEq(patchCount(env.veh, "if cnrOrig then"), 1)
+  assertEq(lookups, 0)
+end)
+
+test("a failed action-group release cannot block hooks, edits, other groups or unpatch", function()
+  local env = bootClient()
+  local locks = locksService(env)
+  local reset, edit = resetGameplay, core_vehicle_partmgmt.setNewParts
+  env.manager.game.attach({ active = function() return true end })
+  locks.lock(true)
+  locks.setPartsMenu(false)
+  locks.setLightbarKeys(true)
+  locks.lockEditing("all")
+  assertEq(locks.patchStep(), true)
+  local addAction = core_input_actionFilter.addAction
+  core_input_actionFilter.addAction = function(player, group, blocked)
+    if group == "cnr_locked" then error("group unavailable") end
+    addAction(player, group, blocked)
+  end
+  locks.unlockAll()
+  assertEq(resetGameplay, reset)
+  assertEq(core_vehicle_partmgmt.setNewParts, edit)
+  assertEq(env.actionFilter.cnr_parts, false)
+  assertEq(env.actionFilter.cnr_lightbar, false)
+  assertEq(patchCount(env.veh, "if cnrOrig then"), 1)
+  assertEq(locks.held(), true)
+  core_input_actionFilter.addAction = addAction
+  locks.leave()
+  assertEq(env.actionFilter.cnr_locked, false)
+  assertEq(patchCount(env.veh, "if cnrOrig then"), 1)
+  assertEq(locks.held(), false)
+end)
+
+test("unlock keeps replacement handlers installed during the round", function()
+  local env = bootClient({ engineFakes = true })
+  local locks = locksService(env)
+  resetGameplay, spawn.teleportToLastRoad, freeroam_bigMapMode.teleportToPoi = nil, nil, nil
+  locks.lock(true)
+  assertEq(type(resetGameplay), "function")
+  assertEq(type(spawn.teleportToLastRoad), "function")
+  assertEq(type(freeroam_bigMapMode.teleportToPoi), "function")
+  local reset, road, poi = function() end, function() end, function() end
+  resetGameplay, spawn.teleportToLastRoad, freeroam_bigMapMode.teleportToPoi = reset, road, poi
+  locks.unlockAll()
+  assertEq(resetGameplay, reset)
+  assertEq(spawn.teleportToLastRoad, road)
+  assertEq(freeroam_bigMapMode.teleportToPoi, poi)
+  assertEq(locks.held(), false)
+end)
+
+for _, case in ipairs({
+  { role = "runner", lightbar = "electrics.set_lightbar_signal(0)" },
+  { role = "cop", lightbar = "electrics.set_lightbar_signal(1)" },
+}) do
+  test(case.role .. " sends patch and light-bar command to the vehicle returned by patchStep", function()
+    local env = bootClient()
+    local locks = locksService(env)
+    env.fire("cnr_roundSetup", { role = case.role, runnerId = 2, model = "pickup", phase = "running" })
+    env.tick(1)
+    local seated, other = getPlayerVehicle(0), env.cars(1)[1]
+    env.player = seated
+    local patchStep = locks.patchStep
+    locks.patchStep = function()
+      local due, vehicle = patchStep()
+      if due then
+        assertEq(vehicle, seated)
+        env.player = other
+      end
+      return due, vehicle
+    end
+    local patches, lightbars = patchCount(seated, "if not cnrOrig"), patchCount(seated, case.lightbar)
+    env.tick(2)
+    assertEq(patchCount(seated, "if not cnrOrig"), patches + 1)
+    assertEq(patchCount(seated, case.lightbar), lightbars + 1)
+    assertEq(patchCount(other, "if not cnrOrig"), 0)
+    assertEq(patchCount(other, case.lightbar), 0)
+  end)
+end

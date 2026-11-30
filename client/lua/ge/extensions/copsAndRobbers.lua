@@ -932,12 +932,12 @@ end
 local function updateLightsAndPatch()
   local locks = locksService()
   if not locks then return end
-  local due, veh = locks.patchStep()
+  local due, vehicle = locks.patchStep()
   if not due then return end
-  if veh then
+  if vehicle then
     local n = ownLights.lightbarSignal(role, statusActive, prefs.siren, sirensAllowed)
-    if n == 0 then veh:queueLuaCommand(ownLights.LIGHTBAR_OFF)
-    elseif n then veh:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
+    if n == 0 then vehicle:queueLuaCommand(ownLights.LIGHTBAR_OFF)
+    elseif n then vehicle:queueLuaCommand(n == 2 and ownLights.SIREN_ON or ownLights.LIGHTS_ONLY) end
   end
   local traffic = trafficService()
   ai.lightsOn(conditions.isNight() or conditions.isBadWeather(traffic and traffic.weather()))
