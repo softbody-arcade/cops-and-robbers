@@ -61,6 +61,81 @@ test("a failed explicit close retries on the layout where the player closed the 
   assertEq(service(env).isOpen("panel"), true)
 end)
 
+test("a successful close with unreadable confirmation preserves a newly placed manual panel", function()
+  local layouts = fakeLayouts()
+  local panel = "copsAndRobbersPanel"
+  local name = layouts.name
+  layouts.disk[name].apps = {
+    { appName = panel, placement = { width = "36em" } },
+    { appName = "speedometer" },
+  }
+  local env = bootClient({ layouts = layouts })
+  local save, read = layouts.api.saveLayout, jsonReadFile
+  layouts.api.saveLayout = function(layout)
+    local result = save(layout)
+    if layout.filename == name then
+      jsonReadFile = function(path)
+        if path == name then
+          jsonReadFile = read
+          return nil
+        end
+        return read(path)
+      end
+      layouts.api.saveLayout = save
+    end
+    return result
+  end
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(service(env).isOpen("panel"), false)
+  layouts.api.saveLayout({ filename = name, apps = {
+    { appName = "speedometer" },
+    { appName = panel, placement = { width = "48em" } },
+  } })
+
+  service(env).leave()
+  assertEq(#layouts.disk[name].apps, 2)
+  assertEq(layouts.disk[name].apps[2].appName, panel)
+  assertEq(layouts.disk[name].apps[2].placement.width, "48em")
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a failed close write retries removal of the original manual panel", function()
+  local layouts = fakeLayouts()
+  local panel = "copsAndRobbersPanel"
+  local name = layouts.name
+  layouts.disk[name].apps = { { appName = panel, placement = { width = "36em" } } }
+  local env = bootClient({ layouts = layouts })
+  local save = layouts.api.saveLayout
+  layouts.api.saveLayout = function() error("layout is busy") end
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(service(env).isOpen("panel"), true)
+
+  layouts.api.saveLayout = save
+  table.insert(layouts.disk[name].apps, { appName = "speedometer" })
+  service(env).leave()
+  assertEq(#layouts.disk[name].apps, 1)
+  assertEq(layouts.disk[name].apps[1].appName, "speedometer")
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
+test("a scan retry after close preserves a manual panel edited while the list was unavailable", function()
+  local layouts = fakeLayouts()
+  local name = layouts.name
+  local panel = "copsAndRobbersPanel"
+  layouts.disk[name].apps = { { appName = panel, placement = { width = "36em" } } }
+  local env = bootClient({ layouts = layouts })
+  local available = layouts.api.getAvailableLayouts
+  layouts.api.getAvailableLayouts = function() error("layout list is busy") end
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  layouts.api.saveLayout({ filename = name, apps = { { appName = panel, placement = { width = "48em" } } } })
+
+  layouts.api.getAvailableLayouts = available
+  service(env).leave()
+  assertEq(#layouts.disk[name].apps, 1)
+  assertEq(layouts.disk[name].apps[1].placement.width, "48em")
+  assertEq(#require("arcade/apps").pending(), 0)
+end)
+
 test("an edited layout counts as removed", function()
   local layouts = fakeLayouts()
   local current = layouts.api.getCurrentLayout

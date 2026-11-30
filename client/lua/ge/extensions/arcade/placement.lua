@@ -73,6 +73,26 @@ local function autoPlaced(app)
   return type(app.settings) == "table" and app.settings.cnrAutoPlaced == true
 end
 
+function M.closeTarget(state, layout, name)
+  local entries = {}
+  for _, app in ipairs(layout.apps) do
+    if type(app) == "table" and app.appName == state.appName and not autoPlaced(app) then
+      entries[#entries + 1] = deepCopy(app)
+    end
+  end
+  return { layout = name, entries = entries }
+end
+
+local function takeMatchingEntry(entries, app)
+  for i, entry in ipairs(entries or {}) do
+    if same(entry, app) then
+      table.remove(entries, i)
+      return true
+    end
+  end
+  return false
+end
+
 local function finishCopy(operation, env, layout)
   local name = operation.layout
   if env.copyGone(name, operation.kind) then return true end
@@ -117,7 +137,7 @@ local function ownedCopy(group, name, persisted)
   return copy
 end
 
-local function removeApp(state, env, name, closeManually)
+local function removeApp(state, env, name, manualEntries)
   local group = state.group
   local exists = env.fileExists(name)
   local fresh
@@ -125,16 +145,17 @@ local function removeApp(state, env, name, closeManually)
     fresh = env.readLayout(name)
   else
     group.copies[name] = nil
-    if not closeManually then return true end
+    if not manualEntries or #manualEntries == 0 then return true end
     fresh = env.readOriginal(name)
   end
   if not fresh then return false end
   local copy = ownedCopy(group, name, fresh)
   local saved = env.savedPlacements
+  local unmatched = deepCopy(manualEntries)
   local removed, changed = false, false
   for i = #(fresh.apps or {}), 1, -1 do
     local app = fresh.apps[i]
-    if app.appName == state.appName and (closeManually or autoPlaced(app)) then
+    if app.appName == state.appName and (autoPlaced(app) or takeMatchingEntry(unmatched, app)) then
       if saved then
         local geometry = usablePlacement(app.placement, state.placement)
         if same(geometry, state.placement) then geometry = nil end
@@ -167,12 +188,12 @@ function M.retry(operation, env)
   if operation.kind ~= "remove" then
     return finishCopy(operation, env, env.readLayout(operation.layout))
   end
-  local ok, copy, changed = removeApp(operation.data, env, operation.layout, operation.closeManually)
+  local ok, copy, changed = removeApp(operation.data, env, operation.layout, operation.manualEntries)
   if changed then env.savePlacements() end
   return ok, copy
 end
 
-function M.leave(state, env, layouts, protected, closeLayout)
+function M.leave(state, env, layouts, protected, closeTarget)
   layouts = layouts or env.api.getAvailableLayouts()
   assert(type(layouts) == "table", "layout list unavailable")
   if not protected then
@@ -184,11 +205,11 @@ function M.leave(state, env, layouts, protected, closeLayout)
   for _, layout in ipairs(layouts) do
     local name = layout.filename
     if not protected or not protected[name] then
-      local closeManually = name == closeLayout
-      local ok, copy, saved = removeApp(state, env, name, closeManually)
+      local manualEntries = closeTarget and name == closeTarget.layout and closeTarget.entries or nil
+      local ok, copy, saved = removeApp(state, env, name, manualEntries)
       changed = changed or saved
       if not ok then
-        pending[#pending + 1] = { kind = "remove", layout = name, data = state, closeManually = closeManually }
+        pending[#pending + 1] = { kind = "remove", layout = name, data = state, manualEntries = manualEntries }
       elseif copy then
         pending[#pending + 1] = copy
       end

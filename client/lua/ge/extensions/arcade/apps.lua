@@ -110,8 +110,8 @@ local function keepPending(operations)
   for _, operation in ipairs(operations or {}) do pending[#pending + 1] = operation end
 end
 
-local function leaveApp(state, env, layouts, protected, closeLayout)
-  keepPending(placement.leave(state, env, layouts, protected, closeLayout))
+local function leaveApp(state, env, layouts, protected, closeTarget)
+  keepPending(placement.leave(state, env, layouts, protected, closeTarget))
 end
 
 local function tickApp(name)
@@ -129,13 +129,14 @@ local function tickApp(name)
   return ok and isPlaced == true
 end
 
-local function inLayout(env, appName)
+local function currentAppLayout(env, appName)
+  if not env then return end
   local current = env.api.getCurrentLayout()
-  if type(current) ~= "table" or not current.filename then return false end
+  if type(current) ~= "table" or not current.filename then return end
   local name = current.filename
   local layout
   if env.fileExists(name) then layout = env.readLayout(name) else layout = env.readOriginal(name) end
-  return placement.appIndex(layout, appName) ~= nil
+  if placement.appIndex(layout, appName) then return layout, name end
 end
 
 function M.placed()
@@ -146,8 +147,8 @@ function M.isOpen(name)
   local def = APPS[name]
   local env = def and placementEnv(name)
   if not env then return false end
-  local ok, open = pcall(inLayout, env, def.app)
-  return ok and open == true
+  local ok, layout = pcall(currentAppLayout, env, def.app)
+  return ok and layout ~= nil
 end
 
 function M.open(name)
@@ -163,15 +164,12 @@ function M.close(name)
   local def = APPS[name]
   if not def or def.sticky then return end
   local state = states[name]
-  if not state.active and not M.isOpen(name) then return end
   local env = placementEnv(name)
-  local closeLayout
-  if env then
-    local ok, current = pcall(env.api.getCurrentLayout)
-    if ok and type(current) == "table" then closeLayout = current.filename end
-  end
-  if not (env and env.api.getAvailableLayouts and pcall(leaveApp, state, env, nil, nil, closeLayout)) then
-    pending[#pending + 1] = { kind = "scan", layout = "list", data = state, closeLayout = closeLayout }
+  local ok, layout, filename = pcall(currentAppLayout, env, def.app)
+  local target = ok and layout and placement.closeTarget(state, layout, filename) or nil
+  if not state.active and not target then return end
+  if not (env and env.api.getAvailableLayouts and pcall(leaveApp, state, env, nil, nil, target)) then
+    pending[#pending + 1] = { kind = "scan", layout = "list", data = state, closeTarget = target }
   end
   state.active = false
 end
@@ -254,7 +252,7 @@ local function retryPending()
     local ok, done, copy
     if envOk and env and not failed[operation.layout] then
       if operation.kind == "scan" then
-        ok = pcall(leaveApp, state, env, nil, nil, operation.closeLayout)
+        ok = pcall(leaveApp, state, env, nil, nil, operation.closeTarget)
         done = ok
       else
         ok, done, copy = pcall(placement.retry, operation, env)
