@@ -50,7 +50,7 @@ function store.copy(src, dst)
   return true
 end
 
-function store.write(path, content)
+function store.write(path, content, expected)
   local tmp, backup = path .. ".tmp", path .. backupSuffix
   local function failed(err)
     os.remove(tmp)
@@ -59,8 +59,12 @@ function store.write(path, content)
   local written, err = writeBytes(tmp, content)
   if not written then return failed(err) end
 
-  local original, readErr, code = store.read(path)
+  local read, original, readErr, code = pcall(store.read, path)
+  if not read then return failed(tostring(original)) end
   if not original and code ~= 2 then return failed(readErr) end
+  if expected ~= nil and (original or false) ~= expected then
+    return failed("file changed before replacement")
+  end
   if original then
     local copied, copyErr = writeBytes(backup, original)
     if not copied then
@@ -76,28 +80,40 @@ function store.write(path, content)
     if backupCode ~= 2 then return failed(backupErr) end
   end
 
-  local removed, removeErr = FS.Remove(path)
-  if original and (removed == false or (removed == nil and removeErr ~= nil)) then
-    os.remove(backup)
-    return failed(removeErr or "remove failed")
-  end
-  local moved, moveErr = FS.Rename(tmp, path)
-  if not moved then
-    if original then
-      local restored, restoreErr = os.rename(backup, path)
-      if not restored then
-        return failed(string.format("%s; restore failed (%s), original kept at %s", moveErr or "rename failed", tostring(restoreErr), backup))
-      end
+  local function replaceFailed(err)
+    if not original then return failed(err) end
+    local inspected, current, inspectErr, inspectCode = pcall(store.read, path)
+    if inspected and current == original then
+      os.remove(backup)
+      return failed(err)
     end
-    return failed(moveErr or "rename failed")
+    if inspected and inspectCode == 2 then
+      local called, restored, restoreErr = pcall(os.rename, backup, path)
+      if called and restored then return failed(err) end
+      inspectErr = called and restoreErr or restored
+    elseif not inspected then
+      inspectErr = current
+    elseif current then
+      inspectErr = "path now contains different bytes"
+    end
+    return failed(string.format("%s; restore failed (%s), original kept at %s", err, tostring(inspectErr), backup))
   end
+
+  local removedCall, removed, removeErr = pcall(FS.Remove, path)
+  if not removedCall then return replaceFailed(tostring(removed)) end
+  if original and (removed == false or (removed == nil and removeErr ~= nil)) then
+    return replaceFailed(removeErr or "remove failed")
+  end
+  local movedCall, moved, moveErr = pcall(FS.Rename, tmp, path)
+  if not movedCall then return replaceFailed(tostring(moved)) end
+  if not moved then return replaceFailed(moveErr or "rename failed") end
   if original then os.remove(backup) end
   return true
 end
 
-function store.writeJson(path, value)
+function store.writeJson(path, value, expected)
   local ok, saved, err = pcall(function()
-    return store.write(path, Util.JsonPrettify(Util.JsonEncode(value)))
+    return store.write(path, Util.JsonPrettify(Util.JsonEncode(value)), expected)
   end)
   if not ok then return nil, tostring(saved) end
   return saved, err
@@ -114,11 +130,11 @@ local function readBackup(path)
   return store.read(backup)
 end
 
-local function copyBackup(backup, dest, bytes)
+function store.copyVerified(source, dest, bytes)
   local inspected, exists = pcall(FS.Exists, dest)
   if not inspected then return nil, tostring(exists) end
   if exists then return nil, "destination exists" end
-  local ok, copied, err = pcall(FS.Copy, backup, dest)
+  local ok, copied, err = pcall(FS.Copy, source, dest)
   if not ok then return nil, tostring(copied) end
   if not copied then return nil, err or "copy failed" end
   if store.read(dest) ~= bytes then return nil, "destination does not contain the backup bytes" end
@@ -132,7 +148,7 @@ function store.archiveSavingBackup(path, aside)
   if not bytes then return nil, backup .. ": " .. tostring(err) end
   local archive = aside .. backupSuffix
   if store.read(archive) ~= bytes then
-    local copied, copyErr = copyBackup(backup, archive, bytes)
+    local copied, copyErr = store.copyVerified(backup, archive, bytes)
     if not copied then return nil, backup .. ": " .. tostring(copyErr) end
   end
   local removed, removeErr = os.remove(backup)
@@ -154,7 +170,7 @@ local function restoreMissing(path, log)
       err = "backup is not valid JSON"
     else
       local copied
-      copied, err = copyBackup(backup, path, bytes)
+      copied, err = store.copyVerified(backup, path, bytes)
       if copied then
         log("restored " .. path .. " from " .. backup)
         local removed, removeErr = os.remove(backup)

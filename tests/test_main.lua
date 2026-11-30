@@ -2212,7 +2212,7 @@ end
 
 for _, bytes in ipairs({
   '{ broken JSON\r\n', '', '{"stations":true}', '{"stations":{}}',
-  '{"stations":{"depot":{"x":4,"y":5,"z":6}}}', '{"other":[]}',
+  '{"stations":{"":true}}', '{"stations":{"depot":{"x":4,"y":5,"z":6}}}', '{"other":[]}',
   '{"stations":{},"nested":{"stations":[]},"text":"station list: []"}',
 }) do
   test("station discovery backs up invalid station data " .. string.format("%q", bytes), function()
@@ -2224,7 +2224,7 @@ for _, bytes in ipairs({
     env.call("cnr_stations", 1, stationReport)
     local saved = decodeJson(readFileAt(path))
     local previous, backup = readFileAt(prefix), readFileAt(prefix .. "-2")
-    local logged = env.logHas("west_coast_usa.json.corrupt-1700000000-2")
+    local logged = env.logHas("kept a copy of station data as west_coast_usa.json.corrupt-1700000000-2")
     env.cleanup()
     assertEq(previous, "previous backup")
     assertEq(backup, bytes)
@@ -2272,10 +2272,10 @@ end)
 test("station discovery preserves the original when the corrupt backup fails", function()
   local bytes = '{"stations":false}'
   local env, path = bootWithStations(bytes)
-  local rename = FS.Rename
-  FS.Rename = function(from, to)
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
     if to:find(".corrupt-", 1, true) then return false, "backup denied" end
-    return rename(from, to)
+    return copy(from, to)
   end
   env.call("cnr_stations", 1, stationReport)
   local saved = readFileAt(path)
@@ -2286,6 +2286,117 @@ test("station discovery preserves the original when the corrupt backup fails", f
   assertEq(logged, true)
   assertEq(stations, 1)
 end)
+
+test("station discovery leaves a competing backup and the original in place", function()
+  local bytes = '{"stations":false}'
+  local env, path = bootWithStations(bytes)
+  local backup = path .. ".corrupt-1700000000"
+  local rename, copy = FS.Rename, FS.Copy
+  local function competingCopy(op, from, to)
+    if to == backup then
+      local f = assert(io.open(to, "wb"))
+      assert(f:write("competing backup"))
+      assert(f:close())
+    end
+    return op(from, to)
+  end
+  FS.Rename = function(from, to) return competingCopy(rename, from, to) end
+  FS.Copy = function(from, to) return competingCopy(copy, from, to) end
+  env.call("cnr_stations", 1, stationReport)
+  local primary, competing = readFileAt(path), readFileAt(backup)
+  env.cleanup()
+  assertEq(competing, "competing backup")
+  assertEq(primary, bytes)
+end)
+
+test("station discovery checks the archived bytes before replacement", function()
+  local bytes = '{"stations":false}'
+  local env, path = bootWithStations(bytes)
+  FS.Copy = function(_, to)
+    local f = assert(io.open(to, "wb"))
+    assert(f:write("different bytes"))
+    assert(f:close())
+    return true
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local primary = readFileAt(path)
+  env.cleanup()
+  assertEq(primary, bytes)
+end)
+
+test("station discovery keeps a primary changed during backup", function()
+  local env, path = bootWithStations('{"stations":false}')
+  local copy = FS.Copy
+  local edited = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  FS.Copy = function(from, to)
+    local ok, err = copy(from, to)
+    if ok then
+      local f = assert(io.open(from, "wb"))
+      assert(f:write(edited))
+      assert(f:close())
+    end
+    return ok, err
+  end
+  env.call("cnr_stations", 1, stationReport)
+  local primary = readFileAt(path)
+  env.cleanup()
+  assertEq(primary, edited)
+end)
+
+test("station startup and discovery contain a thrown read error", function()
+  local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  local env, path = bootWithStations(bytes)
+  local open = io.open
+  io.open = function(name, mode)
+    if name == path and mode == "rb" then error("injected read exception") end
+    return open(name, mode)
+  end
+  local booted, bootErr = pcall(env.reload)
+  local reported, reportErr = pcall(env.call, "cnr_stations", 1, stationReport)
+  io.open = open
+  local saved = readFileAt(path)
+  local logged = env.logHas("injected read exception")
+  env.cleanup()
+  assert(booted, bootErr)
+  assert(reported, reportErr)
+  assertEq(saved, bytes)
+  assertEq(logged, true)
+end)
+
+for _, canRestore in ipairs({true, false}) do
+  test("last-station removal preserves original bytes on a thrown rename, restore=" .. tostring(canRestore), function()
+    local bytes = '{"stations":[{"x":0,"y":0,"z":0}]}\r\n'
+    local env, path = bootWithStations(bytes)
+    local rename, restore = FS.Rename, os.rename
+    FS.Rename = function(from, to)
+      if to == path then error("injected rename exception") end
+      return rename(from, to)
+    end
+    os.rename = function(from, to)
+      if to == path and not canRestore then error("injected restore exception") end
+      return restore(from, to)
+    end
+    env.positions[1] = 0
+    local called, err = pcall(env.call, "cnr_panel", 1, '{"action":"station","op":"remove"}')
+    os.rename = restore
+    local saved, backup = readFileAt(path), readFileAt(path .. ".saving-backup")
+    local count = panelOf(env).stationCount
+    local logged = env.logHas("injected rename exception")
+    local backupLogged = env.logHas("original kept at " .. path .. ".saving-backup")
+    env.cleanup()
+    assert(called, err)
+    assertEq(count, 1)
+    assertEq(logged, true)
+    if canRestore then
+      assertEq(saved, bytes)
+      assertEq(backup, nil)
+    else
+      assertEq(saved, nil)
+      assertEq(backup, bytes)
+      assertEq(backupLogged, true)
+    end
+  end)
+end
 
 test("station discovery leaves an unreadable station file in place", function()
   local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'

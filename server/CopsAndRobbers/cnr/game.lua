@@ -599,53 +599,40 @@ function M.new(ctx)
 
   local function stationsPath() return ctx.dataDir .. "stations/" .. game.mapName .. ".json" end
 
-  local function decodeStationList(bytes)
-    local ok, decoded = pcall(Util.JsonDecode, bytes)
-    local stations = ok and type(decoded) == "table" and decoded.stations
-    if type(stations) ~= "table" then return nil end
-    local firstKey = next(stations)
-    if firstKey ~= nil then
-      return type(firstKey) == "number" and stations or nil
-    end
-
-    local parts, start, pos, quoted = {}, 1, 1, false
-    while true do
-      local at = bytes:find('["\\%[]', pos)
-      if not at then break end
-      local char = bytes:sub(at, at)
-      pos = at + 1
-      if char == '"' then
-        quoted = not quoted
-      elseif quoted and char == "\\" then
-        pos = pos + 1
-      elseif not quoted and char == "[" then
-        local empty = bytes:match("^%[%s*%]", at)
-        parts[#parts + 1] = bytes:sub(start, at) .. (empty and "true" or "true,")
-        start = pos
-      end
-    end
-    if #parts == 0 then return nil end
-    parts[#parts + 1] = bytes:sub(start)
-    local marked, value = pcall(Util.JsonDecode, table.concat(parts))
-    if marked and type(value) == "table" and type(value.stations) == "table"
-        and value.stations[1] == true then return stations end
+  local function readStationFile(path)
+    local ok, bytes, err, code = pcall(ctx.store.read, path)
+    if not ok then return nil, tostring(bytes) end
+    return bytes, err, code
   end
 
-  local function backupBrokenStations(path)
+  local function decodeStationList(bytes)
+    local ok, decoded = pcall(Util.JsonDecode, bytes)
+    if not ok or type(decoded) ~= "table" or type(decoded.stations) ~= "table" then return nil end
+    local diffOk, changes = pcall(function()
+      return Util.JsonDecode(Util.JsonDiff('{"stations":[]}', bytes))
+    end)
+    if not diffOk or type(changes) ~= "table" then return nil end
+    for _, change in ipairs(changes) do
+      if change.path == "" or change.path == "/stations" then return nil end
+    end
+    return decoded.stations
+  end
+
+  local function backupBrokenStations(path, bytes)
     local prefix = path .. ".corrupt-" .. ctx.clock.unixTime()
     local dest, index = prefix, 1
     while FS.Exists(dest) do
       index = index + 1
       dest = prefix .. "-" .. index
     end
-    local ok, err = ctx.store.copy(path, dest)
+    local ok, err = ctx.store.copyVerified(path, dest, bytes)
     if not ok then return nil, err end
-    log("kept a copy of invalid station data as " .. dest:match("[^/\\]+$"))
+    log("kept a copy of station data as " .. dest:match("[^/\\]+$"))
     return true
   end
 
   function game:loadStations()
-    local bytes, err, code = ctx.store.read(stationsPath())
+    local bytes, err, code = readStationFile(stationsPath())
     if not bytes and code ~= 2 then
       log("could not read station data for " .. game.mapName .. ": " .. tostring(err))
     end
@@ -662,19 +649,21 @@ function M.new(ctx)
 
   function game:saveStations(updated)
     local path = stationsPath()
-    local bytes, readErr, code = ctx.store.read(path)
+    local bytes, readErr, code = readStationFile(path)
     if not bytes and code ~= 2 then return saveError(path, tostring(readErr)) end
     if bytes and not decodeStationList(bytes) then
-      local called, backedUp, backupErr = pcall(backupBrokenStations, path)
+      local called, backedUp, backupErr = pcall(backupBrokenStations, path, bytes)
       if not called or not backedUp then
-        return saveError(path, "could not back up invalid station data: " .. tostring(backupErr or backedUp))
+        return saveError(path, "could not back up station data: " .. tostring(backupErr or backedUp))
       end
     end
     local ok, err
     if #updated == 0 then
-      ok, err = ctx.store.write(path, '{"stations":[]}\n')
+      local called
+      called, ok, err = pcall(ctx.store.write, path, '{"stations":[]}\n', bytes or false)
+      if not called then return saveError(path, tostring(ok)) end
     else
-      ok, err = ctx.store.writeJson(path, { stations = updated })
+      ok, err = ctx.store.writeJson(path, { stations = updated }, bytes or false)
     end
     if not ok then return saveError(path, err) end
     game.stations = updated

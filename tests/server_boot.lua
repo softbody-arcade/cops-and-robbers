@@ -16,7 +16,7 @@ local function encode(v, canonical)
   return tostring(v)
 end
 
-function decodeJson(str)
+function decodeJson(str, kinds, beammpKeys)
   local pos = 1
   local function ws() pos = str:find("%S", pos) or #str + 1 end
   local value
@@ -38,6 +38,7 @@ function decodeJson(str)
     local c = str:sub(pos, pos)
     if c == "{" then
       local t = {}
+      if kinds then kinds[t] = "object" end
       pos = pos + 1; ws()
       if str:sub(pos, pos) == "}" then pos = pos + 1 return t end
       while true do
@@ -47,6 +48,7 @@ function decodeJson(str)
         ws()
         if str:sub(pos, pos) ~= ":" then error("bad json") end
         pos = pos + 1
+        if beammpKeys and k == "" then k = #t + 1 end
         t[k] = value()
         ws()
         local d = str:sub(pos, pos)
@@ -56,6 +58,7 @@ function decodeJson(str)
       end
     elseif c == "[" then
       local t = {}
+      if kinds then kinds[t] = "array" end
       pos = pos + 1; ws()
       if str:sub(pos, pos) == "]" then pos = pos + 1 return t end
       while true do
@@ -153,7 +156,17 @@ local function fakes(env, opts)
   }
   _G.Util = {
     JsonEncode = encode,
-    JsonDecode = function(s) return decodeJson(s) end,
+    JsonDecode = function(s) return decodeJson(s, nil, true) end,
+    JsonDiff = function(before, after)
+      assert(before == '{"stations":[]}')
+      local kinds = {}
+      local document = decodeJson(after, kinds)
+      if kinds[document] ~= "object" then return '[{"op":"replace","path":""}]' end
+      if document.stations == nil then return '[{"op":"remove","path":"/stations"}]' end
+      if kinds[document.stations] ~= "array" then return '[{"op":"replace","path":"/stations"}]' end
+      if #document.stations > 0 then return '[{"op":"add","path":"/stations/-"}]' end
+      return '[]'
+    end,
     JsonPrettify = function(s) return s end,
   }
   _G.FS = {
@@ -177,6 +190,20 @@ local function fakes(env, opts)
       recordOp("fs write " .. b .. " " .. content)
       if opts.renameFails and a:find("leaderboard.json$") then return false, "denied" end
       return os.rename(a, b) ~= nil
+    end,
+    Copy = function(from, to)
+      if FS.Exists(to) then return false, "File exists" end
+      local src, err = io.open(from, "rb")
+      if not src then return false, err end
+      local bytes, readErr = src:read("*a")
+      src:close()
+      if not bytes then return false, readErr end
+      local dest, openErr = io.open(to, "wb")
+      if not dest then return false, openErr end
+      local written, writeErr = dest:write(bytes)
+      local closed, closeErr = dest:close()
+      if not written or not closed then return false, writeErr or closeErr end
+      return true, ""
     end,
     Exists = function(p)
       local f = io.open(p)
