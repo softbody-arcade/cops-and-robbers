@@ -67,6 +67,24 @@ test("traffic cleanup still protects the own car", function()
   assertEq(env.objects[id], env.veh)
 end)
 
+test("traffic cleanup protects the seated car without MPVehicleGE", function()
+  local env = bootClient()
+  local id = env.veh:getID()
+  env.gameTraffic[id] = { isAi = true }
+  local removed, writes = recordCleanup(env.veh)
+  local mp = MPVehicleGE
+  MPVehicleGE = nil
+  local ok, err = pcall(require("copsAndRobbers/traffic").removeOwn)
+  MPVehicleGE = mp
+  assert(ok, err)
+  assertEq(#removed, 1)
+  assertEq(removed[1], id)
+  assertEq(#writes, 1)
+  assertEq(writes[1].name, "isTraffic")
+  assertEq(env.trafficDeletes, 1)
+  assertEq(env.objects[id], env.veh)
+end)
+
 local function clearingRound(time)
   local env = bootClient()
   env.fire("cnr_roundSetup", {

@@ -98,7 +98,8 @@ end
 local function deleteTraffic()
   local gt = gameplay_traffic
   if not gt or not gt.deleteVehicles then return end
-  local own = getPlayerVehicle and game.ownVehicle()
+  local own = getPlayerVehicle and getPlayerVehicle(0)
+  if own and MPVehicleGE and MPVehicleGE.isOwn and not MPVehicleGE.isOwn(own:getID()) then own = nil end
   if own then
     if gt.removeTraffic then pcall(gt.removeTraffic, own:getID()) end
     if own.setDynDataFieldbyName then pcall(own.setDynDataFieldbyName, own, "isTraffic", 0, "") end
