@@ -8,6 +8,41 @@ local function setMode(ctx, mode, id)
   ctx.send("cnr_panel", {action = "settings", id = id, values = {carMode = mode}})
 end
 
+local function idle(panel)
+  return panel and panel.phase == "idle" and not panel.autoNext
+end
+
+local function samePractice(s)
+  local panel, case = s.panel, s.case
+  return panel and panel.test == true and panel.runner == s.nick and panel.evolving == case.evolving
+end
+
+local function canStop(s)
+  local case, panel = s.case, s.panel
+  return case and case.owned and not case.stopping and samePractice(s)
+    and (panel.phase == "prep" or panel.phase == "applying" or panel.phase == "ready")
+end
+
+local function reject(case, reason)
+  case.starting, case.owned, case.conflict = nil, nil, reason
+end
+
+local function updateOwnership(s)
+  local case, panel = s.case, s.panel
+  if not case or not panel then return end
+  if case.owned and not case.stopping and not canStop(s) then
+    reject(case, "Practice panel state changed")
+  elseif case.starting then
+    local phase = panel.phase
+    if panel.autoNext or (phase ~= "idle"
+        and (not samePractice(s) or (phase ~= "picking" and phase ~= "prep"))) then
+      reject(case, "another round is active")
+    elseif case.setup and phase == "prep" then
+      case.starting, case.owned = nil, true
+    end
+  end
+end
+
 local function seat(pid)
   local car = be:getPlayerVehicle(0)
   local id = car and car:getID()
@@ -55,19 +90,20 @@ local function attach(ctx)
   local function onSend(event, payload, ...)
     local case = s.observing
     if event ~= "cnr_myVehicle" or not case then return sender(event, payload, ...) end
-    local result = sender(event, payload, ...)
     local ok, data = pcall(jsonDecode, payload)
     if ok and type(data) == "table" then
       local seated, current = pcall(seat, s.pid)
       if not seated then current = nil end
       local vid, rebuild = tonumber(data.vid), tonumber(data.rebuild)
-      record(ctx, case, string.format("cnr_myVehicle gameId=%s vid=%s rebuild=%s",
-        tostring(current and current.id), tostring(vid), tostring(rebuild)))
-      if case.actionSeen and current and vid == current.vid and rebuild == case.rebuild then
-        case.sent = true
+      record(ctx, case, string.format("cnr_myVehicle send attempted vid=%s rebuild=%s, seat %s",
+        tostring(vid), tostring(data.rebuild), describe(current)))
+      local matchesAction = (case.name == "repaint" and data.rebuild == nil)
+        or (case.name == "rebuild" and rebuild == case.rebuild)
+      if case.actionSeen and not case.conflict and vid and vid >= 0 and vid % 1 == 0 and matchesAction then
+        case.sendAttempted = true
       end
     end
-    return result
+    return sender(event, payload, ...)
   end
   s.detach = function()
     if TriggerServerEvent == onSend then TriggerServerEvent = sender end
@@ -110,10 +146,24 @@ local function cleanup(ctx)
   end
   undo("observing", function() flush(ctx, s.observing) end)
   undo("detach", function() s.detach() end)
-  undo("round", function() command(ctx, "stop") end)
-  undo("changedColour", function() restoreColour(ctx) end)
-  undo("changedMode", function() setMode(ctx, s.originalMode, "cnr28-cleanup-mode") end)
-  undo("changedSitOut", function() copsAndRobbers.ui({action = "sitOut", on = true}) end)
+  local restoring = idle(s.panel)
+  if canStop(s) then
+    local ok, err = pcall(command, ctx, "stop")
+    if ok then
+      s.case.stopping, restoring = true, true
+    else
+      ctx.fail("cleanup stop", tostring(err))
+    end
+  end
+  if restoring then
+    undo("changedColour", function() restoreColour(ctx) end)
+    undo("changedMode", function() setMode(ctx, s.originalMode, "cnr28-cleanup-mode") end)
+    undo("changedSitOut", function() copsAndRobbers.ui({action = "sitOut", on = true}) end)
+  else
+    if s.changedColour then ctx.note("Restore saved colour when idle to " .. (s.originalColour ~= "" and s.originalColour or "empty")) end
+    if s.changedMode then ctx.note("Restore host car mode when idle to " .. s.originalMode) end
+    if s.changedSitOut then ctx.note("Restore host sit-out when idle to true") end
+  end
   undo("openedPanel", function() ctx.send("cnr_panel", {action = "close"}) end)
 end
 
@@ -130,14 +180,37 @@ return function()
     assert(pid and pid >= 0, "BeamMP player ID unavailable")
     s.pid, s.nick = tostring(pid), MPConfig.getNickname()
     s.replies = {}
-    ctx.listen("cnr_panelState", function(data) s.panel = data end)
-    ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
+    ctx.listen("cnr_panelState", function(data)
+      s.panel = data
+      updateOwnership(s)
+    end)
+    ctx.listen("cnr_panelReply", function(data)
+      if data.id then s.replies[data.id] = data end
+      local case = s.case
+      if case and (case.starting or (case.owned and not case.before and not case.stopping))
+          and not data.id and data.tone == "warn" then
+        reject(case, tostring(data.text or "Practice start refused"))
+      end
+    end)
+    ctx.listen("cnr_roundEnd", function()
+      local case = s.case
+      if case and not case.stopping and (case.starting or case.owned) then reject(case, "Practice ended") end
+    end)
     ctx.listen("cnr_sitOut", function(data) s.sitOut = data.on end)
     ctx.listen("cnr_myColor", function(data) s.colourReply = data end)
     ctx.listen("cnr_roundSetup", function(data)
       local case = s.case
-      if case and data.practice == true and data.role == "runner" and data.phase == "prep" then
-        case.setup, case.keys = data, nil
+      if not case then return end
+      if (case.owned and not case.stopping) or (case.starting and case.setup) then
+        reject(case, "received a replacement round setup")
+      elseif case.starting then
+        if data.practice ~= true or data.role ~= "runner" or data.phase ~= "prep"
+            or tostring(data.runnerId) ~= s.pid or (data.evolving == true) ~= case.evolving then
+          reject(case, "round setup does not match the requested Practice")
+        else
+          case.setup, case.keys = data, nil
+          updateOwnership(s)
+        end
       end
     end)
     ctx.listen("cnr_roundCars", function(data)
@@ -155,7 +228,7 @@ return function()
       local case = s.observing
       if case and case.name == "rebuild" and type(data.rebuild) == "number" then
         case.actionSeen, case.rebuild = true, data.rebuild
-        case.sent = false
+        case.sendAttempted = false
         record(ctx, case, "received cnr_rebuild rebuild=" .. data.rebuild)
       end
     end)
@@ -164,7 +237,7 @@ return function()
   end, function(ctx)
     local s = ctx.state
     if not s.panel then return end
-    assert(s.panel.phase == "idle" and not s.panel.autoNext, "host must be idle with no scheduled round")
+    assert(idle(s.panel), "host must be idle with no scheduled round")
     s.originalMode = assert(s.panel.settings.carMode, "host car mode unavailable")
     s.originalColour = savedColour()
     s.testColour = s.originalColour == "#d126fe" and "#19c5fa" or "#d126fe"
@@ -184,8 +257,8 @@ return function()
     local id = "cnr28-" .. name
     add(name .. " / select car mode", 15, "Select " .. mode .. " cars and wait for the host settings readback.", function(ctx)
       local s = ctx.state
-      assert(s.panel.phase == "idle", "wait for the previous Practice round to stop")
-      local case = {name = name, rows = {}, destroyed = 0}
+      assert(idle(s.panel), "host must be idle with no scheduled round")
+      local case = {name = name, evolving = mode == "evolving", rows = {}, destroyed = 0}
       s.case = case
       if mode == "evolving" and not s.panel.build then
         case.unavailable = "an existing evolving build is required"
@@ -205,13 +278,15 @@ return function()
     add(name .. " / acknowledged prep car", 90, "Start a fresh Practice round and wait for the server to publish the seated runner's car.", function(ctx)
       local s = ctx.state
       if s.case.unavailable then return end
-      s.round = true
+      assert(idle(s.panel), "host became busy before Practice start")
+      s.case.starting = true
       command(ctx, "test runner")
     end, function(ctx)
       local s = ctx.state
       local case, p = s.case, s.panel
       if case.unavailable then return true end
-      if not case.setup or not case.keys or p.phase ~= "prep" or not p.test or p.evolving ~= (mode == "evolving") then return end
+      assert(not case.conflict, case.conflict)
+      if not case.owned or not case.keys or p.phase ~= "prep" then return end
       local car = seat(s.pid)
       if not car then return end
       for _, key in ipairs(case.keys) do
@@ -227,7 +302,7 @@ return function()
       local s = ctx.state
       local case, p, current = s.case, s.panel, seat(s.pid)
       if case.unavailable or not case.before then return end
-      if p.phase ~= "prep" or not current or current.id ~= case.before.id or current.key ~= case.before.key then
+      if not canStop(s) or p.phase ~= "prep" or not current or current.id ~= case.before.id or current.key ~= case.before.key then
         case.unavailable = "the acknowledged prep car changed before the action"
         return
       end
@@ -253,25 +328,39 @@ return function()
       record(ctx, case, detail)
       s.observing = nil
       flush(ctx, case)
-      ctx.check(name, case.sent == true and colourOK == true,
-        detail .. (case.sent and ", matching placement sent; check the server log" or ", no matching placement send observed")
+      ctx.check(name, case.sendAttempted == true and colourOK == true and not case.conflict,
+        detail .. (case.sendAttempted and ", matching placement send attempted, confirm acknowledgement in server log"
+          or ", no matching placement send attempt observed")
+          .. (case.conflict and ", " .. case.conflict or "")
           .. (colourOK and "" or ", colour save unconfirmed"))
       return true
     end)
 
-    add(name .. " / stop practice", 25, "Stop this Practice round and wait for a fresh idle panel state.", function(ctx)
+    add(name .. " / stop practice", 25, "Refresh host state before stopping the confirmed Practice and wait for idle.", function(ctx)
       local s = ctx.state
-      if not s.round then return end
-      s.panelBeforeStop = s.panel
-      command(ctx, "stop")
+      assert(not s.case.conflict, s.case.conflict)
+      if not canStop(s) then
+        assert(idle(s.panel), "no owned Practice to stop")
+        return
+      end
+      s.case.stopCheck = s.panel
       ctx.send("cnr_panel", {action = "open"})
     end, function(ctx)
       local s = ctx.state
-      if not s.round then return true end
-      if s.panel ~= s.panelBeforeStop and s.panel.phase == "idle" then
-        s.round = nil
-        return true
+      local case = s.case
+      if not case.stopCheck then return true end
+      if s.panel == case.stopCheck then return end
+      if case.stopping then
+        if idle(s.panel) then
+          case.owned = nil
+          return true
+        end
+        assert(samePractice(s), "another round replaced Practice while stopping")
+        return
       end
+      assert(canStop(s), case.conflict or "no owned Practice to stop")
+      case.stopping, case.stopCheck = true, s.panel
+      command(ctx, "stop")
     end, true)
   end
 

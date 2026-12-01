@@ -221,16 +221,20 @@ for _, name in ipairs(suiteNames) do
   end
 end
 
-for _, repaintSends in ipairs({false, true}) do
+local function replayCnr28(scenario)
+  local repaintSends = scenario ~= "no-repaint"
   local env = setmetatable({}, {__index = _G})
   local listeners, sent, notes, results = {}, {}, {}, {}
   local gameId, vid = 12, 4
   local function event(name, data)
     if listeners[name] then listeners[name](data) end
   end
-  local function send(name, data) sent[#sent + 1] = {name, data} end
-  local function panel(phase, mode)
-    event("cnr_panelState", {phase = phase, test = phase ~= "idle", settings = {carMode = mode},
+  local function send(name, data)
+    sent[#sent + 1] = {name, data}
+    if name == "cnr_myVehicle" then return false end
+  end
+  local function panel(phase, mode, runner)
+    event("cnr_panelState", {phase = phase, test = phase ~= "idle", runner = runner or "Host", settings = {carMode = mode},
       evolving = mode == "evolving", build = {label = "fixture"}})
   end
   local hud = {
@@ -253,7 +257,7 @@ for _, repaintSends in ipairs({false, true}) do
       assert(id == gameId)
       return {serverVehicleString = "7-" .. vid}
     end}
-  env.be = {getPlayerVehicle = function() return {getID = function() return gameId end} end}
+  env.be = {getPlayerVehicle = function() return gameId and {getID = function() return gameId end} end}
   env.copsAndRobbers = {ui = function(data)
     if data.action == "color" then send("cnr_color", data)
     elseif data.action == "sitOut" then send("cnr_sitOut", data)
@@ -276,6 +280,13 @@ for _, repaintSends in ipairs({false, true}) do
     end
     error(name)
   end
+  local function countCommand(text)
+    local count = 0
+    for _, packet in ipairs(sent) do
+      if packet[1] == "cnr_panel" and packet[2].text == text then count = count + 1 end
+    end
+    return count
+  end
   local preflight = start("Open host panel")
   panel("idle", "random")
   assert(preflight.poll(ctx))
@@ -285,11 +296,35 @@ for _, repaintSends in ipairs({false, true}) do
   assert(participant.poll(ctx))
 
   assert(start("repaint / select car mode").poll(ctx))
+  if scenario == "before-start" then
+    panel("prep", "random", "Other host")
+    assert(not pcall(start, "repaint / acknowledged prep car") and countCommand("test runner") == 0,
+      "check for a conflict again before starting Practice")
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0)
+    return
+  end
   local prep = start("repaint / acknowledged prep car")
+  if scenario == "rejected" then
+    event("cnr_panelReply", {tone = "warn", text = "A round is already running"})
+    event("cnr_roundSetup", {phase = "prep", role = "runner", runnerId = 7, practice = true})
+    panel("prep", "random")
+    local ok, verdict = pcall(prep.poll, ctx)
+    assert(not ok or verdict == "abort", "reject a refused start")
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "a rejected Practice request never owns the other round")
+    return
+  end
+  if scenario == "waiting-cleanup" then
+    panel("prep", "random", "Other host")
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "an unconfirmed Practice request cannot stop the other round")
+    return
+  end
   panel("prep", "random")
   event("cnr_roundCars", {keys = {"7-4"}})
   assert(not prep.poll(ctx), "registration from before setup is stale")
-  event("cnr_roundSetup", {phase = "prep", role = "runner", practice = true})
+  event("cnr_roundSetup", {phase = "prep", role = "runner", runnerId = 7, practice = true})
   env.TriggerServerEvent("cnr_myVehicle", {vid = 4})
   assert(not prep.poll(ctx), "a client send alone does not establish server acknowledgement")
   event("cnr_roundCars", {keys = {"8-4", "7-5"}})
@@ -304,7 +339,9 @@ for _, repaintSends in ipairs({false, true}) do
   event("cnr_myColor", {hex = color})
   event("cnr_paint", {color = {hex = color}})
   if repaintSends then
+    gameId = nil
     env.TriggerServerEvent("cnr_myVehicle", {vid = 4})
+    gameId = 12
     env.arcadePlaytest.onVehicleDestroyed(12)
     env.arcadePlaytest.onVehicleDestroyed(99)
   end
@@ -314,8 +351,29 @@ for _, repaintSends in ipairs({false, true}) do
   assert(evidence:find("onVehicleDestroyed gameId=12", 1, true))
   assert(evidence:find("destruction callbacks for initial ID=" .. (repaintSends and 2 or 1), 1, true),
     "count late destruction of the reused ID and exclude unrelated IDs")
+  if scenario == "superseded-cleanup" or scenario == "replacement-setup" then
+    if scenario == "superseded-cleanup" then event("cnr_roundEnd", {reason = "cancelled"}) end
+    event("cnr_roundSetup", {phase = "prep", role = "runner", runnerId = 7, practice = true})
+    panel("prep", "random")
+    local pending = #sent
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "cleanup cannot stop a later Practice by the same runner")
+    assert(#sent == pending + 1, "leave the later round's colour and settings alone")
+    assert(sent[#sent][2].action == "close", "cleanup still releases its panel subscription")
+    return
+  end
   local stop = start("repaint / stop practice")
-  assert(not stop.poll(ctx), "wait for idle after stop")
+  assert(countCommand("stop") == 0 and not stop.poll(ctx), "request a fresh panel state before stopping")
+  if scenario == "superseded-stop" then
+    panel("prep", "random", "Other host")
+    local ok, verdict = pcall(stop.poll, ctx)
+    assert(not ok or verdict == "abort", "reject a superseded Practice during the stop refresh")
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "neither stop path can stop the other session")
+    return
+  end
+  panel("prep", "random")
+  assert(not stop.poll(ctx) and countCommand("stop") == 1, "stop the confirmed Practice and wait for idle")
   panel("idle", "random")
   assert(stop.poll(ctx))
   local restore = start("Restore saved colour")
@@ -334,7 +392,7 @@ for _, repaintSends in ipairs({false, true}) do
   prep = start("rebuild / acknowledged prep car")
   gameId, vid = 14, 6
   panel("prep", "evolving")
-  event("cnr_roundSetup", {phase = "prep", role = "runner", practice = true, evolving = true})
+  event("cnr_roundSetup", {phase = "prep", role = "runner", runnerId = 7, practice = true, evolving = true})
   event("cnr_roundCars", {keys = {"7-6"}})
   assert(prep.poll(ctx))
   local rebuild = start("rebuild / observe replacement")
@@ -343,16 +401,27 @@ for _, repaintSends in ipairs({false, true}) do
   env.TriggerServerEvent("cnr_myVehicle", {vid = 6, rebuild = 7})
   assert(not rebuild.poll(ctx), "keep observing while waiting for the matching rebuild")
   env.arcadePlaytest.onVehicleDestroyed(14)
-  gameId, vid = 15, 9
-  env.TriggerServerEvent("cnr_myVehicle", {vid = 9, rebuild = 8})
+  if scenario ~= "wrong-rebuild" then
+    gameId, vid = nil, 9
+    assert(env.TriggerServerEvent("cnr_myVehicle", {vid = 9, rebuild = 8}) == false)
+    gameId = 15
+  end
   elapsed = 10
-  assert(rebuild.poll(ctx) and results.rebuild == true)
-  assert(table.concat(notes, "\n"):find("cnr_myVehicle gameId=15 vid=9 rebuild=8", 1, true))
+  assert(rebuild.poll(ctx) and results.rebuild == (scenario ~= "wrong-rebuild"))
+  if scenario ~= "wrong-rebuild" then
+    assert(table.concat(notes, "\n"):find("cnr_myVehicle send attempted vid=9 rebuild=8, seat no owned seated car", 1, true))
+  end
   suite.cleanup(ctx)
+  assert(countCommand("stop") == 2, "cleanup stops the confirmed Practice")
   assert(env.TriggerServerEvent == send and env.arcadePlaytest.onVehicleDestroyed == nil, "detach observations")
   assert(sent[#sent - 2][2].values.carMode == "random", "restore host car mode")
   assert(sent[#sent - 1][2].on == true, "restore host sit-out")
   assert(sent[#sent][2].action == "close", "close a probe-owned panel subscription")
+end
+
+for _, scenario in ipairs({"success", "no-repaint", "wrong-rebuild", "rejected", "before-start",
+  "waiting-cleanup", "superseded-stop", "superseded-cleanup", "replacement-setup"}) do
+  replayCnr28(scenario)
 end
 
 do
