@@ -345,11 +345,6 @@ assert(missingPrompt.poll(promptCtx) and notedPrompt and not skippedPrompt, "a p
 game.be.getPlayerVehicle = function() return nil end
 missingPrompt.enter(promptCtx)
 assert(not missingPrompt.poll(promptCtx), "wait for an answer when the car is missing")
-local deleted = {}
-game.be = {getObjectByID = function(_, id) return {getID = function() return id end, delete = function() deleted[id] = true end} end}
-steps.cleanup({state = {spawnedTruckId = 51, spawnedTrailerId = 52, spareId = 53}, fail = function(_, why) error(why) end})
-assert(deleted[51] and deleted[52] and deleted[53], "cleanup must delete all spawned rig vehicles")
-
 local vector = {}
 vector.__index = vector
 function vector.__add(a, b) return setmetatable({x = a.x + b.x, y = a.y + b.y, z = a.z + b.z}, vector) end
@@ -364,6 +359,14 @@ local rotDirections, placement, spawned = {}, nil, {}
 game.quatFromDir = function(d) rotDirections[#rotDirections + 1] = d return {x = d.x, y = d.y, z = d.z, w = 1} end
 local position, direction = game.vec3(0, 0, 2), game.vec3(0, 1, 0)
 local player = {getPosition = function() return position end, getDirectionVector = function() return direction end}
+-- spectator.park copies each managed config, and restore passes it to spawnNewVehicle.
+local configs = {}
+for _, id in ipairs({101, 102, 103, 53, 501, 502}) do configs[id] = {config = {}} end
+game.core_vehicle_manager = {getVehicleData = function(id) return configs[id] end}
+game.Engine = {generateUUID = function() return "fixture-run" end}
+local function allOwned() return true end
+game.MPVehicleGE = {isOwn = allOwned}
+
 local truck = {getID = function() return 101 end, getPosition = function() return game.vec3(15, 0, 2) end, getDirectionVector = function() return direction end}
 local trailer = {getID = function() return 102 end, setPositionRotation = function(_, ...) placement = {...} end}
 game.be = {getPlayerVehicle = function() return player end, getObjectByID = function(_, id) if id == 102 then return trailer end end}
@@ -374,12 +377,19 @@ assert(spawned[1].model == "us_semi" and spawned[2].model == "dryvan", "spawn th
 assert(spawned[1].options.pos.x == 15 and spawned[1].options.autoEnterVehicle == false, "spawn the truck beside the player")
 assert(placement[1] == 15 and placement[2] == -13 and placement[3] == 3 and rotDirections[3].y == -1, "place the trailer behind the truck with the measured rotation")
 assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track spawned IDs")
+local rigMarker = configs[101].config.cnrPlaytestRig
+assert(rigMarker and configs[102].config.cnrPlaytestRig == rigMarker, "mark both spawned configs for restoration")
+local coupledData, uncoupledData = {{102, 101, 9, 5}}, {}
+game.core_vehicles.attachedCouplers = coupledData
+game.core_vehicles.vehsCouplerCache = setmetatable({}, {__index = function()
+  return {[5] = {couplerTag = "fifthwheel"}, [9] = {tag = "fifthwheel"}}
+end})
 game.core_trailerRespawn = {getTrailerData = function() return {[101] = {trailerId = 102}} end}
 game.be.getPlayerVehicle = function() return truck end
 rigCtx.pass = function() end
 steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
 assert(not rigCtx.state.failedGroup, "accept the spawned coupled rig")
-game.core_trailerRespawn.getTrailerData = function() return {} end
+game.core_vehicles.attachedCouplers = uncoupledData
 local failedReason
 rigCtx.fail = function(_, why) failedReason = why end
 steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(rigCtx)
@@ -396,8 +406,7 @@ game.be.getPlayerVehicle = function() return truck end
 game.be.getObjectCount = function() return 2 end
 game.be.getObject = function(_, index) return index == 0 and truck or trailer end
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}} end
-rigCtx.state = {spawnedTruckId = 51, spawnedTrailerId = 52,
+rigCtx.state = {rigMarker = rigMarker, spawnedTruckId = 51, spawnedTrailerId = 52,
   truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
 local inspected = {}
@@ -406,24 +415,25 @@ rigCtx.pass = function(name) inspected[#inspected + 1] = name end
 local rigPoses = {truckPose = {model = "us_semi", pos = truck:getPosition(), heading = 0},
   trailerPose = {model = "dryvan", pos = trailer:getPosition(), heading = 0}}
 local function freshRigState()
-  return {spawnedTruckId = 51, spawnedTrailerId = 52, truckPose = rigPoses.truckPose, trailerPose = rigPoses.trailerPose}
+  return {rigMarker = rigMarker, spawnedTruckId = 51, spawnedTrailerId = 52, truckPose = rigPoses.truckPose, trailerPose = rigPoses.trailerPose}
 end
-local coupledData = function() return {[101] = {trailerId = 102}} end
-local uncoupledData = function() return {} end
 local inspect = steps[indexOf("#12 spectating with a rig / inspect restored rig")]
 rigCtx.fail = function(_, why) error("unexpected fail: " .. tostring(why)) end
-game.core_trailerRespawn.getTrailerData = uncoupledData
+game.core_vehicles.attachedCouplers = uncoupledData
+rigCtx.state.panel = {phase = "idle"}
+assert(steps[indexOf("#12 spectating with a rig / back to idle after end")].poll(rigCtx),
+  "once the marked halves return, let the inspection step judge their hitch")
 rigCtx.t = 0
 assert(not inspect.poll(rigCtx), "an uncoupled first frame keeps waiting instead of failing")
 assert(rigCtx.state.spawnedTruckId == 51 and rigCtx.state.spawnedTrailerId == 52, "no IDs are taken from an unverified pair")
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = coupledData
 rigCtx.t = 0.2
 assert(not inspect.poll(rigCtx), "wait for the re-hitch to settle before checking poses")
 assert(rigCtx.state.spawnedTruckId == 101 and rigCtx.state.spawnedTrailerId == 102, "track the respawned rig IDs once the pair is verified")
-game.core_trailerRespawn.getTrailerData = uncoupledData
+game.core_vehicles.attachedCouplers = uncoupledData
 rigCtx.t = 0.5
 assert(not inspect.poll(rigCtx), "a lost hitch keeps waiting")
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = coupledData
 rigCtx.t = 1.1
 assert(not inspect.poll(rigCtx), "a lost hitch restarts the settle second")
 rigCtx.t = 1.6
@@ -457,12 +467,12 @@ inspect.poll(remoteCtx)
 assert(remoteCtx.state.spawnedTruckId == 51, "a pair with a remote truck is never tracked")
 steps.cleanup(remoteCtx)
 assert(not rigDeletes[101] and not rigDeletes[102] and not rigDeletes[301], "cleanup never deletes another player's vehicles")
-game.MPVehicleGE = nil
+game.MPVehicleGE = {isOwn = allOwned}
 local farTrailer = {getID = function() return 303 end, getJBeamFilename = function() return "dryvan" end,
   getPosition = function() return game.vec3(500, 500, 3) end, getDirectionVector = function() return direction end,
   delete = function() rigDeletes[303] = true end}
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 301 and stranger or id == 303 and farTrailer end
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 303}} end
+game.core_vehicles.attachedCouplers = {{101, 303, 5, 9}}
 rigDeletes = {}
 local wrongTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
 inspect.poll(wrongTrailerCtx)
@@ -470,12 +480,20 @@ assert(wrongTrailerCtx.state.spawnedTruckId == 51, "a truck pulling another trai
 steps.cleanup(wrongTrailerCtx)
 assert(not rigDeletes[101] and not rigDeletes[303], "cleanup leaves a truck pulling another trailer alone")
 rigDeletes = {}
-game.core_trailerRespawn.getTrailerData = uncoupledData
-local strangerCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, fail = function() end}
-steps.cleanup(strangerCtx)
-assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes an unhitched truck that only resembles the rig")
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = uncoupledData
+configs[101].config.cnrPlaytestRig, configs[102].config.cnrPlaytestRig = nil, nil
+do
+  local unknownHalves = {}
+  local strangerCtx = {state = freshRigState(), fail = function(_, detail) unknownHalves[#unknownHalves + 1] = detail end}
+  steps.cleanup(strangerCtx)
+  assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes an unhitched truck that only resembles the rig")
+  local recovery = table.concat(unknownHalves, " ")
+  assert(recovery:find("51") and recovery:find("52") and recovery:find("101") and recovery:find("102")
+    and recovery:find("by hand"), "missing markers report previous IDs and present candidates for manual identification")
+end
+game.core_vehicles.attachedCouplers = coupledData
 
+configs[101].config.cnrPlaytestRig, configs[102].config.cnrPlaytestRig = rigMarker, rigMarker
 local swapTrailer = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
   getPosition = function() return trailer:getPosition() end, getDirectionVector = function() return direction end}
 game.be.getObjectCount = function() return 3 end
@@ -483,17 +501,19 @@ game.be.getObject = function(_, index) return index == 0 and truck or index == 1
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 103 and swapTrailer end
 local swapCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
 assert(not inspect.poll(swapCtx), "first frame of the first hitch settles")
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}} end
+configs[102].config.cnrPlaytestRig, configs[103].config.cnrPlaytestRig = nil, rigMarker
+game.core_vehicles.attachedCouplers = {{101, 103, 5, 9}}
 swapCtx.t = 1.2
 assert(not inspect.poll(swapCtx), "a different matching trailer restarts the settle second")
 assert(swapCtx.state.spawnedTrailerId == 103, "track the trailer that is hitched now")
 swapCtx.t = 2.3
 assert(inspect.poll(swapCtx), "inspect once the new pair has settled")
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = coupledData
 game.be.getObjectCount = function() return 2 end
 game.be.getObject = function(_, index) return index == 0 and truck or trailer end
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
 
+configs[102].config.cnrPlaytestRig = rigMarker
 game.MPVehicleGE = {isOwn = function(id) return id ~= 102 end}
 rigDeletes = {}
 local remoteTrailerCtx = {state = freshRigState(), t = 0, check = function() end, pass = function() end, fail = function() end}
@@ -501,7 +521,7 @@ inspect.poll(remoteTrailerCtx)
 assert(remoteTrailerCtx.state.spawnedTruckId == 51, "a pair with a remote trailer is never tracked")
 steps.cleanup(remoteTrailerCtx)
 assert(not rigDeletes[101] and not rigDeletes[102], "cleanup never deletes a rig pulling another player's trailer")
-game.MPVehicleGE = nil
+game.MPVehicleGE = {isOwn = allOwned}
 
 local cleanupFailures = {}
 local savedTruckDelete = truck.delete
@@ -526,20 +546,106 @@ game.MPVehicleGE = {isOwn = function() return true end}
 game.be.getObjectCount = function() return 4 end
 game.be.getObject = function(_, index) return ({[0] = mineTruck, mineTrailer, truck, trailer})[index] end
 game.be.getObjectByID = function(_, id) return ({[101] = truck, [102] = trailer, [501] = mineTruck, [502] = mineTrailer})[id] end
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [501] = {trailerId = 502}} end
 rigDeletes = {}
 local ambiguousFailures = {}
 local ambiguousCtx = {state = freshRigState(), t = 0, note = function() end, send = function() end, check = function() end, pass = function() end,
   fail = function(name, why) ambiguousFailures[#ambiguousFailures + 1] = name .. ": " .. tostring(why) end}
+do
+  local function context(truckId, trailerId)
+    local c = {state = freshRigState(), t = 0, errors = {}, pass = function() end, check = function() end}
+    c.state.spawnedTruckId, c.state.spawnedTrailerId = truckId, trailerId
+    c.fail = function(_, detail) c.errors[#c.errors + 1] = detail end
+    rigDeletes = {}
+    return c
+  end
+  game.core_vehicles.attachedCouplers = {{501, 502, 5, 9}}
+  local early = context(51, 52)
+  inspect.poll(early)
+  assert(early.state.spawnedTruckId == 51 and early.state.spawnedTrailerId == 52, "never track the player's earlier hitch")
+  steps.cleanup(early)
+  assert(not rigDeletes[501] and not rigDeletes[502], "preserve the player's lookalike rig")
+
+  game.core_vehicles.attachedCouplers = {{501, 502, 5, 9}, {102, 101, 9, 5}}
+  local restored = context(51, 52)
+  local verdicts = {}
+  restored.check = function(name, ok) verdicts[name] = ok end
+  restored.state.truckPose = {model = "us_semi", pos = game.vec3(40, 0, 2), heading = 0}
+  inspect.poll(restored)
+  restored.t = 1.1
+  assert(inspect.poll(restored) and restored.state.spawnedTruckId == 101 and restored.state.spawnedTrailerId == 102,
+    "inspect the marked pair once it hitches even with the player's hitch still present")
+  assert(verdicts["restored truck"] == false and verdicts["restored trailer"] == true,
+    "a displaced marked truck fails its own pose check while the trailer passes")
+
+  game.MPVehicleGE.isOwn = function(id) return id ~= 101 end
+  game.core_vehicles.attachedCouplers = {}
+  local remote = context(101, 102)
+  steps.cleanup(remote)
+  assert(not rigDeletes[101] and rigDeletes[102], "keep a tracked remote truck while removing the local detached trailer")
+  assert(#remote.errors == 1 and remote.errors[1]:find("101") and remote.errors[1]:find("by hand"), "name the retained half")
+
+  game.MPVehicleGE = nil
+  steps.cleanup(context(101, 102))
+  assert(not next(rigDeletes), "missing ownership data cannot authorize removal")
+  game.MPVehicleGE = {isOwn = allOwned}
+
+  local broken = context(101, 102)
+  assert(game.core_trailerRespawn.getTrailerData()[101].trailerId == 102, "broken hitch retains its respawn entry")
+  steps[indexOf("#12 spectating with a rig / check spawned hitch")].enter(broken)
+  assert(broken.state.failedGroup, "broken hitch must fail")
+  game.core_vehicles.attachedCouplers = {{101, 102, 99, 99}}
+  local wrongNodes = context(51, 52)
+  inspect.poll(wrongNodes)
+  assert(wrongNodes.state.spawnedTruckId == 51, "a non-hitch attachment cannot establish identity")
+
+  game.core_vehicles.attachedCouplers = {}
+  for _, ids in ipairs({{101, 52}, {51, 102}}) do
+    steps.cleanup(context(ids[1], ids[2]))
+    assert(rigDeletes[101] and rigDeletes[102], "resolve either replacement even with a surviving detached half")
+  end
+
+  -- A reused, locally owned game ID alone cannot authorize deletion.
+  configs[101].config.cnrPlaytestRig = nil
+  local reused = context(101, 102)
+  steps.cleanup(reused)
+  assert(not rigDeletes[101] and rigDeletes[102] and #reused.errors == 1 and reused.errors[1]:find("101")
+    and reused.errors[1]:find("by hand"), "preserve a replacement at a tracked ID and report recovery")
+  configs[101].config.cnrPlaytestRig = rigMarker
+
+  local refused = context(101, 102)
+  truck.delete = function() error("delete refused") end
+  steps.cleanup(refused)
+  truck.delete = savedTruckDelete
+  assert(#refused.errors == 1 and refused.errors[1]:find("101") and refused.errors[1]:find("by hand")
+    and refused.errors[1]:find("delete refused") and rigDeletes[102], "report the tracked failure and still remove the other half")
+
+  local spare = {getID = function() return 53 end, getJBeamFilename = function() return "covet" end,
+    delete = function() rigDeletes[53] = true end}
+  local getObjectByID = game.be.getObjectByID
+  game.be.getObjectByID = function(self, id) if id == 53 then return spare end return getObjectByID(self, id) end
+  for _, suiteSpare in ipairs({true, false}) do
+    configs[53].config.cnrPlaytestRig = suiteSpare and rigMarker or nil
+    local c = context(101, 102)
+    c.state.spareId = 53
+    steps.cleanup(c)
+    assert(rigDeletes[101] and rigDeletes[102], "clean up both spawned vehicles with a spare present")
+    assert((rigDeletes[53] == true) == suiteSpare, "only delete the suite's spare")
+  end
+  game.be.getObjectByID = getObjectByID
+end
+-- If another vehicle was cloned with the marker, neither matching ID proves identity.
+configs[501].config.cnrPlaytestRig, configs[502].config.cnrPlaytestRig = rigMarker, rigMarker
+game.core_vehicles.attachedCouplers = {{101, 102, 5, 9}, {501, 502, 5, 9}}
+rigDeletes = {}
 assert(not inspect.poll(ambiguousCtx) and ambiguousCtx.state.spawnedTruckId == 51, "two matching rigs are never tracked")
 steps.cleanup(ambiguousCtx)
 assert(not next(rigDeletes), "cleanup deletes nothing when two own rigs match the saved poses")
-assert(#ambiguousFailures == 1 and ambiguousFailures[1]:find("by hand", 1, true), "an ambiguous rig is reported for removal by hand")
-game.MPVehicleGE = nil
+assert(#ambiguousFailures > 0 and table.concat(ambiguousFailures):find("501", 1, true) and ambiguousFailures[1]:find("by hand", 1, true), "an ambiguous rig is reported for removal by hand")
+game.MPVehicleGE = {isOwn = allOwned}
 game.be.getObjectCount = function() return 2 end
 game.be.getObject = function(_, index) return index == 0 and truck or trailer end
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer end
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = coupledData
 
 local otherTruck = {getID = function() return 401 end, getJBeamFilename = function() return "us_semi" end,
   getPosition = function() return game.vec3(300, 0, 2) end, getDirectionVector = function() return direction end}
@@ -547,7 +653,6 @@ local otherTrailer = {getID = function() return 402 end, getJBeamFilename = func
   getPosition = function() return game.vec3(300, -13, 3) end, getDirectionVector = function() return direction end}
 game.be.getPlayerVehicle = function() return otherTruck end
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 102 and trailer or id == 401 and otherTruck or id == 402 and otherTrailer end
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 102}, [401] = {trailerId = 402}} end
 local recordChecks = {}
 local recordCtx = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end, fail = function(_, why) error(why) end,
   check = function(name, ok) recordChecks[name] = ok end}
@@ -568,7 +673,7 @@ assert(steps[indexOf("#12 spectating with a rig / bend the hitched rig")].active
 local swapped = {getID = function() return 103 end, getJBeamFilename = function() return "dryvan" end,
   getPosition = function() return game.vec3(15, -13, 3) end, getDirectionVector = function() return direction end}
 game.be.getObjectByID = function(_, id) return id == 101 and truck or id == 103 and swapped or id == 401 and otherTruck or id == 402 and otherTrailer end
-game.core_trailerRespawn.getTrailerData = function() return {[101] = {trailerId = 103}, [401] = {trailerId = 402}} end
+game.core_vehicles.attachedCouplers = {{101, 103, 5, 9}, {401, 402, 5, 9}}
 local recordFailure
 local wrongRecord = {state = {spawnedTruckId = 101, spawnedTrailerId = 102}, t = 0, pass = function() end,
   fail = function(_, why) recordFailure = why end, check = function() end}
@@ -576,7 +681,7 @@ steps[indexOf("#12 spectating with a rig / record hitch and poses")].enter(wrong
 assert(recordFailure and recordFailure:find("no longer hitched", 1, true), "a wrong trailer on the spawned truck is reported")
 assert(not wrongRecord.state.truckPose and not wrongRecord.state.trailerPose, "no poses are recorded from a wrong pair")
 game.be.getPlayerVehicle = function() return truck end
-game.core_trailerRespawn.getTrailerData = coupledData
+game.core_vehicles.attachedCouplers = coupledData
 
 local aiCommands, teleported, released, penalties = {}, nil, {}, {}
 local runner = {getID = function() return 201 end, queueLuaCommand = function(_, cmd) aiCommands[201] = cmd end}
@@ -1021,7 +1126,7 @@ do
   c = newCtx()
   c.state.spawnedTruckId, c.state.spawnedTrailerId = 101, 102
   local truckCar, trailerCar = fakeCar(101, 0, 0, 0), fakeCar(102, 0, -13, 1)
-  local placedTrailer, coupled = nil, false
+  local placedTrailer
   do
     local rigSpawns = {}
     local savedTruck, savedTrailer, savedPlayer = truckCar.pos, trailerCar.pos, playerCar.pos
@@ -1047,18 +1152,18 @@ do
   trailerCar.getNodePosition = function(_, node) return game.vec3(0, 3, 0) end
   trailerCar.setClusterPosRelRot = function(_, ...) placedTrailer = {...} end
   game.core_vehicles = {vehsCouplerCache = {[101] = {[5] = {couplerTag = "fifthwheel"}}, [102] = {[9] = {tag = "fifthwheel"}}}}
-  game.core_trailerRespawn = {getTrailerData = function() return coupled and {[101] = {trailerId = 102}} or {} end}
+  game.core_vehicles.attachedCouplers = {}
   start("#12 spectating with a rig / hitch rig automatically", c)
   assert(placedTrailer and placedTrailer[1] == -1 and placedTrailer[2] == 0 and placedTrailer[3] == -5 and placedTrailer[4] == 1 and truckCar.commands[1] == "beamstate.activateAutoCoupling()",
     "place the trailer coupler at the truck hitch and couple")
   local hitchPoll = start("#12 spectating with a rig / rig hitched automatically", c)
   c.t = 4
   assert(not hitchPoll.poll(c) and not c.state.autoHitched, "keep waiting for the coupling")
-  coupled = true
+  game.core_vehicles.attachedCouplers = {{102, 101, 9, 5}}
   assert(hitchPoll.poll(c) and c.state.autoHitched and entered == truckCar, "hitched: get into the truck")
   local manual = step("#12 spectating with a rig / hitch spawned rig")
   assert(manual.active(c) == false, "no manual hitch prompt after an automatic hitch")
-  coupled = false
+  game.core_vehicles.attachedCouplers = {}
   c.t = 20
   c.state.autoHitched, entered = nil, nil
   start("#12 spectating with a rig / hitch rig automatically", c)

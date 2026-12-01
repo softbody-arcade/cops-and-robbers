@@ -58,7 +58,93 @@ local function freezeAI(ctx, entries)
   end
 end
 
-local restoredRig, trailerOf
+local function rigConfig(id)
+  local data = core_vehicle_manager and core_vehicle_manager.getVehicleData(id)
+  return data and data.config
+end
+
+-- The spectator restore copies the managed config, including this run's marker.
+-- Mark the default config after spawning so the probe doesn't change the chosen parts.
+local function markSpawn(s, key, car)
+  local id = car:getID()
+  s[key] = id
+  local config = assert(rigConfig(id), "missing config for spawned vehicle " .. id)
+  config.cnrPlaytestRig = s.rigMarker
+end
+
+local function isOwned(id)
+  return MPVehicleGE and MPVehicleGE.isOwn and MPVehicleGE.isOwn(id) == true
+end
+
+local function marked(s, car, model)
+  if not s.rigMarker or car:getJBeamFilename() ~= model then return false end
+  local config = rigConfig(car:getID())
+  return config and config.cnrPlaytestRig == s.rigMarker
+end
+
+local function findHalf(s, model)
+  local ids, candidates = {}, {}
+  for i = 0, be:getObjectCount() - 1 do
+    local car = be:getObject(i)
+    if car and car:getJBeamFilename() == model then
+      local id = car:getID()
+      candidates[#candidates + 1] = id
+      if marked(s, car, model) then ids[#ids + 1] = id end
+    end
+  end
+  if #ids == 0 then
+    local current = #candidates > 0 and table.concat(candidates, ", ") or "none"
+    return nil, "no marked " .. model .. " found; current " .. model .. " IDs: " .. current
+  end
+  if #ids > 1 then return nil, "multiple marked vehicles " .. table.concat(ids, ", ") end
+  if not isOwned(ids[1]) then return nil, "ownership unconfirmed for vehicle " .. ids[1] end
+  return ids[1]
+end
+
+local function peerOf(pair, id)
+  if pair[1] == pair[2] then return end
+  if pair[1] == id then return pair[2], pair[3], pair[4] end
+  if pair[2] == id then return pair[1], pair[4], pair[3] end
+end
+
+local function removeHalf(ctx, key, model, id, partner, reason)
+  local s = ctx.state
+  if not s[key] then return end
+  local ok, err = pcall(function()
+    assert(id, reason)
+    local car = be:getObjectByID(id)
+    -- Driving practice normally removes the spare before cleanup.
+    if not car and key == "spareId" then return end
+    assert(car and car:getID() == id and marked(s, car, model) and isOwned(id), "identity or ownership changed")
+    for _, pair in ipairs(assert(core_vehicles.attachedCouplers, "live coupling data unavailable")) do
+      local peer = peerOf(pair, id)
+      assert(not peer or peer == partner, "coupled to unverified vehicle " .. tostring(peer))
+    end
+    car:delete()
+  end)
+  if ok then
+    s[key] = nil
+  else
+    ctx.fail("clean up " .. model, "vehicle " .. (id or s[key]) .. " (" .. tostring(err)
+      .. "); identify the suite's " .. model .. " and remove it by hand if present")
+  end
+end
+
+local function cleanRig(ctx)
+  local s = ctx.state
+  if not (s.spawnedTruckId or s.spawnedTrailerId) then return end
+  local function locate(key, model)
+    if not s[key] then return end
+    local ok, id, reason = pcall(findHalf, s, model)
+    if ok then return id, reason end
+    return nil, id
+  end
+  -- Resolve both before deleting either one, including when only one ID changed.
+  local truck, truckReason = locate("spawnedTruckId", "us_semi")
+  local trailer, trailerReason = locate("spawnedTrailerId", "dryvan")
+  removeHalf(ctx, "spawnedTrailerId", "dryvan", trailer, truck, trailerReason)
+  removeHalf(ctx, "spawnedTruckId", "us_semi", truck, trailer, truckReason)
+end
 
 local function cleanup(ctx, continuing)
   local s = ctx.state
@@ -85,37 +171,9 @@ local function cleanup(ctx, continuing)
   undo("flashesOff", function() flashes(true) end)
   undo("prefChanged", function() flashes(s.originalFlashes) end)
   undo("sittingOut", function() sitOut(false) end)
-  undo("spareId", function(id)
-    local vehicle = be:getObjectByID(id)
-    if vehicle and vehicle:getID() == id then vehicle:delete() end
-  end)
+  removeHalf(ctx, "spareId", "covet", s.spareId)
   if continuing then return end
-  if not s.rigComplete then
-    local tracked = false
-    for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
-      local id = s[key]
-      local vehicle = id and be:getObjectByID(id)
-      if vehicle and vehicle:getID() == id then tracked = true end
-      undo(key, function(vid)
-        local car = be:getObjectByID(vid)
-        if car and car:getID() == vid then car:delete() end
-      end)
-    end
-    if not tracked and s.truckPose and s.trailerPose then
-      local found, truck, trailer, matches = pcall(restoredRig, s)
-      if not found then
-        ctx.fail("clean up restored rig", tostring(truck) .. "; remove the test truck and trailer by hand")
-      elseif truck then
-        for _, car in ipairs({trailer, truck}) do
-          local id = car:getID()
-          local ok, err = pcall(car.delete, car)
-          if not ok then ctx.fail("clean up restored rig", "could not delete vehicle " .. id .. " (" .. tostring(err) .. "); remove it by hand") end
-        end
-      elseif matches > 1 then
-        ctx.fail("clean up restored rig", matches .. " hitched rigs match the test rig's position; remove the test truck and trailer by hand")
-      end
-    end
-  end
+  if not s.rigComplete then cleanRig(ctx) end
   if s.changed and next(s.changed) then
     local values, detail = originals(ctx)
     ctx.note("Original settings for the host to verify: " .. detail)
@@ -227,11 +285,21 @@ local function remainingObjects(ctx, all)
   ctx.check("scene cleanup", #left == 0, #left .. " remaining " .. table.concat(left, ", "))
 end
 
-function trailerOf(truck)
+-- core/vehicles.lua adds this tuple on attach and removes it even on a force break.
+local function trailerOf(truck, trailerId)
   if not truck then return end
-  local entry = core_trailerRespawn.getTrailerData()[truck:getID()]
-  local id = type(entry) == "table" and entry.trailerId or entry
-  if type(id) == "number" then return be:getObjectByID(id) end
+  local id = truck:getID()
+  local caches = core_vehicles.vehsCouplerCache or {}
+  for _, pair in ipairs(core_vehicles.attachedCouplers or {}) do
+    local peer, towNode, trailerNode = peerOf(pair, id)
+    if peer and peer == trailerId then
+      local ball = caches[id] and caches[id][towNode]
+      local socket = caches[peer] and caches[peer][trailerNode]
+      if ball and socket and ball.couplerTag and ball.couplerTag == socket.tag then
+        return be:getObjectByID(peer)
+      end
+    end
+  end
 end
 
 local function pose(car)
@@ -239,26 +307,12 @@ local function pose(car)
   return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg((math.atan2 or math.atan)(d.x, d.y))}
 end
 
-function restoredRig(s)
-  local function matches(car, saved)
-    return car and saved and car:getJBeamFilename() == saved.model and car:getPosition():distance(saved.pos) <= 5
-  end
-  local own = MPVehicleGE and MPVehicleGE.isOwn
-  local function owned(car)
-    return not own or own(car:getID()) == true
-  end
-  local foundTruck, foundTrailer, count = nil, nil, 0
-  for i = 0, be:getObjectCount() - 1 do
-    local truck = be:getObject(i)
-    if matches(truck, s.truckPose) and owned(truck) then
-      local trailer = trailerOf(truck)
-      if trailer and matches(trailer, s.trailerPose) and owned(trailer) then
-        foundTruck, foundTrailer, count = truck, trailer, count + 1
-      end
-    end
-  end
-  if count == 1 then return foundTruck, foundTrailer, 1 end
-  return nil, nil, count
+local function restoredRig(s)
+  local truckId = findHalf(s, "us_semi")
+  local trailerId = findHalf(s, "dryvan")
+  local truck = truckId and be:getObjectByID(truckId)
+  local trailer = trailerOf(truck, trailerId)
+  if trailer then return truck, trailer end
 end
 
 local function checkPose(ctx, name, car, saved)
@@ -997,10 +1051,11 @@ return function(helpers, areas)
         d = vec3(direction.x, direction.y, 0):normalized()
         p = car:getPosition() + d:cross(vec3(0, 0, 1)) * 15
       end
+      ctx.state.rigMarker = Engine.generateUUID()
       local truck = assert(core_vehicles.spawnNewVehicle("us_semi", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "truck spawn failed")
-      ctx.state.spawnedTruckId = truck:getID()
+      markSpawn(ctx.state, "spawnedTruckId", truck)
       local trailer = assert(core_vehicles.spawnNewVehicle("dryvan", {pos = p, rot = quatFromDir(d), autoEnterVehicle = false}), "trailer spawn failed")
-      ctx.state.spawnedTrailerId = trailer:getID()
+      markSpawn(ctx.state, "spawnedTrailerId", trailer)
       local truckDirection = truck:getDirectionVector()
       local dTruck = vec3(truckDirection.x, truckDirection.y, 0):normalized()
       local truckPos = truck:getPosition()
@@ -1024,8 +1079,7 @@ return function(helpers, areas)
       local s = ctx.state
       if not s.autoHitchTried then return true end
       local truck = be:getObjectByID(s.spawnedTruckId)
-      local trailer = trailerOf(truck)
-      if trailer and trailer:getID() == s.spawnedTrailerId then
+      if trailerOf(truck, s.spawnedTrailerId) then
         s.autoHitched = true
         ctx.note("The spawned rig coupled by itself.")
         be:enterVehicle(0, truck)
@@ -1044,16 +1098,16 @@ return function(helpers, areas)
     end)
     run("check spawned hitch", "Checking that the spawned truck is hitched to its trailer.", function(ctx)
       local truck = be:getPlayerVehicle(0)
-      local trailer = trailerOf(truck)
-      if not truck or truck:getID() ~= ctx.state.spawnedTruckId or not trailer or trailer:getID() ~= ctx.state.spawnedTrailerId then
+      local trailer = trailerOf(truck, ctx.state.spawnedTrailerId)
+      if not trailer or truck:getID() ~= ctx.state.spawnedTruckId then
         error("rig not hitched", 0)
       end
       ctx.pass("rig hitched", "spawned truck and trailer are coupled")
     end)
     run("record hitch and poses", "Recording the hitched rig and its position.", function(ctx)
       local truck = be:getObjectByID(ctx.state.spawnedTruckId)
-      local trailer = trailerOf(truck)
-      assert(trailer and trailer:getID() == ctx.state.spawnedTrailerId, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
+      local trailer = trailerOf(truck, ctx.state.spawnedTrailerId)
+      assert(trailer, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
       ctx.state.truckPose, ctx.state.trailerPose = pose(truck), pose(trailer)
       local bend = math.abs((ctx.state.truckPose.heading - ctx.state.trailerPose.heading + 180) % 360 - 180)
       ctx.check("rig stands at an angle", bend >= 10, string.format("truck and trailer differ by %.0f degrees", bend))
@@ -1063,8 +1117,7 @@ return function(helpers, areas)
     go()
     wait(5, nil, "Watching the spectator chase for five seconds before ending the round.")
     finishRound("end", function(ctx)
-      local truck, trailer = restoredRig(ctx.state)
-      return truck ~= nil and trailer ~= nil
+      return findHalf(ctx.state, "us_semi") ~= nil and findHalf(ctx.state, "dryvan") ~= nil
     end)
     poll("inspect restored rig", 15, "Waiting up to 15 seconds for the game to hitch the restored trailer again, then checking the rig's position and angle.", function(ctx)
       local truck, trailer = restoredRig(ctx.state)
@@ -1088,15 +1141,19 @@ return function(helpers, areas)
     ask("hitch rig", "Re-hitch the rig if needed, then Pass.", "Re-hitch the rig if needed, then press Pass within five minutes.")
     run("spawn spare and save IDs", "Spawning a spare vehicle and recording the vehicle IDs.", function(ctx)
       local truck = be:getPlayerVehicle(0)
-      local trailer = trailerOf(truck)
-      assert(trailer, "no trailer coupled to the player's truck; skipping driving practice")
+      local trailer = trailerOf(truck, ctx.state.spawnedTrailerId)
+      assert(trailer and truck:getID() == ctx.state.spawnedTruckId
+        and marked(ctx.state, truck, "us_semi") and marked(ctx.state, trailer, "dryvan")
+        and isOwned(truck:getID()) and isOwned(trailer:getID()),
+        "get in the suite's restored truck and hitch its trailer; skipping driving practice")
       local offset = truck:getDirectionVector():cross(truck:getDirectionVectorUp()) * 10
       local spare = core_vehicles.spawnNewVehicle("covet", {
         pos = truck:getPosition() + offset + vec3(0, 0, 0.5),
         rot = quatFromDir(truck:getDirectionVector()), autoEnterVehicle = false,
       })
       local s = ctx.state
-      s.truckId, s.trailerId, s.spareId = truck:getID(), trailer:getID(), spare:getID()
+      markSpawn(s, "spareId", spare)
+      s.truckId, s.trailerId = truck:getID(), trailer:getID()
       ctx.note(string.format("lobby truck %d, trailer %d, spare %d", s.truckId, s.trailerId, s.spareId))
     end)
     settings({trafficPerPlayer = 3})
