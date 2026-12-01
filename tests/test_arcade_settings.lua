@@ -223,6 +223,55 @@ test("distinct broken settings in the same second keep separate copies", functio
   end)
 end)
 
+test("settings reuse the newest numeric collision suffix and archive bytes that return", function()
+  withSettings("{newest", function(service, path, backup, logs)
+    local old = path .. ".corrupt-20261127-101500"
+    assert(store.write(old, "{older"))
+    assert(store.write(old .. "-9", "{older"))
+    assert(store.write(old .. "-10", "{newest"))
+    assert(store.write(old .. "-11.tmp", "{ignored"))
+    sameValues(service:load(), defaults)
+    sameValues(logs, { warning .. "kept a copy as game.json.corrupt-20261127-101500-10" })
+    assertEq(FS.Exists(backup), false)
+
+    assert(store.write(path, "{older"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{older")
+    assertEq(store.read(old .. "-10"), "{newest")
+    assertEq(logs[2], kept)
+
+    assert(store.write(path, "{newest"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{newest")
+    assertEq(store.read(backup), "{older")
+    assertEq(logs[3], kept .. "-2")
+  end)
+end)
+
+test("a failed archive listing logs the error and loads defaults", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    for _, list in ipairs({ function() error("listing denied") end, function() return nil end }) do
+      FS.ListFiles = list
+      sameValues(service:load(), defaults)
+      assert(logs[#logs]:find("could not keep a copy", 1, true))
+      assertEq(store.read(path), "{broken")
+      assertEq(FS.Exists(backup), false)
+    end
+    assert(logs[1]:find("listing denied", 1, true))
+  end)
+end)
+
+test("a gap in same-second archives keeps their numeric order", function()
+  withSettings("{new", function(service, path, backup, logs)
+    assert(store.write(backup .. "-2", "{previous"))
+    sameValues(service:load(), defaults)
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{previous")
+    assertEq(store.read(backup .. "-3"), "{new")
+    sameValues(logs, { kept .. "-3", kept .. "-3" })
+  end)
+end)
+
 test("copy failure logs the error and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
     local called = false

@@ -32,6 +32,33 @@ test("server startup logs the name of the preserved corrupt config.json", functi
   assertEq(exists, true)
 end)
 
+test("server startup and panel reload reuse corrupt config backups across timestamps", function()
+  local date = os.date
+  local stamp = "20261128-101500"
+  local name = "config.json.corrupt-20261127-101500"
+  local bytes = '{"headStartSeconds": 3,}\r\n'
+  os.date = function(format, ...)
+    if format == "%Y%m%d-%H%M%S" then return stamp end
+    return date(format, ...)
+  end
+  local env
+  local ok, err = pcall(function()
+    env = boot({ config = bytes, files = { [name] = bytes } })
+    local expected = "config.json is not valid JSON, using defaults; kept a copy as " .. name
+    assertEq(env.logHas(expected), true)
+    assertEq(FS.Exists(env.dir .. "config.json.corrupt-" .. stamp), false)
+    env.logs = {}
+    stamp = "20261129-101500"
+    env.panel(1, "reload")
+    assertEq(env.logHas(expected), true)
+    assertEq(FS.Exists(env.dir .. "config.json.corrupt-" .. stamp), false)
+    assertEq(require("arcade.store").read(env.dir .. name), bytes)
+  end)
+  os.date = date
+  if env then env.cleanup() end
+  assert(ok, err)
+end)
+
 test("plugin load unlocks any client left in a round", function()
   local env = boot()
   local e = env.lastSent("cnr_roundEnd")

@@ -157,6 +157,18 @@ local function fakes(env, opts)
     JsonPrettify = function(s) return s end,
   }
   _G.FS = {
+    ListFiles = function(p)
+      local quoted = "'" .. p:gsub("'", "'\\''") .. "'"
+      local stream = assert(io.popen("find " .. quoted .. " -mindepth 1 -maxdepth 1 \\( -type f -o -type l \\) -print0"))
+      local names = stream:read("*a")
+      if not stream:close() then return nil end
+      local files = {}
+      for path in names:gmatch("([^%z]+)%z") do files[#files + 1] = path:match("[^/]+$") end
+      return files
+    end,
+    IsFile = function(p)
+      return os.execute("test -f '" .. p:gsub("'", "'\\''") .. "'") == true
+    end,
     CreateDirectory = function(p)
       recordOp("fs mkdir " .. p)
       os.execute("mkdir -p '" .. p .. "'")

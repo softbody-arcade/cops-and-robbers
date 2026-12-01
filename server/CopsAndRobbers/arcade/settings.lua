@@ -254,11 +254,36 @@ function M.applyValues(raw, values, decl)
   return updated, keys
 end
 
-local function keepBrokenFile(path, bytes)
-  local prefix = path .. ".corrupt-" .. os.date("%Y%m%d-%H%M%S")
-  local dest, index = prefix, 1
+local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
+
+local function keepBrokenFile(path, basename, bytes)
+  local directory = path:sub(1, #path - #basename)
+  local names = FS.ListFiles(directory ~= "" and directory or ".")
+  if not names then return nil, "could not list the config directory" end
+
+  local archivePrefix = basename .. ".corrupt-"
+  local newest, newestStamp, newestIndex
+  for _, name in ipairs(names) do
+    if name:sub(1, #archivePrefix) == archivePrefix then
+      local stamp, suffix = name:sub(#archivePrefix + 1):match("^(" .. archiveTimestamp .. ")(.*)$")
+      if stamp then
+        local index = tonumber(suffix:match("^%-([1-9]%d*)$"))
+        if suffix == "" then index = 1 end
+        if (suffix == "" or (index and index >= 2))
+          and (not newest or stamp > newestStamp or (stamp == newestStamp and index > newestIndex)) then
+          local candidate = directory .. name
+          if FS.IsFile(candidate) then newest, newestStamp, newestIndex = candidate, stamp, index end
+        end
+      end
+    end
+  end
+
+  if newest and store.read(newest) == bytes then return newest end
+  local stamp = os.date("%Y%m%d-%H%M%S")
+  local prefix = path .. ".corrupt-" .. stamp
+  local index = stamp == newestStamp and newestIndex + 1 or 1
+  local dest = index == 1 and prefix or prefix .. "-" .. index
   while FS.Exists(dest) do
-    if store.read(dest) == bytes then return dest end
     index = index + 1
     dest = prefix .. "-" .. index
   end
@@ -291,10 +316,11 @@ function M.new(path, decl, log)
       log(fallback .. ": " .. tostring(readErr))
     elseif corrupt or bytes == "" then
       fallback = basename .. " is not valid JSON, using defaults"
-      local copy, err = keepBrokenFile(path, bytes)
-      if copy then
+      local ok, copy, err = pcall(keepBrokenFile, path, basename, bytes)
+      if ok and copy then
         log(fallback .. "; kept a copy as " .. copy:match("[^/\\]+$"))
       else
+        if not ok then err = copy end
         log(fallback .. "; could not keep a copy: " .. tostring(err))
       end
     end
