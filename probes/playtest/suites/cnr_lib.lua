@@ -1248,8 +1248,14 @@ return function(helpers, areas, options)
         for _, reply in ipairs(refresh) do
           local event, valid = reply[1], reply[2]
           ctx.listen(event, function(data)
-            if s.hudRefresh == received and received.loading and type(data) == "table" and valid(data, s) then
-              received[event] = data
+            if s.hudRefresh ~= received or not received.loading then return end
+            local prior = received[event]
+            local current = type(data) == "table" and valid(data, s) and data or nil
+            received[event] = current
+            if received.observing and (not current or (event == "cnr_lobby" and
+                (prior.online ~= current.online or prior.practice ~= current.practice))) then
+              received.observing = false
+              resetHudSample(s)
             end
           end)
         end

@@ -1731,6 +1731,20 @@ for _, withoutObservation in ipairs({false, "arcade", "copsAndRobbers"}) do
     older()
     assert(not reload.poll(ctx) and not passed[check], "an obsolete visible callback cannot override a newer blank HUD")
 
+    assert(not tick(reload, visible), "capture the HUD before the colour is cleared")
+    local beforeClear = assert(callbacks[ctx.state.hudSampleId])
+    emit("cnr_myColor", {})
+    beforeClear()
+    assert(not reload.poll(ctx) and not passed[check], name .. " must respect the superseding colour clear")
+    emit("cnr_myColor", {hex = colour})
+
+    local threeOnline = {visible = true, status = visible.status, online = "3 online", colour = colour}
+    assert(not tick(reload, threeOnline), "capture the new count before the lobby update")
+    local beforeLobby = assert(callbacks[ctx.state.hudSampleId])
+    emit("cnr_lobby", {online = 3, practice = "Host"})
+    beforeLobby()
+    assert(not reload.poll(ctx) and not passed[check], name .. " needs an observation after the count changes")
+    emit("cnr_lobby", {online = 2, practice = "Host"})
     assert(not tick(reload, visible), "wait for a new visible observation")
     local delayed = assert(callbacks[ctx.state.hudSampleId])
     ctx.t = ctx.t + 0.26
