@@ -324,12 +324,9 @@ local function archiveStage(path)
   local stage, stageIndex = stagePrefix, "1"
   while true do
     if not FS.Exists(stage) then
-      -- BeamMP's CreateDirectory succeeds for existing directories too.
       local directory = stage .. ".d"
       local ok, created = pcall(createStageDirectory, directory)
       if ok and created then return directory .. "/copy", directory end
-      -- Hosts without the directory primitive can still publish an exclusive
-      -- copy, but a failed copy at this shared name has no known owner.
       if not FS.Exists(directory) then return stage end
     end
     stageIndex = nextArchiveIndex(stageIndex)
