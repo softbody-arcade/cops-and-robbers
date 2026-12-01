@@ -330,68 +330,65 @@ local function archiveStage(path)
   end
 end
 
-local function copyIntoNewStage(path, stage)
-  if package.config:sub(1, 1) == "\\" then
-    return windowsPathCommand(stage, "$ErrorActionPreference = 'Stop'; "
-      .. 'try { $source = [IO.Path]::GetFullPath(' .. windowsPathExpression(path) .. '); '
-      .. '$src = [IO.File]::OpenRead($source); '
-      .. '$dst = [IO.File]::Open($path, [IO.FileMode]::CreateNew) } catch { exit 1 }; '
-      .. 'try { $attrs = [IO.File]::GetAttributes($source); '
-      .. "if ($attrs -ne 'Normal' -and $attrs -ne 'Archive') { exit 74 }; "
-      .. '$streams = @(Get-Item -LiteralPath $source -Stream *); '
-      .. "if ($streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA') { exit 74 }; "
-      .. "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'; "
-      .. 'if ($src.GetAccessControl().GetSecurityDescriptorSddlForm($sections) -cne '
-      .. '$dst.GetAccessControl().GetSecurityDescriptorSddlForm($sections)) { exit 74 } } catch { exit 74 }; '
-      .. 'try { $src.CopyTo($dst); $dst.Dispose() } catch { exit 73 }; exit 0')
-  end
-  local script = [[
-import os, shutil, sys
-with open(sys.argv[1], "rb") as src:
-    dst = open(sys.argv[2], "xb")
-    try:
-        with dst:
-            shutil.copyfileobj(src, dst)
-            dst.flush()
-            os.fchmod(dst.fileno(), os.fstat(src.fileno()).st_mode)
-    except OSError:
-        sys.exit(73)
-]]
-  return os.execute("umask 077 && python3 -I -c '" .. script .. "' " .. posixPath(path) .. " " .. posixPath(stage) .. " 2>/dev/null")
+local function copyWindowsStage(source, stage)
+  local signature = '[System.Runtime.InteropServices.DllImport(~advapi32.dll~, SetLastError=true)] '
+    .. 'public static extern bool GetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeFileHandle handle, '
+    .. 'uint sections, [System.Runtime.InteropServices.Out] byte[] descriptor, uint length, out uint needed);'
+  local ok, _, code = windowsPathCommand(stage, "$ErrorActionPreference = 'Stop'; "
+    .. "try { Add-Type -Name ArchiveSecurity -Namespace Arcade -MemberDefinition ('" .. signature .. "'.Replace('~',[char]34)); "
+    .. 'function AccessRules($file) { [uint32]$size = 0; $handle = $file.SafeFileHandle; '
+    .. '$sections = 0x1f7; $null = [Arcade.ArchiveSecurity]::GetKernelObjectSecurity($handle,$sections,$null,0,[ref]$size); '
+    .. 'if ($size -eq 0) { throw 74 }; $buffer = [byte[]]::new($size); '
+    .. 'if (![Arcade.ArchiveSecurity]::GetKernelObjectSecurity($handle,$sections,$buffer,$size,[ref]$size)) { throw 74 }; '
+    .. 'return [Convert]::ToBase64String($buffer) }; '
+    .. '$source = [IO.Path]::GetFullPath(' .. windowsPathExpression(source) .. '); $src = [IO.File]::OpenRead($source); '
+    .. '$attrs = [IO.File]::GetAttributes($source); '
+    .. "if ($attrs -ne 'Normal' -and $attrs -ne 'Archive') { exit 74 }; "
+    .. '$streams = @(Get-Item -LiteralPath $source -Stream *); '
+    .. "if ($streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA') { exit 74 }; "
+    .. '$rules = AccessRules $src } catch { exit 74 }; '
+    .. 'try { $dst = [IO.File]::Open($path, [IO.FileMode]::CreateNew) } catch { exit 1 }; '
+    .. 'try { if ($rules -cne (AccessRules $dst)) { exit 74 } } catch { exit 74 }; '
+    .. 'try { $src.CopyTo($dst); $dst.Dispose() } catch { exit 73 }; exit 0')
+  if ok then return true end
+  if code == 74 then return nil, "could not preserve source file protections" end
+  if code == 73 then return nil, "could not write the staged config bytes" end
+  return nil, "could not acquire the staging file"
 end
 
-local function copyStage(path, stage, directory)
-  local windows = package.config:sub(1, 1) == "\\"
-  if windows or directory then
-    local copied, kind, code = copyIntoNewStage(path, stage)
-    if copied == true then return true, true end
-    if kind == "exit" and code == 73 then return false, true, "could not write the staged config bytes" end
-    if windows and kind == "exit" and code == 74 then return false, true, "could not preserve source file protections" end
-    if windows or kind ~= "exit" or (code ~= 126 and code ~= 127) then
-      return false, false, "could not acquire the staging file"
-    end
+local function checkPosixAccess(source, stage)
+  local command = [[LC_ALL=C; export LC_ALL; set -f; access() {
+    info=$(ls -ldn "$1") || return 1
+    set -- $info
+    case "$1" in -?????????) echo "$1 $3 $4";; *) return 1;; esac
+  }; ]] .. "source_access=$(access " .. posixPath(source) .. ")"
+  if stage then
+    command = command .. " && stage_access=$(access " .. posixPath(stage) .. ') && test "$source_access" = "$stage_access"'
   end
-  local copied, err = FS.Copy(path, stage)
-  if not copied then return false, false, err end
-  if not FS.IsFile(stage) then return false, false, "staged copy is not a regular file" end
-  return true, true
+  return os.execute(command) == true
 end
 
 local function saveArchive(path, bytes, prefix, index)
+  if store.read(path) ~= bytes then return nil, "config changed before archival" end
+  local windows = package.config:sub(1, 1) == "\\"
+  if not windows and not checkPosixAccess(path) then return nil, "could not verify source file protections" end
   local stage, directory = archiveStage(path)
-  local removeStage = false
-  local function copyAndPublish()
-    local copied, copyErr
-    copied, removeStage, copyErr = copyStage(path, stage, directory)
-    if not copied then return nil, copyErr end
-    if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
-    return publishArchive(stage, prefix, index)
+  if not windows and not directory then return nil, "could not acquire a private staging directory" end
+  local copied, err
+  if windows then
+    copied, err = copyWindowsStage(path, stage)
+  else
+    copied, err = FS.Copy(path, stage)
   end
-  local ok, dest, err = pcall(copyAndPublish)
-  if removeStage and not (ok and dest and package.config:sub(1, 1) == "\\") then os.remove(stage) end
-  if directory then FS.Remove(directory) end
-  if not ok then return nil, dest end
-  return dest, err
+  if not copied then return nil, err end
+  if not windows and not checkPosixAccess(path, stage) then return nil, "could not preserve source file protections" end
+  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+  local dest, publishErr = publishArchive(stage, prefix, index)
+  if dest and directory then
+    os.remove(stage)
+    os.remove(directory)
+  end
+  return dest, publishErr
 end
 
 local function keepBrokenFile(path, basename, bytes)
