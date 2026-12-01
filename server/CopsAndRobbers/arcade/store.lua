@@ -72,8 +72,28 @@ local function shellPath(path)
   return "'" .. path:gsub("'", "'\\''") .. "'"
 end
 
-local function accessReport(path)
-  local opened, pipe, err = pcall(io.popen, "unset POSIXLY_CORRECT; LC_ALL=C getfacl -nEp -- " .. shellPath(path))
+local windowsHelper = (debug.getinfo(1, "S").source:match("^@?(.*[/\\])") or "./") .. "StationFile.cs"
+
+local function windowsStationFile(source, destination, content)
+  local command = [[powershell.exe -NoProfile -NonInteractive -Command "try { ]]
+    .. [[$r = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8); ]]
+    .. [[Add-Type -LiteralPath $r.ReadLine() -ErrorAction Stop; [StationFile]::Run($r) } catch { exit 1 }"]]
+  local pipe, err = io.popen(command, "w")
+  if not pipe then return nil, err end
+  local sent, writeErr = pipe:write(windowsHelper, "\n", source or "", "\n", destination, "\n")
+  if sent then
+    sent, writeErr = pipe:write((content:gsub(".", function(c) return ("%02x"):format(c:byte()) end)), "\n")
+  end
+  local ok = pipe:close()
+  if not sent or not ok then return nil, writeErr or "could not verify station file access or create " .. destination end
+  if store.read(destination) ~= content then return nil, "station file verification failed: " .. destination end
+  return true
+end
+
+local function accessReport(path, regularFile)
+  local quoted = shellPath(path)
+  local guard = regularFile and ("test -f " .. quoted .. " && test ! -L " .. quoted .. " && ") or ""
+  local opened, pipe, err = pcall(io.popen, "unset POSIXLY_CORRECT; " .. guard .. "LC_ALL=C getfacl -nEp -- " .. quoted)
   if not opened or not pipe then return nil, tostring(err or pipe) end
   local report = pipe:read("*a")
   local ok = pipe:close()
@@ -83,13 +103,12 @@ local function accessReport(path)
 end
 
 local function checkStationAccess(path, source, staged)
-  if package.config:sub(1, 1) == "\\" then return true end
   local parent = path:match("^(.*)/") or "."
   local directory, err = accessReport(parent == "" and "/" or parent)
   if not directory then return nil, err end
   if directory:find("\ndefault:", 1, true) then return nil, "station directory has an inherited ACL" end
   if not source then return true end
-  local original, owner = accessReport(source)
+  local original, owner = accessReport(source, true)
   if not original then return nil, owner end
   if original:find("\nmask::", 1, true) or original:find("\n# flags:", 1, true) then
     return nil, "station file has access permissions that BeamMP cannot copy"
@@ -100,27 +119,9 @@ local function checkStationAccess(path, source, staged)
   return true
 end
 
-local function claimDirectory(path)
-  if package.config:sub(1, 1) == "\\" then
-    local command = [[powershell.exe -NoProfile -NonInteractive -Command "]]
-      .. [[try { $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8); ]]
-      .. [[$null = (New-Object -ComObject Scripting.FileSystemObject).CreateFolder($reader.ReadToEnd()) } ]]
-      .. [[catch { exit 1 }"]]
-    local pipe, err = io.popen(command, "w")
-    if not pipe then return nil, err end
-    local sent, writeErr = pipe:write((path:gsub("/", "\\")))
-    local created = pipe:close()
-    if not sent or not created then return nil, writeErr or "could not claim " .. path end
-    return true
-  end
-  if not os.execute("mkdir -m 700 -- " .. shellPath(path)) then return nil, "could not claim " .. path end
-  return true
-end
-
 local function publishConditional(path, workspace, held, content)
   if FS.Exists(workspace) then return nil, "pending station file: " .. workspace end
-  local claimed, claimErr = claimDirectory(workspace)
-  if not claimed then return nil, claimErr end
+  if not os.execute("mkdir -m 700 -- " .. shellPath(workspace)) then return nil, "could not claim " .. workspace end
   local candidate = workspace .. "/stations"
   local called, published, err = pcall(function()
     if held then
@@ -150,25 +151,34 @@ local function writeConditional(path, content, expected, archive)
     if code ~= 2 then return nil, "check recovery file " .. path .. backupSuffix .. ": " .. (err or "file exists") end
   end
 
-  local temp = os.tmpname()
-  local stagedCall, claimed, claimErr = pcall(function()
-    local written, err = writeBytes(temp, content)
-    if not written then return nil, err end
-    return store.copyVerified(temp, staged, content)
-  end)
-  os.remove(temp)
-  if not stagedCall or not claimed then
-    return nil, tostring(claimErr or claimed) .. "; " .. recoveryMessage(path, staged, held)
+  local windows = package.config:sub(1, 1) == "\\"
+  local source = expected ~= false and path
+  if not windows then
+    local temp = os.tmpname()
+    local stagedCall, claimed, claimErr = pcall(function()
+      local written, err = writeBytes(temp, content)
+      if not written then return nil, err end
+      return store.copyVerified(temp, staged, content)
+    end)
+    os.remove(temp)
+    if not stagedCall or not claimed then
+      return nil, tostring(claimErr or claimed) .. "; " .. recoveryMessage(path, staged, held)
+    end
+    local safe, accessErr = checkStationAccess(path, source, staged)
+    if not safe then
+      local cleared, clearErr = os.remove(staged)
+      if not cleared then return nil, tostring(accessErr) .. "; " .. tostring(clearErr) end
+      return nil, accessErr
+    end
   end
 
-  local safe, accessErr = checkStationAccess(path, expected ~= false and path, staged)
-  if not safe then
-    local cleared, clearErr = os.remove(staged)
-    if not cleared then return nil, tostring(accessErr) .. "; " .. tostring(clearErr) end
-    return nil, accessErr
-  end
-
+  local stagedVerified = not windows
   local moveAttempted = false
+  if windows and source then
+    local moved, err = os.rename(path, held)
+    if not moved then return nil, err end
+    moveAttempted = true
+  end
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
       if not moveAttempted then
@@ -176,49 +186,57 @@ local function writeConditional(path, content, expected, archive)
         if code == 2 then return true end
         return nil, readErr or "check the primary against the complete staged station file"
       end
-      local moved, readErr, code = store.read(held)
+      if windows then return os.rename(held, path) end
+      local exists, inspectErr, code = os.rename(held, held)
       if code == 2 then return true end
-      if not moved then return nil, readErr end
-      local ok, copyErr
-      if checkStationAccess(path, held, staged) then
-        ok, copyErr = store.copyVerified(held, path, moved)
-      else
-        ok = os.execute("ln -T -- " .. shellPath(held) .. " " .. shellPath(path))
-        copyErr = "could not restore the displaced inode at " .. path
-        if ok and store.read(path) ~= moved then return nil, "restored station file changed during recovery" end
+      if not exists then return nil, inspectErr end
+      if not os.execute("ln -PT -- " .. shellPath(held) .. " " .. shellPath(path)) then
+        return nil, "could not restore the displaced entry at " .. path
       end
-      if not ok then return nil, copyErr end
-      if store.read(held) ~= moved then return nil, "displaced station file changed during recovery" end
       return os.remove(held)
     end)
     if not recoveryCall or not restored then
       return nil, tostring(err) .. "; recovery incomplete (" .. tostring(restoreErr or restored)
-        .. "); " .. recoveryMessage(path, staged, held, true)
+        .. "); " .. recoveryMessage(path, staged, held, stagedVerified)
+    end
+    if not stagedVerified then
+      if FS.Exists(staged) then return nil, tostring(err) .. "; " .. recoveryMessage(path, staged, held) end
+      return nil, tostring(err)
     end
     local cleared, clearErr = os.remove(staged)
     if not cleared then
-      return nil, tostring(err) .. "; " .. tostring(clearErr) .. "; " .. recoveryMessage(path, staged, held, true)
+      return nil, tostring(err) .. "; " .. tostring(clearErr) .. "; " .. recoveryMessage(path, staged, held, stagedVerified)
     end
     return nil, tostring(err)
   end
 
   local called, published, err = pcall(function()
-    if FS.Exists(held) then return nil, recoveryMessage(path, staged, held, true) end
-    if expected ~= false then
-      moveAttempted = true
-      local moved, moveErr = FS.Rename(path, held)
-      if not moved then return nil, moveErr or "could not move the station file" end
+    if not windows then
+      if FS.Exists(held) then return nil, recoveryMessage(path, staged, held, stagedVerified) end
+      if source then
+        moveAttempted = true
+        local moved, moveErr = FS.Rename(path, held)
+        if not moved then return nil, moveErr or "could not move the station file" end
+        local allowed, err = checkStationAccess(path, held, staged)
+        if not allowed then return nil, err end
+      end
+    end
+    if source then
       local bytes, readErr = store.read(held)
       if not bytes then return nil, readErr or "could not read the displaced file" end
       if bytes ~= expected then return nil, "station file changed before replacement" end
-      local allowed, err = checkStationAccess(path, held, staged)
-      if not allowed then return nil, err end
-      if archive then
-        local copied, archiveErr = archive(held)
-        if not copied then return nil, archiveErr end
-        if store.read(held) ~= expected then return nil, "station file changed during backup" end
-      end
     end
+    if windows then
+      local saved, err = windowsStationFile(source and held, staged, content)
+      if not saved then return nil, err end
+      stagedVerified = true
+    end
+    if source and archive then
+      local copied, archiveErr = archive(held)
+      if not copied then return nil, archiveErr end
+      if store.read(held) ~= expected then return nil, "station file changed during backup" end
+    end
+    if windows then return os.rename(staged, path) end
     return publishConditional(path, staged .. "-publish", expected ~= false and held, content)
   end)
   if not called or not published then return abort(err or published) end
@@ -229,10 +247,11 @@ local function writeConditional(path, content, expected, archive)
       local removed, err = os.remove(held)
       if not removed then return nil, err end
     end
+    if windows then return true end
     return os.remove(staged)
   end)
   if not cleaned or not ok then
-    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held, true)
+    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held, stagedVerified)
   end
   return true
 end
@@ -324,6 +343,11 @@ function store.copyVerified(source, dest, bytes)
   if not copied then return nil, err or "copy failed" end
   if store.read(dest) ~= bytes then return nil, "destination does not contain the backup bytes" end
   return true
+end
+
+function store.copyStationArchive(source, destination, bytes)
+  if package.config:sub(1, 1) == "\\" then return windowsStationFile(source, destination, bytes) end
+  return store.copyVerified(source, destination, bytes)
 end
 
 function store.archiveSavingBackup(path, aside)

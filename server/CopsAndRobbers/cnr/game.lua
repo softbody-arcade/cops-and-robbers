@@ -644,7 +644,7 @@ function M.new(ctx)
       index = index + 1
       dest = prefix .. "-" .. index
     end
-    local ok, err = ctx.store.copyVerified(source, dest, bytes)
+    local ok, err = ctx.store.copyStationArchive(source, dest, bytes)
     if not ok then return nil, "could not back up station data: " .. tostring(err) end
     log("kept a copy of station data as " .. dest:match("[^/\\]+$"))
     return true

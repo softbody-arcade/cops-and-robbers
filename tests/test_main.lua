@@ -2621,6 +2621,63 @@ for _, outcome in ipairs({ "changed bytes", "changed ACL", "competing primary", 
   end)
 end
 
+test("Windows refuses a station save before staging contents when access cannot be verified", function()
+  local original = "private station data"
+  local env, path = bootWithStations(original)
+  local config, popen, open = package.config, io.popen, io.open
+  local written = false
+  package.config = "\\" .. config:sub(2)
+  io.popen = function() return nil, "Windows access inspection denied" end
+  io.open = function(name, mode)
+    if mode == "wb" then written = true end
+    return open(name, mode)
+  end
+  local called, saved = pcall(require("arcade.store").write, path, original .. " updated", original)
+  package.config, io.popen, io.open = config, popen, open
+  local primary = readFileAt(path)
+  env.cleanup()
+  assert(called)
+  assertEq(saved, nil)
+  assertEq(written, false)
+  assertEq(primary, original)
+end)
+
+for _, outcome in ipairs({ "changed bytes", "matching bytes", "dangling link", "new primary" }) do
+  test("station rollback preserves a displaced symlink, " .. outcome, function()
+    local original = '{"stations":[]}'
+    local env, path = bootWithStations(original)
+    local target = path .. ".host-target"
+    if outcome ~= "dangling link" then
+      writeStationFixture(target, outcome == "matching bytes" and original or "host data")
+    end
+    local rename = FS.Rename
+    FS.Rename = function(from, to)
+      if from ~= path then return rename(from, to) end
+      assert(os.remove(path))
+      assert(os.execute(("ln -s -- %q %q"):format(target, path)))
+      assert(rename(from, to))
+      if outcome == "new primary" then writeStationFixture(path, "new primary") end
+      return true
+    end
+    local store = require("arcade.store")
+    local saved = store.write(path, "station update", original)
+    local entry = outcome == "new primary" and path .. ".station-save-original" or path
+    local pipe = assert(io.popen(("readlink -- %q"):format(entry)))
+    local link = pipe:read("*l")
+    pipe:close()
+    local primary, pending = readFileAt(path), store.pendingConditional(path)
+    env.cleanup()
+    assertEq(saved, nil)
+    assertEq(link, target)
+    if outcome == "new primary" then
+      assertEq(primary, "new primary")
+      assert(pending)
+    else
+      assertEq(pending, nil)
+    end
+  end)
+end
+
 test("a first publication leaves the directory's default ACL in force", function()
   local env = boot()
   local dir = env.dir .. "data/stations"
@@ -2931,18 +2988,19 @@ for _, canRestore in ipairs({true, false}) do
     local bytes = '{"stations":[{"x":0,"y":0,"z":0}]}\r\n'
     local env, path = bootWithStations(bytes)
     local held = path .. ".station-save-original"
-    local rename, copy = FS.Rename, FS.Copy
+    local rename, execute = FS.Rename, os.execute
     FS.Rename = function(from, to)
       local ok, err = rename(from, to)
       if from == path and ok then error("injected rename exception") end
       return ok, err
     end
-    FS.Copy = function(from, to)
-      if from == held and to == path and not canRestore then error("injected restore exception") end
-      return copy(from, to)
+    os.execute = function(command)
+      if not canRestore and command:find("ln -PT", 1, true) then error("injected restore exception") end
+      return execute(command)
     end
     env.positions[1] = 0
     local called, err = pcall(env.call, "cnr_panel", 1, '{"action":"station","op":"remove"}')
+    os.execute = execute
     local saved, backup = readFileAt(path), readFileAt(held)
     local staged = readFileAt(path .. ".station-save")
     local count = panelOf(env).stationCount

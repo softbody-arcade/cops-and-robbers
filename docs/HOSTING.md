@@ -40,14 +40,24 @@ For a five-second lightning test, choose **Night** and **Thunderstorm** in the S
 Use the Map tab to add or remove a station while BeamMP is running. To edit
 `data/stations/<map>.json` in place, stop the server first, save and close the
 file in your editor, then restart the server to load your changes. Discovery
-and panel saves can replace the file while the server is running. To reserve
-a temporary directory beside the map file, BeamMP uses `mkdir` on Linux and
-Windows PowerShell on Windows. Give it permission to create and remove
-directories there.
+and panel saves can replace the file while the server is running.
 
-On Linux, install `getfacl` from the `acl` package. The server checks the
-station file before moving it. If it has an extended POSIX ACL, special mode
-bits, or ownership that a new file would change, the server leaves it in place.
+On Windows, station saves use Windows PowerShell and its built-in C# compiler.
+The server creates a new file beside the map file and checks its owner, group
+and access rules against the displaced file before writing any bytes. If they
+differ, or the original is encrypted, read-only or a reparse point, it skips
+the save. A competing primary keeps its name during publication and rollback.
+BeamMP's copy uses the C++ filesystem library. On MSVC the underlying
+Windows call omits the original security descriptor.
+[BeamMP implementation](https://github.com/BeamMP/BeamMP-Server/blob/v3.9.3/src/LuaAPI.cpp#L558-L566)
+· [MSVC implementation](https://github.com/microsoft/STL/blob/main/stl/src/filesystem.cpp)
+· [Microsoft CopyFile2 documentation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfile2).
+
+On Linux, install GNU coreutils and `getfacl` from the `acl` package. Give
+BeamMP permission to create and remove a temporary directory beside the map
+file. The server checks the station file before moving it. If it is a symbolic
+link or has an extended POSIX ACL, special mode bits, or ownership that a new
+file would change, the server leaves it in place.
 It also skips saves in directories with a default ACL or when it cannot read
 the access information. You can maintain those station files while BeamMP is
 stopped.
