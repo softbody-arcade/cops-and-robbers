@@ -319,19 +319,37 @@ test("a gap in same-second archives keeps their numeric order", function()
   end)
 end)
 
+local function loadWithStageCommand(service, run)
+  local execute = os.execute
+  os.execute = function(command)
+    if command:find("python3 -I -c", 1, true) then return run(execute, command) end
+    return execute(command)
+  end
+  local ok, live = pcall(service.load, service)
+  os.execute = execute
+  assert(ok, live)
+  return live
+end
+
+local function unavailableCommand()
+  return nil, "exit", 127
+end
+
 test("a failed copy removes its partial staging data", function()
-  withSettings("{partial extra", function(service, path, backup, logs)
-    local stage
-    FS.Copy = function(_, dst)
-      stage = dst
-      assert(store.write(dst, "{partial"))
-      return false, "interrupted"
-    end
-    sameValues(service:load(), defaults)
-    assertEq(store.read(path), "{partial extra")
-    assertEq(logs[1], warning .. "could not keep a copy: interrupted")
+  local bytes = "{" .. string.rep("x", 8192)
+  withSettings(bytes, function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging.d/copy"
+    local partial
+    local live = loadWithStageCommand(service, function(execute, command)
+      local ok, kind, code = execute("ulimit -f 1 && trap '' XFSZ && " .. command)
+      partial = store.read(stage)
+      return ok, kind, code
+    end)
+    sameValues(live, defaults)
+    assert(partial and #partial > 0 and #partial < #bytes)
+    assertEq(store.read(path), bytes)
+    assertEq(logs[1], warning .. "could not keep a copy: could not write the staged config bytes")
     assertEq(FS.Exists(backup), false)
-    assert(stage)
     assertEq(FS.Exists(stage), false)
     assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
   end)
@@ -339,17 +357,16 @@ end)
 
 test("a successful copy with different bytes removes its stage", function()
   withSettings("{broken", function(service, path, backup, logs)
-    local stage
-    FS.Copy = function(_, dst)
-      stage = dst
-      return store.write(dst, "{different")
-    end
-    sameValues(service:load(), defaults)
+    local live = loadWithStageCommand(service, function(execute, command)
+      assert(store.write(path, "{different"))
+      local ok, kind, code = execute(command)
+      assert(store.write(path, "{broken"))
+      return ok, kind, code
+    end)
+    sameValues(live, defaults)
     assertEq(store.read(path), "{broken")
     assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
     assertEq(FS.Exists(backup), false)
-    assert(stage)
-    assertEq(FS.Exists(stage), false)
     assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
   end)
 end)
@@ -358,7 +375,7 @@ test("a competing staging directory survives a failed copy", function()
   withSettings("{broken", function(service, path, backup)
     local competing = path .. ".corrupt-staging.d"
     local execute = os.execute
-    local raced = false
+    local raced, unconfirmed = false, nil
     os.execute = function(command)
       if command:match("^mkdir ") and not raced then
         raced = true
@@ -369,17 +386,55 @@ test("a competing staging directory survives a failed copy", function()
     end
     FS.Copy = function(_, dst)
       if FS.Exists(dst) then return false, "occupied" end
+      unconfirmed = dst
       assert(store.write(dst, "{partial"))
       return false, "interrupted"
     end
-    local ok, live = pcall(service.load, service)
+    local ok, live = pcall(loadWithStageCommand, service, unavailableCommand)
     os.execute = execute
     assert(ok, live)
     sameValues(live, defaults)
     assert(raced)
     assertEq(store.read(competing .. "/copy"), "{host")
+    assertEq(store.read(unconfirmed), "{partial")
     assertEq(store.read(path), "{broken")
     assertEq(FS.Exists(backup), false)
+  end)
+end)
+
+test("a competing child in a reserved staging directory survives a copy collision", function()
+  withSettings("{partial extra", function(service, path, backup, logs)
+    local copy = FS.Copy
+    local competing = path .. ".corrupt-staging.d/copy"
+    FS.Copy = function(src, dst)
+      assertEq(dst, competing)
+      assert(store.write(competing, "{partial"))
+      return copy(src, dst)
+    end
+    sameValues(loadWithStageCommand(service, unavailableCommand), defaults)
+    assertEq(store.read(competing), "{partial")
+    assertEq(store.read(path), "{partial extra")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: File exists")
+    FS.Copy = copy
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{partial extra")
+    assertEq(store.read(competing), "{partial")
+  end)
+end)
+
+test("exclusive staging preserves a competing child with matching bytes", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging.d/copy"
+    local live = loadWithStageCommand(service, function(execute, command)
+      assert(store.write(stage, "{broken"))
+      return execute(command)
+    end)
+    sameValues(live, defaults)
+    assertEq(store.read(stage), "{broken")
+    assertEq(store.read(path), "{broken")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: could not acquire the staging file")
   end)
 end)
 
@@ -492,7 +547,7 @@ test("copy failure logs the error and loads defaults", function()
       called = true
       return nil, "denied"
     end
-    sameValues(service:load(), defaults)
+    sameValues(loadWithStageCommand(service, unavailableCommand), defaults)
     assertEq(called, true)
     sameValues(logs, { warning .. "could not keep a copy: denied" })
     assertEq(store.read(path), "{broken")
@@ -502,7 +557,7 @@ end)
 test("a copy failure without an error message still loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
     FS.Copy = function() return nil end
-    sameValues(service:load(), defaults)
+    sameValues(loadWithStageCommand(service, unavailableCommand), defaults)
     sameValues(logs, { warning .. "could not keep a copy: nil" })
   end)
 end)
@@ -513,6 +568,14 @@ test("an empty settings file keeps an empty copy", function()
     assertEq(store.read(backup), "")
     assertEq(store.read(path), "")
     sameValues(logs, { kept })
+  end)
+end)
+
+test("a corrupt settings archive keeps the source file permissions", function()
+  withSettings("{broken", function(service, path, backup)
+    assert(os.execute("chmod 640 '" .. path .. "'"))
+    sameValues(service:load(), defaults)
+    assert(os.execute("test \"$(stat -c %a '" .. backup .. "')\" = 640"))
   end)
 end)
 

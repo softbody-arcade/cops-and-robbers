@@ -261,20 +261,23 @@ local function posixPath(path)
   return "'" .. path:gsub("'", "'\\''") .. "'", path
 end
 
-local function windowsPathCommand(path, script)
+local function windowsPathExpression(path)
   local bytes = {}
   for i = 1, #path do bytes[i] = path:byte(i) end
+  return '[Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. '))'
+end
+
+local function windowsPathCommand(path, script)
   local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
-    .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
-    .. script .. '""'
-  return os.execute(command) == true
+    .. '$path = ' .. windowsPathExpression(path) .. '; ' .. script .. '""'
+  return os.execute(command)
 end
 
 local function isIndependentArchive(path)
   if package.config:sub(1, 1) == "\\" then
     return windowsPathCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
       .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
-      .. '-or $item.LinkType) { exit 1 }; exit 0')
+      .. '-or $item.LinkType) { exit 1 }; exit 0') == true
   end
   local quoted, literal = posixPath(path)
   local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
@@ -314,7 +317,7 @@ end
 local function createStageDirectory(path)
   if package.config:sub(1, 1) == "\\" then
     return windowsPathCommand(path, 'try { $fs = New-Object -ComObject Scripting.FileSystemObject -ErrorAction Stop; '
-      .. '$null = $fs.CreateFolder($path); exit 0 } catch { exit 1 }')
+      .. '$null = $fs.CreateFolder($path); exit 0 } catch { exit 1 }') == true
   end
   return os.execute("mkdir -m 700 " .. posixPath(path) .. " 2>/dev/null") == true
 end
@@ -334,11 +337,47 @@ local function archiveStage(path)
   end
 end
 
+local function copyIntoNewStage(path, stage)
+  if package.config:sub(1, 1) == "\\" then
+    return windowsPathCommand(stage, "$ErrorActionPreference = 'Stop'; "
+      .. 'try { $src = [IO.File]::OpenRead(' .. windowsPathExpression(path) .. '); '
+      .. '$dst = [IO.File]::Open($path, [IO.FileMode]::CreateNew) } catch { exit 1 }; '
+      .. 'try { $src.CopyTo($dst); $dst.Dispose() } catch { exit 73 }; exit 0')
+  end
+  local script = [[
+import os, shutil, sys
+with open(sys.argv[1], "rb") as src:
+    dst = open(sys.argv[2], "xb")
+    try:
+        with dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fchmod(dst.fileno(), os.fstat(src.fileno()).st_mode)
+    except OSError:
+        sys.exit(73)
+]]
+  return os.execute("umask 077 && python3 -I -c '" .. script .. "' " .. posixPath(path) .. " " .. posixPath(stage) .. " 2>/dev/null")
+end
+
+local function copyStage(path, stage, directory)
+  if directory then
+    local copied, kind, code = copyIntoNewStage(path, stage)
+    if copied == true then return true, true end
+    if kind == "exit" and code == 73 then return false, true, "could not write the staged config bytes" end
+    if kind ~= "exit" or (code ~= 126 and code ~= 127) then
+      return false, false, "could not acquire the staging file"
+    end
+  end
+  local copied, err = FS.Copy(path, stage)
+  return copied, false, err
+end
+
 local function saveArchive(path, bytes, prefix, index)
   local stage, directory = archiveStage(path)
-  local removeStage = directory ~= nil
+  local removeStage = false
   local function copyAndPublish()
-    local copied, copyErr = FS.Copy(path, stage)
+    local copied, copyErr
+    copied, removeStage, copyErr = copyStage(path, stage, directory)
     if not copied then return nil, copyErr end
     if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
     removeStage = true
