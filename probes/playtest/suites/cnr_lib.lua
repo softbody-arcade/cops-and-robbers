@@ -62,6 +62,7 @@ local restoredRig, trailerOf
 
 local function cleanup(ctx, continuing)
   local s = ctx.state
+  s.noteDarkRelease = nil
   local function undo(key, fn)
     if not s[key] then return end
     local ok, err = pcall(fn, s[key])
@@ -546,7 +547,9 @@ return function(helpers, areas)
     add(step, true)
   end
   local function poll(label, timeout, description, fn, enter, fatal)
-    add({name = group .. " / " .. label, timeout = timeout, description = description, enter = enter, poll = fn, fatal = fatal})
+    local step = {name = group .. " / " .. label, timeout = timeout, description = description, enter = enter, poll = fn, fatal = fatal}
+    add(step)
+    return step
   end
   local function idle(ctx) return ctx.state.panel.phase == "idle" end
   local function awaitIdle(label)
@@ -554,7 +557,7 @@ return function(helpers, areas)
   end
   local function settle(label, notePositions)
     local quietSince
-    poll(label, 30, "Waiting up to 30 seconds for the placed cars to stand still (under 0.3 m/s for one second).", function(ctx)
+    local step = poll(label, 30, "Waiting up to 30 seconds for the placed cars to stand still (under 0.3 m/s for one second).", function(ctx)
       local moving = false
       for _, id in ipairs(ctx.state.placed or {}) do
         local car = be:getObjectByID(id)
@@ -581,6 +584,14 @@ return function(helpers, areas)
       quietSince = nil
       if notePositions then notePositions(ctx, "entering settle") end
     end)
+    if notePositions then
+      local timeout = step.onTimeout
+      step.onTimeout = function(ctx)
+        local ok, err = pcall(notePositions, ctx, "at settle timeout")
+        timeout(ctx)
+        if not ok then error(err, 0) end
+      end
+    end
   end
   local function waitSightOut(label, who)
     poll(label, 12, "Waiting up to ten seconds until the cop no longer sees the runner, so the next check starts from out of sight.", function(ctx)
@@ -653,10 +664,11 @@ return function(helpers, areas)
       end
     end)
   end
-  local function go(after)
+  local function go(after, before)
     poll("go", 60, "The suite presses GO itself as soon as the round allows it; nothing to do.", function(ctx)
       local p = ctx.state.panel
       if (p.phase == "prep" or p.phase == "ready") and p.can and p.can.go and not p.goBlocked then
+        if before then before(ctx) end
         command(ctx, "go")
         if after then after(ctx) end
         return true
@@ -699,7 +711,14 @@ return function(helpers, areas)
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
-    ctx.listen("cnr_release", function() s.releaseSeen = true end)
+    ctx.listen("cnr_release", function()
+      s.releaseSeen = true
+      local note = s.noteDarkRelease
+      if note then
+        s.noteDarkRelease = nil
+        note(ctx, "on cnr_release")
+      end
+    end)
     ctx.listen("cnr_roundEnd", function(data)
       if s.round and not s.expectedRoundEnd then s.unexpectedRoundEnd = tostring(data and data.reason) end
     end)
@@ -1307,16 +1326,54 @@ return function(helpers, areas)
   end
 
   areas_.night = function()
+    local darkGroup = "#12 night sight dark"
+    local function noteDarkPositions(ctx, stage, runnerId, copId, targets)
+      local function xyz(p) return string.format("(%.1f,%.1f,%.1f)", p.x, p.y, p.z) end
+      local function position(role, id)
+        if not id then return role .. " unavailable" end
+        local car = be:getObjectByID(id)
+        local pos = car and car:getPosition()
+        local target = targets and targets[id]
+        local text = role .. " " .. id .. " at " .. (pos and xyz(pos) or "missing")
+        if target then
+          text = text .. " target " .. xyz(target)
+          if pos then text = text .. string.format(" off %.1f m", pos:distance(target)) end
+        end
+        return text
+      end
+      local rows = {position("runner", runnerId)}
+      if copId then
+        rows[2] = position("cop", copId)
+      else
+        -- Until range measurement selects a cop, any registered cop could be the one placed.
+        for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
+          if entry.role == "cop" then rows[#rows + 1] = position("cop", entry.obj:getID()) end
+        end
+        if #rows == 1 then rows[2] = "cop unavailable" end
+      end
+      ctx.note("Dark road " .. stage .. ": " .. table.concat(rows, "; "))
+    end
+    local function noteCurrentDarkPositions(ctx, stage)
+      local runner = be:getPlayerVehicle(0)
+      noteDarkPositions(ctx, stage, runner and runner:getID())
+    end
+    local function beforeDarkGo(ctx)
+      noteCurrentDarkPositions(ctx, "before GO")
+      ctx.state.noteDarkRelease = noteCurrentDarkPositions
+    end
+
     group = "#12 night sight"
     settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false, weatherChanges = false})
     local function nightRound(fn)
       practice("runner", false)
       run("record night sight lines", "Starting the night sight recording before GO, so every sight change is captured.", captureSight)
-      go()
+      local dark = group == darkGroup
+      go(nil, dark and beforeDarkGo)
       awaitAI("cop", "Waiting up to 15 seconds for release and the AI cops to be ready.")
       run("freeze AI", "Freezing the AI cops so they will not chase you during the night test.", function(ctx)
         local cops = {}
         for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do if entry.role == "cop" then cops[#cops + 1] = entry end end
+        if dark then noteCurrentDarkPositions(ctx, "AI ready, before freeze") end
         assert(#cops > 0, "AI cops missing")
         freezeAI(ctx, cops)
       end)
@@ -1352,21 +1409,6 @@ return function(helpers, areas)
       error("AI cop missing", 0)
     end
     local function nightCop(ctx) return ctx.state.night.copId end
-    local function noteDarkPositions(ctx, stage, runnerId, copId, targets)
-      local function xyz(p) return string.format("(%.1f,%.1f,%.1f)", p.x, p.y, p.z) end
-      local function position(role, id)
-        local car = be:getObjectByID(id)
-        local pos = car and car:getPosition()
-        local target = targets and targets[id]
-        local text = role .. " " .. id .. " at " .. (pos and xyz(pos) or "missing")
-        if target then
-          text = text .. " target " .. xyz(target)
-          if pos then text = text .. string.format(" off %.1f m", pos:distance(target)) end
-        end
-        return text
-      end
-      ctx.note("Dark road " .. stage .. ": " .. position("runner", runnerId) .. "; " .. position("cop", copId))
-    end
     local function placeNight(ctx, key, copFacesAway)
       local night, spot = ctx.state.night, currentSpots()[key]
       placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot},
@@ -1389,16 +1431,15 @@ return function(helpers, areas)
         end
       end, markSight)
     end
-    group = "#12 night sight dark"
+    group = darkGroup
     when(onSpots, function()
       nightRound(function()
         local function placeRunner(placeAndSwitchLamps)
           run("place at dark spot, lamps off", "Placing you in the dark with your lamps off, right after release.", function(ctx)
             local runnerId = assert(be:getPlayerVehicle(0), "player vehicle missing"):getID()
-            local copId = pickCop(ctx).obj:getID()
-            noteDarkPositions(ctx, "after release, before runner placement", runnerId, copId)
+            noteDarkPositions(ctx, "after freeze, before runner placement", runnerId)
             placeAndSwitchLamps(ctx)
-            noteDarkPositions(ctx, "after runner placement", runnerId, copId, ctx.state.placedTargets)
+            noteDarkPositions(ctx, "after runner placement", runnerId, nil, ctx.state.placedTargets)
           end)
         end
         placeRunner(function(ctx)
