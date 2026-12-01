@@ -87,7 +87,32 @@ server-log:
 	./scripts/server log
 
 NEED_BASE = [ -n "$$ARCADE_BASE" ] || { echo '$@ requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1; }
-SERVER_PORT = port=$$(python3 -I -c 'import sys, tomllib; config = tomllib.load(open(sys.argv[1], "rb")); port = config.get("General", config).get("Port"); print(port) if type(port) is int and 1 <= port <= 65535 else sys.exit(1)' .testserver/ServerConfig.toml 2>/dev/null) || { echo '$@ requires a valid Port (1–65535) in .testserver/ServerConfig.toml and Python 3.11 or newer.' >&2; exit 1; }
+define SERVER_PORT
+port=$$(awk '\
+  /^[[:space:]]*(#|$$)/ { next } \
+  index($$0, "\"\"\"") || index($$0, "\047\047\047") { unsupported = 1; next } \
+  /^[[:space:]]*\[/ { \
+    if ($$0 !~ /^[[:space:]]*\[[[:space:]]*[[:alnum:]_.-]+[[:space:]]*\][[:space:]]*(#.*)?$$/) { unsupported = 1; next } \
+    section = $$0; sub(/^[[:space:]]*\[[[:space:]]*/, "", section); sub(/[[:space:]]*\].*$$/, "", section); \
+    if (section ~ /^General(\.|$$)/) has_general = 1; \
+    next; \
+  } \
+  section == "" && /^[[:space:]]*(General|"General"|\047General\047)[[:space:]]*[.=]/ { unsupported = 1; next } \
+  (section == "" || section == "General") && /^[[:space:]]*(Port|"Port"|\047Port\047)[[:space:]]*[.=]/ { \
+    count[section]++; \
+    if ($$0 ~ /^[[:space:]]*Port[[:space:]]*=[[:space:]]*[1-9][0-9]*[[:space:]]*(#.*)?$$/) { \
+      value = $$0; sub(/^[^=]*=[[:space:]]*/, "", value); sub(/[[:space:]#].*$$/, "", value); \
+      if (value + 0 <= 65535) ports[section] = value; \
+    } \
+  } \
+  END { \
+    section = has_general ? "General" : ""; \
+    if (unsupported || count[section] != 1 || !(section in ports)) exit 1; \
+    print ports[section]; \
+  }' .testserver/ServerConfig.toml 2>/dev/null) || { \
+  echo '$@ requires a plain decimal Port (1–65535) in [General], or at the top level if [General] is absent, in .testserver/ServerConfig.toml. Use simple table headers and single-line strings.' >&2; exit 1; \
+}
+endef
 
 game playtest game-stop clients-stop: override export ARCADE_BASE := $(value ARCADE_BASE)
 playtest: override export SUITE := $(value SUITE)

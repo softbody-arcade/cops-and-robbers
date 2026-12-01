@@ -55,7 +55,9 @@ extension against stubbed game functions).
 
 Set `PLAYTEST=1 ARCADE_BASE=<trusted-arcade-base-checkout>` on either start to install playtest tools. `BEAMNG_USER` overrides the default `~/.local/share/BeamNG/BeamNG.drive/current` user folder.
 
-With `PLAYTEST=1`, set `PLAYTEST_KEEP` to save the staged suites and their commit ID in an empty or missing directory. Its parent must be writable. Staging takes an exclusive `flock` on that parent and publishes the directory after the server starts, so you can reuse the path after a packaging or startup failure. `make game` and `make playtest` use Python 3.11 or newer to read the test server port from `.testserver/ServerConfig.toml`.
+With `PLAYTEST=1`, set `PLAYTEST_KEEP` to save the staged suites and their commit ID in an empty or missing directory. Its parent must be writable. Staging takes an exclusive `flock` on that parent and publishes the directory after the server starts, so you can reuse the path after a packaging or startup failure.
+
+For `make game` and `make playtest`, write the test server port as a plain decimal integer such as `Port = 30814` under `[General]` in `.testserver/ServerConfig.toml`. A top-level `Port` also works if there is no `[General]` table. Use unquoted table names and single-line strings.
 
 The version lives in four places (server `main.lua`, client `copsAndRobbers.lua`, `mod_info/.../info.json`, the
 `docs/FEATURES.md` heading); `tests/test_version.lua` checks they agree and the other tests read it from the server.

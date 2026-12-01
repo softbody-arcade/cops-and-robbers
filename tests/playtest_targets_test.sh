@@ -105,16 +105,38 @@ ARCADE_BASE="$base" mk game
 args
 expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
 
-printf '[Other]\nPort = 1234\n[General]\nPort = 30_814 # test server\n' > .testserver/ServerConfig.toml
+printf '[Other]\nPort = 1234\n[ General ] # server\nPort = 30814 # test server\n[Later]\nPort = 1235\n' > .testserver/ServerConfig.toml
 fresh
 ARCADE_BASE="$base" mk game
 args
 expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
-printf '[General]\nPort = "30814"\n' > .testserver/ServerConfig.toml
+
+printf 'Port = 30814\n[Other]\nPort = 1234\n' > .testserver/ServerConfig.toml
 fresh
-if ARCADE_BASE="$base" mk playtest SUITE=smoke > "$tmp/out" 2>&1; then exit 1; fi
-grep -q ServerConfig.toml "$tmp/out"
-[[ ! -e $rec/args ]]
+ARCADE_BASE="$base" mk playtest SUITE=smoke
+check_suite_call smoke
+
+printf '[General]\nPort = 9999\n' > .testserver/ServerConfig.toml
+fresh
+ARCADE_BASE="$base" mk game
+args
+expect_equal run game --checkout "$here" --server-port 9999 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+for config in '[General]\nPort = "30814"' '[General]\nPort = 30_814' \
+  '[General]\nPort = 30814junk' '[General]\nPort = 65536' \
+  '[General]\nPort = 100000' '[General]\nPort = 30814\n"Port" = 1234' \
+  'Port = 30814\nGeneral.Port = 1234' \
+  '[Other]\nPort = 1234' '[Other]\nPort = 1234\n[General]' \
+  '[Other]\nName = """\n[General]\nPort = 1234\n"""'; do
+  printf '%b\n' "$config" > .testserver/ServerConfig.toml
+  fresh
+  if ARCADE_BASE="$base" mk playtest SUITE=smoke > "$tmp/out" 2>&1; then
+    printf 'unexpectedly accepted port config: %s\n' "$config" >&2
+    exit 1
+  fi
+  grep -q ServerConfig.toml "$tmp/out"
+  [[ ! -e $rec/args ]]
+done
 
 fresh
 ARCADE_BASE="$base" mk game-stop
