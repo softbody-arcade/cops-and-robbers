@@ -1,5 +1,4 @@
 dofile("tests/env_stubs.lua")
--- Keep other fixtures' cached modules paired with the dependencies they loaded.
 local modules = { "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }
 local savedModules = {}
 for _, name in ipairs(modules) do savedModules[name] = package.loaded[name] end
