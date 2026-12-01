@@ -1172,22 +1172,7 @@ local function registerEvent(name, handler)
   registeredEvents[#registeredEvents + 1] = name
 end
 
-local function onExtensionLoaded()
-  unloaded = false
-  conditions = arcade.conditions
-  local ok, saved = pcall(jsonReadFile, modes.FILE)
-  modesState = modes.new(ok and saved or nil)
-  local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
-  prefs = playerSettings.load(readOk and savedPrefs or nil)
-  hudfeed.settings(prefs)
-  apps.refreshApps()
-  apps.start(clock)
-  inputs.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
-  ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
-  traffic.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
-  hudfeed.onLobbyRefresh(checkBinding)
-  conditions.setGameHooks({ gate = function() return active or spectating end, onSky = onSky })
-  if not AddEventHandler then return end
+local function registerEvents()
   registerEvent("cnr_planStart", onPlanStart)
   registerEvent("cnr_pickVehicle", onPickVehicle)
   registerEvent("cnr_roundSetup", onRoundSetup)
@@ -1271,6 +1256,26 @@ local function onExtensionLoaded()
   registerEvent("cnr_panelState", onPanelState)
   registerEvent("cnr_stationList", onStationList)
   registerEvent("cnr_panelReply", function(data) guihooks.trigger("CnRPanelReply", jsonDecode(data) or {}) end)
+end
+
+local function onExtensionLoaded()
+  unloaded = false
+  conditions = arcade.conditions
+  local ok, saved = pcall(jsonReadFile, modes.FILE)
+  modesState = modes.new(ok and saved or nil)
+  local readOk, savedPrefs = pcall(jsonReadFile, playerSettings.FILE)
+  prefs = playerSettings.load(readOk and savedPrefs or nil)
+  hudfeed.settings(prefs)
+  apps.refreshApps()
+  apps.start(clock)
+  inputs.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
+  ai.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
+  traffic.setNotify(function(msg, tone) hudfeed.event(msg, clock, tone) end)
+  hudfeed.onLobbyRefresh(checkBinding)
+  conditions.setGameHooks({ gate = function() return active or spectating end, onSky = onSky })
+  if not AddEventHandler then return end
+  registerEvents()
+  sendServer("cnr_hudReady")
 end
 
 function M.vehicleModes(data)

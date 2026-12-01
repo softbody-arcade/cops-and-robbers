@@ -1,3 +1,4 @@
+TriggerServerEvent "cnr_hudReady" {}
 core_environment.enableChanges true
 core_environment.setState nil
 core_environment.setState {["cloudCover"]=2.2000,["fogDensity"]=2.0000,["groundWind"]={["x"]=5.0000,["y"]=0.0000,["z"]=0.0000},["play"]=false,["temperatureCurveOverrideC"]=false,["time"]=0.5000,["windSpeed"]=0.5000} 3.0000
