@@ -1676,7 +1676,7 @@ do
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
     world.seat = world.traffic[50] and 50 or 53
-    world.traffic[50] = nil -- the previously observed AI row can disappear on a seat change
+    world.traffic[50] = nil
   end
   assert(drive(step, ctx, function(c)
     if c.t < 3 then assert(attempts == 0 and #c.inputs == 0, "switching off prevents spawn and input") end
@@ -1740,8 +1740,6 @@ do
   end
   step.enter(ctx)
   assert(not step.poll(ctx))
-  -- The retained run switched into the first pickup before group activation.
-  -- GE registers a player-controlled pickup with AI disabled.
   world.seat = 76775
   world.existing[76775], world.spawnTags = true, {[76775] = tag}
   world.own[76775] = true

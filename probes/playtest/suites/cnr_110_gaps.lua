@@ -7,7 +7,7 @@ local READING_TOLERANCE = 0.5
 local FRESH_SECONDS = 1
 local END_SECONDS = 40
 local SWITCH_EVERY = 2
-local LATE_TRAFFIC_CLEANUP_SECONDS = 15 -- arcade/traffic.stop keeps deleting late spawns this long
+local LATE_TRAFFIC_CLEANUP_SECONDS = 15
 local REJOIN_SECONDS = 480
 local REJOIN_WAIT_SECONDS = 720
 local SEAT_SECONDS = 300
@@ -1396,7 +1396,6 @@ return function(helpers, release)
     local pool = c.aiPool
     local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     local entry = type(data) == "table" and data[id]
-    -- GE skips AI setup when the player is already driving the pickup at group activation.
     local registered = type(entry) == "table" and type(entry.isAi) == "boolean"
     local seat = id and be:getObjectByID(id)
     if switching and id ~= c.startSeat and seat and (pool[id] or registered) and
