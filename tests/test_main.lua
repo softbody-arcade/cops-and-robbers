@@ -2292,9 +2292,10 @@ test("a lobby change still goes out when the panel push errors", function()
     failed = failed + 1
     error("boom")
   end
-  capturingLogs(function() env.call("cnr_tick") end)
+  env.call("cnr_tick")
   MP.GetPlayers = realGet
   assertEq(failed, 1)
+  assertEq(env.logHas("panel update failed:"), true)
   assertEq(decodeJson(assert(env.lastSent("cnr_lobby")).data).online, 1)
   env.cleanup()
 end)
@@ -5567,6 +5568,71 @@ test("an AI runner replacement clears both AI and human sight of the old target"
   env.cleanup()
 end)
 
+test("Practice AI sight survives a fresh client Lua state on the same connection", function()
+  dofile("tests/client_stubs.lua")
+  local env = boot({config='{"helicopter":false}'})
+  local function freshClientReports()
+    env.sent = {}
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, PICK)
+    assertEq(sentTo(env, "cnr_setupAI", 1), nil)
+    local serverFS = FS
+    local client = bootClient()
+    client.fire("cnr_roundSetup", decodeJson(sentTo(env, "cnr_roundSetup", 1)))
+    client.tick(1)
+    local placed = assert(client.lastSent("cnr_myVehicle"))
+    placeAI(env, placed.vid, 0)
+    env.positions[1] = 0
+    env.call("cnr_myVehicle", 1, encode(placed))
+    client.fire("cnr_setupAI", decodeJson(sentTo(env, "cnr_setupAI", 1)))
+    client.tick(1)
+    env.go()
+    client.veh.pos = vec3(0, 30, 0)
+    for _, car in ipairs(client.spawned) do car.veh.pos = vec3(0, 0, 0) end
+    client.fire("cnr_release", {})
+    client.tick(0.25)
+    FS = serverFS
+    local registration = assert(client.lastSent("cnr_aiVehicles"))
+    local observation = assert(client.lastSent("cnr_sight"))
+    assertEq(observation.seen, true)
+    for _, car in ipairs(registration.ai) do placeAI(env, car.vid, 300) end
+    advanceSight(env, 41)
+    env.sent = {}
+    return registration, observation
+  end
+  local function sendReports(registration, observation)
+    env.call("cnr_aiVehicles", 1, encode(registration))
+    env.call("cnr_sight", 1, encode(observation))
+    advanceSight(env)
+    return runnerSpotted(env)
+  end
+  local oldCars, oldSight = freshClientReports()
+  assertEq(sendReports(oldCars, oldSight), true, "first Practice")
+  env.panel(1, "end")
+  local newCars, newSight = freshClientReports()
+  assertEq(sendReports(oldCars, oldSight), nil, "delayed previous Practice")
+  assertEq(sendReports(newCars, newSight), true, "Practice after Lua reload")
+  env.cleanup()
+end)
+
+test("a Practice reroll sends the latest accepted AI instance when placement finishes", function()
+  local env = boot()
+  env.panel(1, "test runner")
+  env.call("cnr_vehiclePicked", 1, PICK)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  placeAI(env, 2, 300)
+  registerAI(env, -10, 2, 7)
+  env.panel(1, "reroll")
+  env.sent = {}
+  env.call("cnr_vehiclePicked", 1, PICK)
+  assertEq(sentTo(env, "cnr_setupAI", 1), nil)
+  placeAI(env, 3, 300)
+  registerAI(env, -11, 3, 8)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  assertEq(decodeJson(sentTo(env, "cnr_setupAI", 1)).instanceFloor, 8)
+  env.cleanup()
+end)
+
 test("Practice rejects old registrations across rounds and starts a new serial sequence on reconnect", function()
   local env = boot({config='{"helicopter":false}'})
   setupPracticeSight(env, "runner")
@@ -5590,6 +5656,7 @@ test("Practice rejects old registrations across rounds and starts a new serial s
   env.call("onPlayerDisconnect", 1)
   env.call("onPlayerJoin", 1)
   setupPracticeSight(env, "runner")
+  assertEq(decodeJson(sentTo(env, "cnr_setupAI", 1)).instanceFloor, nil)
   env.sent = {}
   registerAI(env, -10, 2, 1)
   advanceSight(env, 41)

@@ -272,6 +272,7 @@ function M.new(ctx)
     end
     self.pendingAISetup = nil
     self.aiSpawnsLeft = payload.aiOnly and #payload.ai or 0
+    payload.instanceFloor = self.connectionSerial[pid]
     send(pid, "cnr_setupAI", payload)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
   end

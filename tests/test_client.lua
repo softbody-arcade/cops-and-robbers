@@ -5759,6 +5759,21 @@ local function registered(env)
   return result
 end
 
+test("Practice setup keeps locally issued AI instances ahead of a lower server floor", function()
+  local env = bootClient()
+  local setup = practice(env, "runner", 400, true)
+  setup.instanceFloor = 8
+  env.fire("cnr_setupAI", setup)
+  sample(env)
+  local first = registered(env)
+  local highest = math.max(first[-11].instance, first[-12].instance)
+  assert(math.min(first[-11].instance, first[-12].instance) > 8)
+  env.fire("cnr_setupAI", setup)
+  sample(env)
+  local nextCars = registered(env)
+  assert(math.min(nextCars[-11].instance, nextCars[-12].instance) > highest)
+end)
+
 test("a Practice human cop's registration renews only their sight report", function()
   local env = bootClient()
   practice(env, "cop", 400)

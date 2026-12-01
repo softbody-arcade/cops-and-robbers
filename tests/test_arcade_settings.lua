@@ -167,6 +167,27 @@ local function withSettings(bytes, check)
   assert(ok, err)
 end
 
+test("corrupt settings warnings use basenames with backslash paths", function()
+  local env = serverBoot.boot()
+  local directory = env.dir .. "settings\\"
+  local path = directory .. "game.json"
+  local backup = directory .. copyName
+  local logs = {}
+  local date = os.date
+  os.date = function() return "20261128-101500" end
+  local ok, err = pcall(function()
+    FS.CreateDirectory(directory)
+    assert(store.write(path, "{broken"))
+    local service = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(service:load(), defaults)
+    sameValues(logs, { kept })
+    assertEq(store.read(backup), "{broken")
+  end)
+  os.date = date
+  env.cleanup()
+  assert(ok, err)
+end)
+
 test("an unreadable settings file loads defaults and logs why", function()
   withSettings('{"headStartSeconds":3}', function(service, path, _, logs)
     local open = io.open
