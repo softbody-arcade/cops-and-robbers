@@ -1,60 +1,44 @@
 if package.config:sub(1, 1) ~= "\\" then return end
 
 local settings = require("arcade.settings")
-local config = require("cnr.config")
 local store = require("arcade.store")
-dofile("tests/server_boot.lua")
-local decl = settings.combine(settings.GLOBAL, config.GAME)
 
-test("native Windows reload archives ordinary settings and writes no protected config bytes", function()
+test("Windows config archive rename preserves a new entry at the former stage name", function()
   local temp = assert(io.popen('powershell -NoProfile -Command "[IO.Path]::GetTempFileName()"'))
   local path = assert(temp:read("*l")):gsub("\r$", "")
   assert(temp:close())
-  local archive, stage = path .. ".corrupt-20261128-101500", path .. ".corrupt-staging"
-  local fs, util, date, remove = FS, Util, os.date, os.remove
-  FS = { Exists = function(name) return store.read(name) ~= nil end, ListFiles = function() return {} end }
+  local stage, archive = path .. ".corrupt-staging", path .. ".corrupt-20261128-101500"
+  local fs, util, date, rename = FS, Util, os.date, os.rename
+  local function write(name, bytes)
+    local f = assert(io.open(name, "wb"))
+    assert(f:write(bytes))
+    return assert(f:close())
+  end
+  FS = {
+    Exists = function(name) return store.read(name) ~= nil end,
+    ListFiles = function() return {} end,
+    Copy = function(from, to) return write(to, assert(store.read(from))) end,
+  }
   Util = { JsonDecode = function() error("invalid config") end }
   os.date = function() return "20261128-101500" end
+  os.rename = function(from, to)
+    local ok, err = rename(from, to)
+    if ok and from == stage and to == archive then write(stage, "{competing") end
+    return ok, err
+  end
   local ok, err = pcall(function()
-    local file = assert(io.open(path, "wb"))
-    local binary = "{broken\0\255\r\n"
-    assert(file:write(binary))
-    assert(file:close())
+    local bytes = "{broken\0\255\r\n"
+    write(path, bytes)
+    local decl = settings.combine(settings.GLOBAL, require("cnr.config").GAME)
     local service = settings.new(path, decl, function() end)
-    local function loadDefaults()
-      assertEq(serverBoot.encode(service:load(), true), serverBoot.encode(decl.DEFAULTS, true))
-    end
-    loadDefaults()
-    assertEq(store.read(archive), binary)
-    assertEq(store.read(stage), nil)
-    assert(remove(archive))
-
-    assert(os.execute('attrib +R "' .. path .. '"'))
-    loadDefaults()
-    assertEq(store.read(archive), nil)
-    assertEq(store.read(stage), nil)
-    assert(os.execute('attrib -R "' .. path .. '"'))
-
-    assert(os.execute('icacls "' .. path .. '" /setintegritylevel L >nul'))
-    loadDefaults()
-    assertEq(store.read(archive), nil)
-    assertEq(store.read(stage), "")
-    assert(remove(stage))
-    assert(remove(path))
-    local ordinary = assert(io.open(path, "wb"))
-    assert(ordinary:write("{broken"))
-    assert(ordinary:close())
-
-    assert(os.execute('icacls "' .. path .. '" /inheritance:r /grant:r "%USERDOMAIN%\\%USERNAME%:(F)" >nul'))
-    loadDefaults()
-    assertEq(store.read(path), "{broken")
-    assertEq(store.read(archive), nil)
-    assertEq(store.read(stage), "")
+    assertEq(service:load().headStartSeconds, decl.DEFAULTS.headStartSeconds)
+    assertEq(store.read(path), bytes)
+    assertEq(store.read(archive), bytes)
+    assertEq(store.read(stage), "{competing")
   end)
-  FS, Util, os.date = fs, util, date
-  os.execute('attrib -R "' .. path .. '"')
-  remove(path)
-  remove(archive)
-  remove(stage)
+  FS, Util, os.date, os.rename = fs, util, date, rename
+  os.remove(path)
+  os.remove(stage)
+  os.remove(archive)
   assert(ok, err)
 end)

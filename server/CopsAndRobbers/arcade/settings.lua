@@ -256,55 +256,27 @@ end
 
 local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
 
-local function shellQuote(value)
-  return "'" .. value:gsub("'", "'\\''") .. "'"
-end
-
 local function posixPath(path)
   if path:sub(1, 1) ~= "/" then path = "./" .. path end
-  return shellQuote(path)
+  return "'" .. path:gsub("'", "'\\''") .. "'", path
 end
 
-local function windowsPathExpression(path)
-  local bytes = {}
-  for i = 1, #path do bytes[i] = path:byte(i) end
-  return '[Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. '))'
-end
-
-local function windowsCommand(path, script)
-  local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
-    .. '$path = ' .. windowsPathExpression(path) .. '; ' .. script .. '""'
-  return command
-end
-
-local function isIndependentArchive(path, primary)
+local function isIndependentArchive(path)
   if package.config:sub(1, 1) == "\\" then
-    return os.execute(windowsCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
+    local bytes = {}
+    for i = 1, #path do bytes[i] = path:byte(i) end
+    local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
+      .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
+      .. '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
       .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
-      .. '-or $item.LinkType) { exit 1 }; exit 0')) == true
+      .. '-or $item.LinkType) { exit 1 }; exit 0""'
+    return os.execute(command) == true
   end
-  local quoted = posixPath(path)
-  local probe = io.popen("! test " .. quoted .. " -ef " .. posixPath(primary) .. " && LC_ALL=C ls -ldn " .. quoted .. " 2>/dev/null")
+  local quoted, literal = posixPath(path)
+  local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
   if not probe then return false end
-  local info = probe:read("*l") or ""
-  if not probe:close() then return false end
-  local links = info:match("^%-%S*%s+(%d+)%s")
-  if links == "1" then return true end
-  if links ~= "2" then return false end
-
-  local command = "set -- " .. posixPath(primary) .. " " .. quoted .. "\n" .. [[
-prefix="$1.corrupt-staging"
-for dir in "$prefix.d" "$prefix"-[1-9]*.d; do
-  test -d "$dir" && ! test -L "$dir" || continue
-  if test "$dir" != "$prefix.d"; then
-    index=${dir#"$prefix"-}
-    case "${index%.d}" in 1|*[!0-9]*) continue;; esac
-  fi
-  child="$dir/${1##*/}"
-  test -f "$child" && ! test -L "$child" && test "$child" -ef "$2" && exit 0
-done
-exit 1]]
-  return os.execute(command) == true
+  local found = probe:read("*a")
+  return probe:close() and found == literal .. "\n"
 end
 
 local function nextArchiveIndex(index)
@@ -317,176 +289,39 @@ local function laterArchiveIndex(index, previous)
   return #index > #previous or (#index == #previous and index > previous)
 end
 
-local function writeArchiveInput(command, input)
-  local pipe, err = io.popen(command, "w")
-  if not pipe then return nil, err end
-  local written, writeErr = pipe:write(input)
-  local closed, _, code = pipe:close()
-  if not written then return nil, writeErr end
-  return closed, code
-end
-
-local posixTransaction = [[
-source=$1
-dest=$2
-stage=$3
-set -f
-test -d /proc/self/fd || exit 76
-if test -n "$stage"; then trap 'exit 72' USR1; fi
-object=/proc/self/fd/3
-input=/proc/self/fd/4
-access() {
-  info=$(LC_ALL=C ls -Lnd -- "$1") || return 1
-  set -- $info
-  case "$1" in -?????????) echo "$1 $3 $4";; *) return 1;; esac
-}
-test ! -L "$source" && test -f "$source" || exit 74
-exec 4<"$source"
-rules=$(access "$input") || exit 74
-if test -n "$stage"; then
-  mkdir -m 700 -- "${stage%/*}" || exit 72
-  test ! -e "$stage" && test ! -L "$stage" || exit 72
-  umask 077
-  set -C
-  exec 3>"$stage"
-  trap '' USR1
-fi
-test -f "$object" || exit 72
-chmod --reference="$input" -- "$object" || exit 74
-actual=$(access "$object") && test "$rules" = "$actual" || exit 74
-cat <&4 >&3 || exit 73
-cmp -s "$object" - || exit 75
-python3 -I -c '
-import os, sys
-try:
-    directory = os.open("/proc/self/fd", os.O_RDONLY)
-    os.link("3", sys.argv[1], src_dir_fd=directory, follow_symlinks=True)
-except FileExistsError:
-    sys.exit(17)
-except (NotImplementedError, OSError):
-    sys.exit(76)
-' "$dest"
-status=$?
-case $status in 126|127) ;; *) exit "$status";; esac
-for tool in ln gnuln; do
-  case $(LC_ALL=C "$tool" --version 2>/dev/null) in
-    "ln (GNU coreutils) "*)
-      "$tool" -LT -- "$object" "$dest" && exit 0
-      if test -e "$dest" || test -L "$dest"; then exit 17; fi
-      exit 76;;
-  esac
-done
-exit 76]]
-
-local anonymousFile = [[python3 -I -c '
-import os, sys
-try:
-    fd = os.open(sys.argv[1], os.O_TMPFILE | os.O_RDWR, 0o600)
-except (AttributeError, OSError):
-    sys.exit(125)
-if fd != 3:
-    os.dup2(fd, 3)
-    os.close(fd)
-os.set_inheritable(3, True)
-os.execvp("sh", sys.argv[2:])
-' ]]
-
-local function posixArchive(source, dest, bytes, stage)
-  local transaction = "sh -c " .. shellQuote(posixTransaction) .. " sh " .. posixPath(source)
-    .. " " .. posixPath(dest) .. " " .. shellQuote(stage or "")
-  if stage then
-    transaction = "timeout --foreground --preserve-status -s USR1 10s " .. transaction
-  else
-    local directory = source:match("^(.*)/") or "."
-    transaction = anonymousFile .. posixPath(directory ~= "" and directory or "/") .. " " .. transaction
+local function publishArchiveAt(stage, dest)
+  if package.config:sub(1, 1) == "\\" then
+    return os.rename(stage, dest)
   end
-  return writeArchiveInput("(" .. transaction .. ") 2>/dev/null; status=$?; cat >/dev/null; exit \"$status\"", bytes)
+  return os.execute("link " .. posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null")
 end
 
-local windowsNative = [[
-[System.Runtime.InteropServices.DllImport(~advapi32.dll~, SetLastError=true)]
-public static extern bool GetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
-    uint sections, [System.Runtime.InteropServices.Out] byte[] descriptor, uint length, out uint needed);
-[System.Runtime.InteropServices.DllImport(~kernel32.dll~, SetLastError=true)]
-private static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
-    int infoClass, byte[] info, uint length);
-public static int Publish(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string destination) {
-    byte[] name = System.Text.Encoding.Unicode.GetBytes(System.IO.Path.GetFullPath(destination));
-    int lengthOffset = 2 * System.IntPtr.Size;
-    byte[] info = new byte[lengthOffset + 4 + name.Length + 2];
-    System.Buffer.BlockCopy(System.BitConverter.GetBytes(name.Length), 0, info, lengthOffset, 4);
-    System.Buffer.BlockCopy(name, 0, info, lengthOffset + 4, name.Length);
-    if (SetFileInformationByHandle(handle, 3, info, (uint)info.Length)) return 0;
-    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-    return error == 80 || error == 183 ? 17 : 76;
-}]]
-
-local function windowsArchive(source, stage, dest, bytes)
-  local script = "$ErrorActionPreference = 'Stop'; $expected = [Console]::ReadLine(); "
-    .. "try { Add-Type -Name ArchiveFile -Namespace Arcade -MemberDefinition ('" .. windowsNative:gsub("%s+", " ") .. "'.Replace('~',[char]34)); "
-    .. 'function AccessRules($file) { [uint32]$size = 0; $handle = $file.SafeFileHandle; '
-    .. '$sections = 0x1f7; $null = [Arcade.ArchiveFile]::GetKernelObjectSecurity($handle,$sections,$null,0,[ref]$size); '
-    .. 'if ($size -eq 0) { throw 74 }; $buffer = [byte[]]::new($size); '
-    .. 'if (![Arcade.ArchiveFile]::GetKernelObjectSecurity($handle,$sections,$buffer,$size,[ref]$size)) { throw 74 }; '
-    .. 'return [Convert]::ToBase64String($buffer) }; '
-    .. '$source = [IO.Path]::GetFullPath(' .. windowsPathExpression(source) .. '); $src = [IO.File]::OpenRead($source); '
-    .. '$attrs = [IO.File]::GetAttributes($source); '
-    .. "if ($attrs -ne 'Normal' -and $attrs -ne 'Archive') { exit 74 }; "
-    .. '$streams = @(Get-Item -LiteralPath $source -Stream *); '
-    .. "if ($streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA') { exit 74 }; "
-    .. '$rules = AccessRules $src } catch { exit 74 }; '
-    .. "try { $rights = [Security.AccessControl.FileSystemRights]'Read,Write,Delete,ReadPermissions'; "
-    .. '$dst = [IO.FileStream]::new($path,[IO.FileMode]::CreateNew,$rights,[IO.FileShare]::None,4096,[IO.FileOptions]::None) } catch { exit 72 }; '
-    .. 'try { if ($rules -cne (AccessRules $dst)) { exit 74 } } catch { exit 74 }; '
-    .. 'try { $src.CopyTo($dst); $dst.Flush(); $dst.Position = 0; $saved = [IO.MemoryStream]::new(); $dst.CopyTo($saved); '
-    .. "if ([BitConverter]::ToString($saved.ToArray()).Replace('-','') -cne $expected) { exit 75 } } catch { exit 73 }; "
-    .. 'exit ([Arcade.ArchiveFile]::Publish($dst.SafeFileHandle,' .. windowsPathExpression(dest) .. '))'
-  local hex = bytes:gsub(".", function(c) return string.format("%02X", c:byte()) end)
-  return writeArchiveInput(windowsCommand(stage, script), hex .. "\n")
-end
-
-local function nextStage(path, basename, windows)
-  local prefix = path .. ".corrupt-staging"
-  local index = "1"
-  while true do
-    local name = index == "1" and prefix or prefix .. "-" .. index
-    if not FS.Exists(name) then
-      if windows then return name end
-      if not FS.Exists(name .. ".d") then return name .. ".d/" .. basename end
-    end
-    index = nextArchiveIndex(index)
-  end
-end
-
-local archiveErrors = {
-  [72] = "could not acquire the staging file",
-  [73] = "could not write the staged config bytes",
-  [74] = "could not verify or preserve source file protections",
-  [75] = "staged copy does not contain the config bytes",
-  [76] = "could not publish the verified file by handle without overwriting",
-  [127] = "host tools for verified archive publication are unavailable",
-}
-
-local function saveArchive(path, basename, bytes, prefix, index)
-  if store.read(path) ~= bytes then return nil, "config changed before archival" end
-  local windows = package.config:sub(1, 1) == "\\"
+local function publishArchive(stage, prefix, index)
   while true do
     local dest = index == "1" and prefix or prefix .. "-" .. index
     if not FS.Exists(dest) then
-      local ok, code
-      if windows then
-        ok, code = windowsArchive(path, nextStage(path, basename, true), dest, bytes)
-      else
-        ok, code = posixArchive(path, dest, bytes)
-        if code == 76 or code == 125 or code == 126 or code == 127 then
-          ok, code = posixArchive(path, dest, bytes, nextStage(path, basename, false))
-        end
-      end
-      if ok then return dest end
-      if code ~= 17 then return nil, archiveErrors[code] or ("archive operation failed: " .. tostring(code)) end
+      if publishArchiveAt(stage, dest) then return dest end
+      if not FS.Exists(dest) then return nil, "could not publish the staged archive without overwriting" end
     end
     index = nextArchiveIndex(index)
   end
+end
+
+local function saveArchive(path, bytes, prefix, index)
+  local stagePrefix = path .. ".corrupt-staging"
+  local stage, stageIndex = stagePrefix, "1"
+  while FS.Exists(stage) do
+    stageIndex = nextArchiveIndex(stageIndex)
+    stage = stagePrefix .. "-" .. stageIndex
+  end
+  if store.read(path) ~= bytes then return nil, "config changed before archival" end
+  local copied, copyErr = FS.Copy(path, stage)
+  if not copied then return nil, copyErr end
+  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+
+  local dest, err = publishArchive(stage, prefix, index)
+  if dest and package.config:sub(1, 1) ~= "\\" then os.remove(stage) end
+  return dest, err
 end
 
 local function keepBrokenFile(path, basename, bytes)
@@ -510,13 +345,13 @@ local function keepBrokenFile(path, basename, bytes)
   end
 
   if newest then
-    local checked, independent = pcall(isIndependentArchive, newest, path)
+    local checked, independent = pcall(isIndependentArchive, newest)
     if checked and independent and store.read(newest) == bytes then return newest end
   end
   local stamp = os.date("%Y%m%d-%H%M%S")
   if newestStamp and newestStamp > stamp then stamp = newestStamp end
   local index = stamp == newestStamp and nextArchiveIndex(newestIndex) or "1"
-  return saveArchive(path, basename, bytes, directory .. archivePrefix .. stamp, index)
+  return saveArchive(path, bytes, directory .. archivePrefix .. stamp, index)
 end
 
 function M.new(path, decl, log)

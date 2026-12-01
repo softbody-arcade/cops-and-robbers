@@ -156,13 +156,13 @@ local function withSettings(bytes, check)
   local path = env.dir .. "game.json"
   local logs = {}
   local service = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
-  local date = os.date
+  local date, copy = os.date, FS.Copy
   os.date = function(format)
     assertEq(format, "%Y%m%d-%H%M%S")
     return "20261128-101500"
   end
   local ok, err = pcall(check, service, path, env.dir .. copyName, logs)
-  os.date = date
+  os.date, FS.Copy = date, copy
   env.cleanup()
   assert(ok, err)
 end
@@ -188,6 +188,7 @@ test("broken settings keep their exact bytes and reuse the copy on reload", func
     sameValues(service:load(), defaults)
     assertEq(store.read(backup), bytes)
     assertEq(store.read(path), bytes)
+    FS.Copy = function() error("identical settings were copied twice") end
     sameValues(service:load(), defaults)
     sameValues(logs, { kept, kept })
     assertEq(FS.Exists(backup .. "-2"), false)
@@ -318,266 +319,109 @@ test("a gap in same-second archives keeps their numeric order", function()
   end)
 end)
 
-test("settings changed before staging leave no rejected copy", function()
+test("settings changed before the copy leave no rejected stage", function()
   withSettings("{broken", function(service, path, backup, logs)
-    local list = FS.ListFiles
-    local directory = path:match("^(.*)/")
-    local names = list(directory)
-    table.sort(names)
-    FS.ListFiles = function(dir)
-      assert(store.write(path, "{changed"))
-      return list(dir)
+    local stage = path .. ".corrupt-staging"
+    local exists = FS.Exists
+    FS.Exists = function(name)
+      if name == stage then assert(store.write(path, "{changed")) end
+      return exists(name)
     end
     sameValues(service:load(), defaults)
-    FS.ListFiles = list
+    FS.Exists = exists
     assertEq(store.read(path), "{changed")
-    assertEq(FS.Exists(backup), false)
-    local after = list(directory)
-    table.sort(after)
-    sameValues(after, names)
-    assert(logs[1]:find("config changed before archival", 1, true), logs[1])
-    sameValues(service:load(), defaults)
+    assertEq(exists(stage), false)
+    assertEq(exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: config changed before archival")
     sameValues(service:load(), defaults)
     assertEq(store.read(backup), "{changed")
-    assertEq(FS.Exists(backup .. "-2"), false)
   end)
 end)
 
 test("an interrupted snapshot cannot become a reusable archive after restart", function()
-  withSettings("{partial", function(service, path, backup, logs)
-    local oldStage = path .. ".corrupt-staging"
-    local directory = oldStage .. "-2.d"
-    assert(store.write(oldStage, "{partial"))
-    FS.CreateDirectory(directory)
-    assert(store.write(directory .. "/copy", "{partial"))
-    sameValues(service:load(), defaults)
-    assertEq(store.read(backup), "{partial")
-    assertEq(logs[1], kept)
-    assertEq(store.read(oldStage), "{partial")
-    assertEq(store.read(directory .. "/copy"), "{partial")
-  end)
-end)
-
-test("the filesystem double copies a file into a directory exactly once", function()
-  withSettings("{broken", function(_, path)
-    local directory = path .. ".workspace"
-    FS.CreateDirectory(directory)
-    local child = directory .. "/game.json"
-    assert(os.execute("chmod 640 '" .. path .. "'"))
-    assert(FS.Copy(path, directory))
-    assertEq(store.read(child), "{broken")
-    assert(os.execute("find '" .. child .. "' -prune -perm 640 | grep -q ."))
-    assert(store.write(child, "{other"))
-    local ok, err = FS.Copy(path, directory)
-    assertEq(ok, false)
-    assertEq(err, "File exists")
-    assertEq(store.read(child), "{other")
-    assert(os.remove(child))
-    FS.CreateDirectory(child)
-    ok, err = FS.Copy(path, directory)
-    assertEq(ok, false)
-    assert(err)
-    assertEq(FS.Exists(child .. "/game.json"), false)
-  end)
-end)
-
-local function withArchiveTools(path, tools, check)
-  local dir = path .. ".tools"
-  FS.CreateDirectory(dir)
-  for name, body in pairs(tools) do
-    local script = dir .. "/" .. name
-    assert(store.write(script, "#!/bin/sh\n" .. body .. "\n"))
-    assert(os.execute("chmod 700 '" .. script .. "'"))
-  end
-  local popen = io.popen
-  io.popen = function(command, mode)
-    if mode == "w" then
-      command = "export PATH='" .. dir .. "':\"$PATH\" STAGE='" .. path .. ".corrupt-staging.d/game.json' SOURCE='" .. path .. "'; " .. command
+  withSettings("{partial extra", function(service, path, backup, logs)
+    local copy = FS.Copy
+    local interrupted
+    FS.Copy = function(_, dst)
+      interrupted = dst
+      assert(store.write(dst, "{partial"))
+      return false, "interrupted"
     end
-    return popen(command, mode)
-  end
-  local ok, err = pcall(check)
-  io.popen = popen
-  assert(ok, err)
-end
-
-local pathnameLink = 'target=$(readlink "$3") || exit 1\nexec link "$target" "$4"'
-
-test("settings archive an anonymous file when ln needs a filesystem pathname", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, {
-      ln = pathnameLink,
-      gnuln = "exit 127",
-    }, function() sameValues(service:load(), defaults) end)
-    assertEq(store.read(backup), "{broken")
-    sameValues(logs, { kept })
-  end)
-end)
-
-test("a named stage stays unpublished when the only linker reopens its pathname", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, { python3 = "exit 127", ln = pathnameLink, gnuln = "exit 127" },
-      function() sameValues(service:load(), defaults) end)
-    assertEq(store.read(backup), nil)
-    assertEq(store.read(path .. ".corrupt-staging.d/game.json"), "{broken")
-    assertEq(store.read(path), "{broken")
-    assertEq(logs[1], warning .. "could not keep a copy: could not publish the verified file by handle without overwriting")
-  end)
-end)
-
-test("settings retry with a named file when the filesystem refuses to link an anonymous inode", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, { python3 = [[
-if test -f /proc/self/fd/3 && test "$(stat -Lc %h /proc/self/fd/3)" = 0; then exit 76; fi
-exec "$(command -p -v python3)" "$@"]] }, function() sameValues(service:load(), defaults) end)
-    local stage = path .. ".corrupt-staging.d/game.json"
-    assertEq(store.read(backup), "{broken")
-    assert(os.execute("test '" .. backup .. "' -ef '" .. stage .. "'"))
-    sameValues(logs, { kept })
-  end)
-end)
-
-local function withNamedArchiveLink(path, body, check)
-  local function wrapper(tool)
-    return 'real=$(command -p -v ' .. tool .. ') || exit 127\n'
-      .. 'if test "$1" = --version; then exec "$real" "$@"; fi\n' .. body
-  end
-  withArchiveTools(path, { python3 = "exit 127", ln = wrapper("ln"), gnuln = wrapper("gnuln") }, check)
-end
-
-for _, kind in ipairs({ "file", "identical file", "directory" }) do
-  test("a " .. kind .. " replacing the verified stage survives descriptor publication", function()
-    withSettings("{broken", function(service, path, backup)
-      local stage = path .. ".corrupt-staging.d/game.json"
-      local replace = kind == "directory" and 'mkdir "$STAGE"; echo keep > "$STAGE/marker"'
-        or ('printf %s ' .. (kind == "file" and "'{competing'" or "'{broken'") .. ' > "$STAGE"')
-      withNamedArchiveLink(path,
-        'mv "$STAGE" "$STAGE.displaced" || exit 1\n' .. replace .. '\nexec "$real" "$@"',
-        function() sameValues(service:load(), defaults) end)
-      assertEq(store.read(backup), "{broken")
-      assert(os.execute("test '" .. backup .. "' -ef '" .. stage .. ".displaced'"))
-      assert(os.execute("! test '" .. backup .. "' -ef '" .. stage .. "'"))
-      if kind == "directory" then
-        assertEq(store.read(stage .. "/marker"), "keep\n")
-      else
-        assertEq(store.read(stage), kind == "file" and "{competing" or "{broken")
-      end
-      assertEq(store.read(path), "{broken")
-    end)
-  end)
-end
-
-test("unlinking the verified stage prevents the replacement from being published", function()
-  withSettings("{broken", function(service, path, backup)
-    local stage = path .. ".corrupt-staging.d/game.json"
-    withNamedArchiveLink(path,
-      'rm "$STAGE" && printf %s "{new owner" > "$STAGE" || exit 1\nexec "$real" "$@"',
-      function() sameValues(service:load(), defaults) end)
-    assertEq(store.read(stage), "{new owner")
-    assertEq(store.read(backup), nil)
     sameValues(service:load(), defaults)
-    sameValues(service:load(), defaults)
-    assertEq(store.read(stage), "{new owner")
-    assertEq(store.read(backup), "{broken")
-    assertEq(store.read(backup .. "-2"), nil)
-  end)
-end)
+    FS.Copy = copy
+    assertEq(store.read(path), "{partial extra")
+    assertEq(logs[1], warning .. "could not keep a copy: interrupted")
+    assertEq(FS.Exists(backup), false)
+    assert(interrupted and interrupted ~= backup)
+    assertEq(store.read(interrupted), "{partial")
 
-test("a replacement created immediately after descriptor publication survives a restart", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    local stage = path .. ".corrupt-staging.d/game.json"
-    withNamedArchiveLink(path,
-      '"$real" "$@" || exit 1\nrm "$STAGE" && printf %s "{new owner" > "$STAGE"',
-      function() sameValues(service:load(), defaults) end)
+    assert(store.write(path, "{partial"))
     local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
     sameValues(restarted:load(), defaults)
-    assertEq(store.read(stage), "{new owner")
-    assertEq(store.read(backup), "{broken")
-    sameValues(logs, { kept, kept })
-    assertEq(FS.Exists(backup .. "-2"), false)
+    assertEq(store.read(backup), "{partial")
+    assertEq(logs[2], kept)
   end)
 end)
 
-for _, kind in ipairs({ "directory", "file" }) do
-  test("failed exclusive acquisition preserves a competing " .. kind, function()
-    withSettings("{broken", function(service, path, backup)
-      local stage = path .. ".corrupt-staging.d/game.json"
-      local compete = kind == "directory" and 'mkdir "$STAGE"; echo keep > "$STAGE/marker"'
-        or 'printf %s "{broken" > "$STAGE"'
-      withArchiveTools(path, {
-        python3 = "exit 127",
-        mkdir = '/bin/mkdir "$@" || exit 1\n' .. compete:gsub('^mkdir ', '/bin/mkdir '),
-      }, function() sameValues(service:load(), defaults) end)
-      assertEq(store.read(backup), nil)
-      if kind == "directory" then
-        assertEq(store.read(stage .. "/marker"), "keep\n")
-        assertEq(FS.Exists(stage .. "/game.json"), false)
-      else
-        assertEq(store.read(stage), "{broken")
+test("a copy whose bytes differ from the config stays staged", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    FS.Copy = function(_, dst) return store.write(dst, "{other") end
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(store.read(stage), "{other")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
+  end)
+end)
+
+test("a failed publication leaves a replacement at the staging pathname", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local execute = os.execute
+    os.execute = function(command)
+      if command:match("^link ") then
+        assert(os.rename(stage, stage .. ".previous"))
+        assert(store.write(stage, "{competing"))
+        return nil, "exit", 1
       end
-      sameValues(service:load(), defaults)
-      assertEq(store.read(backup), "{broken")
-    end)
-  end)
-end
-
-for _, condition in ipairs({ "partial", "mismatched" }) do
-  test(condition .. " config bytes stay unpublished", function()
-    withSettings("{broken", function(service, path, backup, logs)
-      local stage = path .. ".corrupt-staging.d/game.json"
-      withArchiveTools(path, {
-        python3 = "exit 127",
-        cat = 'if test -f /proc/self/fd/3; then printf %s "{part"; exit ' .. (condition == "partial" and "1" or "0") .. '; fi\nexec /bin/cat "$@"',
-      }, function() sameValues(service:load(), defaults) end)
-      assertEq(store.read(stage), "{part")
-      assertEq(store.read(backup), nil)
-      local why = condition == "partial" and "could not write the staged config bytes" or "staged copy does not contain the config bytes"
-      assertEq(logs[1], warning .. "could not keep a copy: " .. why)
-      sameValues(service:load(), defaults)
-      assertEq(store.read(backup), "{broken")
-      assertEq(store.read(stage), "{part")
-    end)
-  end)
-end
-
-test("large binary snapshots are compared exactly over the archive pipe", function()
-  local bytes = string.rep("{\0\255\r\n", 32768)
-  withSettings(bytes, function(service, path, backup)
-    withArchiveTools(path, { python3 = "exit 127" }, function()
-      sameValues(service:load(), defaults)
-      assertEq(store.read(backup), bytes)
-      sameValues(service:load(), defaults)
-      assertEq(FS.Exists(backup .. "-2"), false)
-    end)
+      return execute(command)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(store.read(stage), "{competing")
+    assertEq(store.read(stage .. ".previous"), "{broken")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: could not publish the staged archive without overwriting")
   end)
 end)
 
-test("the no-Python fallback reuses only the archive's own two links", function()
+test("publishing an archive preserves a competing destination and tries a new suffix", function()
   withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, { python3 = "exit 127" }, function()
-      sameValues(service:load(), defaults)
-      local stage = path .. ".corrupt-staging.d/game.json"
-      assert(os.execute("test '" .. stage .. "' -ef '" .. backup .. "'"))
-      local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
-      sameValues(restarted:load(), defaults)
-      sameValues(logs, { kept, kept })
-      assertEq(FS.Exists(backup .. "-2"), false)
-      assert(os.rename(stage, path .. ".other"))
-      sameValues(restarted:load(), defaults)
-      assertEq(store.read(backup .. "-2"), "{broken")
-      assertEq(store.read(path .. ".other"), "{broken")
-    end)
-  end)
-end)
-
-test("descriptor publication preserves a competing destination and retries with the next suffix", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, { cmp = [[
-/usr/bin/cmp "$@" || exit 1
-if test ! -f "$SOURCE.once"; then
-  : > "$SOURCE.once"
-  printf %s "{competing" > "$SOURCE.corrupt-20261128-101500"
-fi]] }, function() sameValues(service:load(), defaults) end)
+    local execute, rename = os.execute, FS.Rename
+    local raced = false
+    local function compete()
+      if raced then return end
+      raced = true
+      local competing = assert(io.open(backup, "wb"))
+      assert(competing:write("{competing"))
+      assert(competing:close())
+    end
+    os.execute = function(command)
+      if command:match("^link ") then compete() end
+      return execute(command)
+    end
+    FS.Rename = function(src, dst)
+      if dst == backup then compete() end
+      return rename(src, dst)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute, FS.Rename = execute, rename
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(raced, true)
     assertEq(store.read(backup), "{competing")
     assertEq(store.read(backup .. "-2"), "{broken")
     assertEq(store.read(path), "{broken")
@@ -585,31 +429,60 @@ fi]] }, function() sameValues(service:load(), defaults) end)
   end)
 end)
 
-test("failure to inspect an existing archive still permits a fresh snapshot", function()
+for _, failure in ipairs({ "missing", "throwing" }) do
+  for _, platform in ipairs({ "POSIX", "Windows" }) do
+    test(platform .. " " .. failure .. " independence checks still allow a new archive", function()
+      withSettings("{broken", function(service, path, backup, logs)
+        assert(store.write(backup, "{broken"))
+        FS.ListFiles = function() return { copyName } end
+        local popen, execute, config = io.popen, os.execute, package.config
+        local unavailable
+        if failure == "throwing" then unavailable = function() error("inspection unavailable") end end
+        if platform == "Windows" then
+          package.config = "\\"
+          os.execute = unavailable
+          FS.Copy = function(src, dst)
+            assert(FS.Exists(dst) == false)
+            return store.write(dst, assert(store.read(src)))
+          end
+        else
+          io.popen = unavailable
+        end
+        local ok, live = pcall(service.load, service)
+        io.popen, os.execute, package.config = popen, execute, config
+        assert(ok, live)
+        sameValues(live, defaults)
+        assertEq(store.read(backup), "{broken")
+        assertEq(store.read(backup .. "-2"), "{broken")
+        assertEq(store.read(path), "{broken")
+        assertEq(logs[1], kept .. "-2")
+      end)
+    end)
+  end
+end
+
+test("copy failure logs the error and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
-    assert(store.write(backup, "{broken"))
-    FS.ListFiles = function() return { copyName } end
-    local popen = io.popen
-    io.popen = function(command, mode)
-      if mode == "w" then return popen(command, mode) end
-      error("inspection unavailable")
+    local called = false
+    FS.Copy = function(src, dst)
+      assertEq(src, path)
+      assert(dst ~= backup)
+      assertEq(FS.Exists(dst), false)
+      called = true
+      return nil, "denied"
     end
-    local ok, live = pcall(service.load, service)
-    io.popen = popen
-    assert(ok, live)
-    sameValues(live, defaults)
-    assertEq(store.read(backup), "{broken")
-    assertEq(store.read(backup .. "-2"), "{broken")
-    assertEq(logs[1], kept .. "-2")
+    sameValues(service:load(), defaults)
+    assertEq(called, true)
+    sameValues(logs, { warning .. "could not keep a copy: denied" })
+    assertEq(store.read(path), "{broken")
   end)
 end)
 
-test("unavailable handle publication leaves the source intact and loads defaults", function()
+test("a copy failure without an error message still loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
-    withNamedArchiveLink(path, "exit 1", function() sameValues(service:load(), defaults) end)
-    assertEq(store.read(path), "{broken")
-    assertEq(FS.Exists(backup), false)
-    assertEq(logs[1], warning .. "could not keep a copy: could not publish the verified file by handle without overwriting")
+    FS.Copy = function() return nil end
+    sameValues(service:load(), defaults)
+    sameValues(logs, { warning .. "could not keep a copy: nil" })
   end)
 end)
 
@@ -619,40 +492,6 @@ test("an empty settings file keeps an empty copy", function()
     assertEq(store.read(backup), "")
     assertEq(store.read(path), "")
     sameValues(logs, { kept })
-  end)
-end)
-
-test("a corrupt settings archive keeps the source file permissions", function()
-  withSettings("{broken", function(service, path, backup)
-    assert(os.execute("chmod 640 '" .. path .. "'"))
-    sameValues(service:load(), defaults)
-    assert(os.execute("test \"$(stat -c %a '" .. backup .. "')\" = 640"))
-  end)
-end)
-
-test("a primary symlink is rejected before creating a staging directory", function()
-  withSettings("{broken", function(service, path, backup)
-    local target = path .. ".private"
-    assert(os.rename(path, target))
-    assert(os.execute("ln -s '" .. target .. "' '" .. path .. "'"))
-    sameValues(service:load(), defaults)
-    assertEq(store.read(target), "{broken")
-    assertEq(FS.Exists(backup), false)
-    assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
-  end)
-end)
-
-test("access must match on the open stage before any protected bytes are written", function()
-  withSettings("{broken", function(service, path, backup, logs)
-    assert(os.execute("chmod 600 '" .. path .. "'"))
-    withArchiveTools(path, {
-      python3 = "exit 127",
-      chmod = 'exec /bin/chmod 644 /proc/self/fd/3',
-    }, function() sameValues(service:load(), defaults) end)
-    assertEq(store.read(backup), nil)
-    assertEq(store.read(path), "{broken")
-    assertEq(store.read(path .. ".corrupt-staging.d/game.json"), "")
-    assertEq(logs[1], warning .. "could not keep a copy: could not verify or preserve source file protections")
   end)
 end)
 

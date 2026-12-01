@@ -185,11 +185,6 @@ local function fakes(env, opts)
     Copy = function(from, to)
       local src = "'" .. from:gsub("'", "'\\''") .. "'"
       local dst = "'" .. to:gsub("'", "'\\''") .. "'"
-      if os.execute("test -f " .. src .. " && test -d " .. dst) then
-        to = to .. "/" .. from:match("[^/]+$")
-        dst = "'" .. to:gsub("'", "'\\''") .. "'"
-        if os.execute("test -d " .. dst) then return false, "Invalid argument" end
-      end
       if os.execute("test " .. src .. " -ef " .. dst) then return false, "Invalid argument" end
       if os.execute("test -e " .. dst .. " || test -L " .. dst) then return false, "File exists" end
       local input, err = io.open(from, "rb")
@@ -202,8 +197,6 @@ local function fakes(env, opts)
       local written, writeErr = output:write(bytes)
       local closed, closeErr = output:close()
       if not written or not closed then return false, writeErr or closeErr end
-      local mode = "mode=$(stat -c %a " .. src .. " 2>/dev/null || stat -f %Lp " .. src .. ")"
-      if not os.execute(mode .. ' && chmod "$mode" ' .. dst) then return false, "could not copy file permissions" end
       return true
     end,
     CreateDirectory = function(p)
