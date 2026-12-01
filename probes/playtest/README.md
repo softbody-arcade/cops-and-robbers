@@ -49,7 +49,7 @@ For #117, use a build containing the HUD reload fix. Keep the Cops and Robbers H
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_reload")
 ```
 
-Look for `HUD state after reload` and `HUD state after direct game reload` in the results. Each requires fresh server replies and a rendered practice lobby showing the online count and the temporary saved colour. The suite records the original colour before changing it and checks the server's reply when restoring it. If the run loses the connection before cleanup, use the recorded colour to restore it after rejoining.
+Look for `HUD state after reload` and `HUD state after direct game reload` in the results. Each requires fresh server replies and a rendered practice lobby showing the online count and the temporary saved colour. The suite records the original colour before changing it and checks the server's reply when restoring it. If the connection drops before cleanup, use the recorded originals to restore the colour, sit-out state and host settings on the original server.
 
 `cnr_71` checks the host panel and setting save, leaderboard updates, a named runner's round, automatic scheduling and an AI practice catch. Stay still during the catch check.
 

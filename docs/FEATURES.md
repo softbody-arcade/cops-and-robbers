@@ -331,7 +331,7 @@ Each round uses the gameplay settings it started with. The **Automatic rounds** 
 ## Host and robustness
 
 - **Install:** players install nothing. The server needs the plugin in `Resources/Server` and the zip in `Resources/Client`.
-- **Reloading the client mod.** The client mod has two parts: `arcade`, which owns the sky, weather and lightning, and the Cops and Robbers part, which `arcade` loads. Each part removes its BeamMP handlers when it unloads, so after a reload mid-session each notice and panel reply arrives once. The HUD stays empty after such a reload until the player rejoins ([#117](https://github.com/softbody-arcade/cops-and-robbers/issues/117)).
+- **Reloading the client mod.** The client mod has two parts: `arcade`, which owns the sky, weather and lightning, and the Cops and Robbers part, which `arcade` loads. Each part removes its BeamMP handlers when it unloads, so after a reload mid-session each notice and panel reply arrives once. The client refreshes the HUD, including the saved car colour, on the same connection after reloading either extension ([#117](https://github.com/softbody-arcade/cops-and-robbers/issues/117)).
 - **Leaving during a round.** If the client mod hits a cleanup error on a map change, server leave or mod unload, it logs the error and lets BeamNG continue. Unloading `arcade` restores the sky and grip even if the Cops and Robbers cleanup failed. After a map change, the next round clears any lightning or queued thunder left over from the old map.
 - **Mods panel:** the zip carries a title, description, version and icon (`mod_info`) for mod panels.
 - **Stuck controls:** Cancel always unlocks everyone, and so does a plugin restart.

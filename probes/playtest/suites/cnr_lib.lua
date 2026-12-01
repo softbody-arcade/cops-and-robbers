@@ -10,6 +10,23 @@ local function sitOut(on)
   copsAndRobbers.ui({action = "sitOut", on = on})
 end
 
+local function originalSitOut(panel)
+  local nickname = MPConfig and MPConfig.getNickname and MPConfig.getNickname()
+  if type(nickname) ~= "string" or nickname == "" or type(panel.players) ~= "table" then return end
+  local original
+  for _, player in ipairs(panel.players) do
+    if player.name == nickname then
+      if original ~= nil then return end
+      original = player.sitOut == true
+    end
+  end
+  return original
+end
+
+local function restoreSitOut(s)
+  if s.sittingOut and type(s.originalSitOut) == "boolean" then sitOut(s.originalSitOut) end
+end
+
 local function originals(ctx)
   local values, rows = {}, {}
   for key in pairs(ctx.state.changed) do
@@ -87,14 +104,38 @@ local function sameReloadConnection(s)
   return server ~= nil and pid ~= nil and server == s.reloadServer and pid == s.reloadPid
 end
 
+local function originalServerAvailable(s)
+  return not s.leftServer and (s.reloadServer == nil or sameReloadConnection(s))
+end
+
+local function restoreLocalSetting(key, value)
+  if copsAndRobbers then
+    copsAndRobbers.ui({action = "setting", key = key, value = value})
+    return
+  end
+  local playerSettings = require("copsAndRobbers/playerSettings")
+  local prefs = playerSettings.load(jsonReadFile(playerSettings.FILE))
+  if playerSettings.set(prefs, key, value) then
+    assert(jsonWriteFile(playerSettings.FILE, prefs, true) ~= false, "could not restore " .. key)
+  end
+end
+
 local HUD_SAMPLE_JS = [[
 (() => {
-  const visible = el => el && el.getClientRects().length &&
-    getComputedStyle(el).visibility === "visible" && getComputedStyle(el).opacity !== "0";
+  const visible = el => {
+    if (!el || !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") return false;
+    for (let node = el; node; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === "0") return false;
+    }
+    return true;
+  };
   const roots = [...document.querySelectorAll(".cnr-hud")].filter(visible);
   const cards = roots.flatMap(root => [...root.querySelectorAll(".hud-lobby")].filter(visible));
   const card = cards.length === 1 && cards[0];
-  const text = selector => card && card.querySelector(selector)?.textContent.trim();
+  const text = selector => {
+    const el = card && card.querySelector(selector);
+    if (visible(el)) return el.textContent.trim();
+  };
   const swatch = card && card.querySelector(".cnr-swatch");
   const rgb = visible(swatch) && getComputedStyle(swatch).backgroundColor.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
   const colour = visible(swatch) && (swatch.classList.contains("empty") ? "" :
@@ -125,53 +166,61 @@ end
 
 local function cleanup(ctx, continuing)
   local s = ctx.state
+  local canSend = originalServerAvailable(s)
   s.noteDarkRelease = nil
   local function undo(key, fn)
     if not s[key] then return end
     local ok, err = pcall(fn, s[key])
     if ok then s[key] = nil else ctx.fail("cleanup " .. key, tostring(err)) end
   end
-  undo("frozenAI", function() unfreezeAI(ctx) end)
-  undo("throttleId", function(id)
-    local car = be:getObjectByID(id)
-    if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
-  end)
+  if canSend then
+    undo("frozenAI", function() unfreezeAI(ctx) end)
+    undo("throttleId", function(id)
+      local car = be:getObjectByID(id)
+      if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
+    end)
+  end
   undo("nightHeadlightReader", function(reader)
     if _G.cnrNightHeadlightReading == reader.callback then
       _G.cnrNightHeadlightReading = reader.previous
     end
   end)
-  undo("nightHeadlights", restoreNightHeadlights)
+  if canSend then undo("nightHeadlights", restoreNightHeadlights) end
   s.samplingNightRanges = nil
   s.nightRanges = nil
   undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
-  undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
+  undo("restoreSightSender", function(restore) restore() end)
   undo("probeLoaded", function(name) extensions.unload(name) end)
-  undo("unloaded", function(name)
-    if not extensions.isExtensionLoaded(name) then extensions.load(name) end
-    assert(extensions.isExtensionLoaded(name), "could not reload " .. name)
-  end)
+  if canSend then
+    undo("unloaded", function(name)
+      if not extensions.isExtensionLoaded(name) then extensions.load(name) end
+      assert(extensions.isExtensionLoaded(name), "could not reload " .. name)
+    end)
+    undo("reloadColorBackup", function(saved) setColour(saved.hex) end)
+    undo("round", function() command(ctx, "stop") end)
+    undo("sittingOut", function() restoreSitOut(s) end)
+    undo("spareId", function(id)
+      local vehicle = be:getObjectByID(id)
+      if vehicle and vehicle:getID() == id then vehicle:delete() end
+    end)
+  elseif not s.leftServer and not s.cleanupConnectionLost then
+    s.cleanupConnectionLost = true
+    ctx.note("Original BeamMP connection ended. Recover the recorded values on the original server.")
+    if s.reloadColorBackup then ctx.note("Original saved colour: " .. (s.reloadColorBackup.hex or "none")) end
+    if s.sittingOut and s.originalSitOut ~= nil then
+      ctx.note("Original sit-out setting: " .. tostring(s.originalSitOut))
+    end
+    if s.round then ctx.note("Stop the test practice on the original server if it is still running.") end
+  end
   undo("reloadHudCallback", function(callback)
     if _G.cnrReloadHudSample == callback then _G.cnrReloadHudSample = nil end
   end)
-  undo("reloadColorBackup", function(saved)
-    assert(sameReloadConnection(s), "connection changed; restore the recorded colour by hand")
-    setColour(saved.hex)
-  end)
-  undo("reloadHidden", function(saved)
-    copsAndRobbers.ui({action = "setting", key = "hudHidden", value = saved.value})
-  end)
-  undo("reloadRoute", function(value) copsAndRobbers.ui({action = "setting", key = "route", value = value}) end)
-  undo("round", function() command(ctx, "stop") end)
-  undo("flashesOff", function() flashes(true) end)
-  undo("prefChanged", function() flashes(s.originalFlashes) end)
-  undo("sittingOut", function() sitOut(s.reloadOriginalSitOut == true) end)
-  undo("spareId", function(id)
-    local vehicle = be:getObjectByID(id)
-    if vehicle and vehicle:getID() == id then vehicle:delete() end
-  end)
+  undo("reloadHidden", function(saved) restoreLocalSetting("hudHidden", saved.value) end)
+  undo("reloadRoute", function(value) restoreLocalSetting("route", value) end)
+  undo("flashesOff", function() restoreLocalSetting("lightning", true) end)
+  undo("prefChanged", function() restoreLocalSetting("lightning", s.originalFlashes) end)
   if continuing then return end
-  if not s.rigComplete then
+  if canSend and not s.rigComplete then
     local tracked = false
     for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
       local id = s[key]
@@ -200,12 +249,12 @@ local function cleanup(ctx, continuing)
   if s.changed and next(s.changed) then
     local values, detail = originals(ctx)
     ctx.note("Original settings for the host to verify: " .. detail)
-    if not s.leftServer then
+    if canSend then
       local ok, err = pcall(ctx.send, "cnr_panel", {action = "settings", id = "step3-cleanup", values = values})
       if ok then s.changed = {} else ctx.fail("restore settings", tostring(err)) end
     end
   end
-  undo("panelOpen", function() ctx.send("cnr_panel", {action = "close"}) end)
+  if canSend then undo("panelOpen", function() ctx.send("cnr_panel", {action = "close"}) end) end
 end
 
 local function loaded(name)
@@ -371,9 +420,8 @@ local function captureSight(ctx, probeName)
   local note = ctx.note
   s.sightRows = {}
   local game = require("copsAndRobbers/game")
-  s.originalSend = game.sendServer
-  local send, last = s.originalSend, {}
-  game.sendServer = function(event, payload, ...)
+  local send, last = game.sendServer, {}
+  local function record(event, payload, ...)
     if event == "cnr_sight" and type(payload) == "table" then
       local who = payload.aiId ~= nil and tostring(payload.aiId) or "human"
       local state = payload.seen and "in" or "out"
@@ -385,6 +433,10 @@ local function captureSight(ctx, probeName)
       end
     end
     return send(event, payload, ...)
+  end
+  game.sendServer = record
+  s.restoreSightSender = function()
+    if game.sendServer == record then game.sendServer = send end
   end
   probeName = probeName or "cnrCopSightProbe"
   local alreadyLoaded = loaded(probeName)
@@ -575,6 +627,15 @@ return function(helpers, areas, options)
     end
     local enter, poll, timedOut = step.enter, step.poll, step.onTimeout
     local nextStatus, lastStatus = 0, nil
+    local function connectionInterrupted(ctx)
+      local s = ctx.state
+      if s.leftServer or originalServerAvailable(s) then return false end
+      if not s.connectionFailureReported then
+        s.connectionFailureReported = true
+        ctx.fail(step.name, "BeamMP connection changed during the suite")
+      end
+      return true
+    end
     local function guarded(ctx, fn)
       local ok, value = pcall(fn, ctx)
       if ok then return value end
@@ -585,7 +646,7 @@ return function(helpers, areas, options)
     end
     step.enter = function(ctx)
       nextStatus, lastStatus = 0, nil
-      if not step.active(ctx) then return end
+      if connectionInterrupted(ctx) or not step.active(ctx) then return end
       if ctx.state.failedGroup == section then
         ctx.skip(step.name, "skipped after " .. ctx.state.failedStep .. " failed" .. (ctx.state.failedReason and ": " .. ctx.state.failedReason or ""))
       elseif ctx.state.round and ctx.state.unexpectedRoundEnd then
@@ -597,6 +658,7 @@ return function(helpers, areas, options)
       end
     end
     step.poll = function(ctx)
+      if connectionInterrupted(ctx) then return "abort" end
       if not step.active(ctx) then return true end
       if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
         guarded(ctx, function(c)
@@ -757,7 +819,7 @@ return function(helpers, areas, options)
       local s = ctx.state
       if not sent then
         if not idle(ctx) then return end
-        s.sittingOut = spectator
+        s.sittingOut = true
         sitOut(spectator)
         s.round = true
         s.releaseSeen = false
@@ -802,6 +864,7 @@ return function(helpers, areas, options)
     end
     assert(type(s.panel.settings) == "table", "missing panel settings")
     s.saved, s.changed = s.panel.settings, {}
+    s.originalSitOut = originalSitOut(s.panel)
     s.static, s.sliding = grip()
     local prefs = copsAndRobbers.prefs
     if not prefs and jsonReadFile then
@@ -815,6 +878,7 @@ return function(helpers, areas, options)
     assert(AddEventHandler and TriggerServerEvent, "not connected to a BeamMP server")
     assert(loaded("arcade") and loaded("copsAndRobbers"), "arcade and copsAndRobbers must be loaded")
     local s = ctx.state
+    s.reloadServer, s.reloadPid = reloadConnection()
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
@@ -1043,7 +1107,6 @@ return function(helpers, areas, options)
         local sample = sampleHud(ctx)
         if not sample or not sample.visible or sample.colour ~= (reply.hex or "") then return end
         if sample.status ~= "You're sitting out" and sample.status ~= "Waiting for the host to start a round" then return end
-        s.reloadOriginalSitOut = sample.status == "You're sitting out"
         s.reloadColorBackup = {hex = reply.hex}
         s.reloadTestColour = reply.hex == "#2fb36b" and "#304fcd" or "#2fb36b"
         ctx.note("Original saved colour: " .. (reply.hex or "none"))
@@ -1056,7 +1119,6 @@ return function(helpers, areas, options)
       return true
     end, function(ctx)
       local s = ctx.state
-      s.reloadServer, s.reloadPid = reloadConnection()
       onSameConnection(s)
       assert(be.executeJS, "BeamNG UI JavaScript execution is unavailable")
       assert(not _G.cnrReloadHudSample, "reload HUD observer already installed")
@@ -1122,9 +1184,9 @@ return function(helpers, areas, options)
         local s = ctx.state
         onSameConnection(s)
         assert(s.panel.phase == "running", "practice is no longer running")
-        local sample = sampleHud(ctx)
         local received = s.hudRefresh
         if s.unloaded then
+          local sample = sampleHud(ctx)
           if not sample or sample.visible ~= false then return end
           resetHudSample(s)
           received.loading = true
@@ -1145,6 +1207,11 @@ return function(helpers, areas, options)
             return
           end
         end
+        if not received.observing then
+          resetHudSample(s)
+          received.observing = true
+        end
+        local sample = sampleHud(ctx)
         local lobby = received.cnr_lobby
         if not sample or not sample.visible or sample.status ~= "Practice round: " .. lobby.practice
             or sample.online ~= tostring(lobby.online) .. " online" or sample.colour ~= s.reloadTestColour then
@@ -1833,7 +1900,7 @@ return function(helpers, areas, options)
       local s = ctx.state
       local _, detail = originals(ctx)
       ctx.note("After leaving, check catchHoldSeconds is " .. tostring(s.saved.catchHoldSeconds) .. " and restore these original host settings: " .. detail)
-      sitOut(false)
+      restoreSitOut(s)
       s.sittingOut = nil
       ctx.send("cnr_panel", {action = "close"})
       s.panelOpen = nil
@@ -1874,7 +1941,8 @@ return function(helpers, areas, options)
 
   group = "restore"
   run("restore local settings", "Restoring local flash and spectator preferences.", function(ctx)
-    sitOut(ctx.state.reloadOriginalSitOut == true)
+    restoreSitOut(ctx.state)
+    ctx.state.sittingOut = nil
     flashes(ctx.state.originalFlashes)
   end)
   settings(nil, true)
