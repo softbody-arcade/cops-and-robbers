@@ -444,6 +444,11 @@ do
   inspect.poll(original)
   original.t = 1.1
   assert(not inspect.poll(original) and hits == 0, "never parked: no restored verdict")
+  local originalTrailerNodes = caches[102]
+  caches[102] = rigNodes()
+  assert(not idleStep.poll(original), "replacement of the trailer alone is insufficient")
+  checkDetachRejected()
+  caches[102] = originalTrailerNodes
   caches[101] = rigNodes()
   assert(not idleStep.poll(original), "only one parked: replacement of the truck alone is insufficient")
   checkDetachRejected()
@@ -506,7 +511,7 @@ do
   assert(blocked and #commands == 0, "do not detach a remote trailer")
   game.MPVehicleGE.isOwn = allOwned
   assert(detach.timeout > 0 and recover.timeout > 0, "both transitions have a timeout")
-  for _, bad in ipairs({false, {}, {trailerId = 103, node = 5, trailerNode = 9}, {trailerId = 102, node = 5, trailerNode = 14}}) do
+  for _, bad in ipairs({false, {}, {trailerId = 103, node = 5, trailerNode = 9}, {trailerId = 102, node = 11, trailerNode = 9}, {trailerId = 102, node = 5, trailerNode = 14}}) do
     local wrong = {state = freshRigState(), t = rigCtx.t, fail = function(_, why) blocked = why end}
     wrong.state.spawnedTruckId, wrong.state.spawnedTrailerId = 101, 102
     trailerRegistry[101], blocked = bad or nil, nil
@@ -550,6 +555,10 @@ do
   links[101][102], links[102][101] = nil, nil
   assert(not detach.poll(rigCtx), "the exact engine hitch must be gone before checking the detector")
   game.core_vehicles.attachedCouplers = uncoupledData
+  trailerRegistry[101].node = 11
+  assert(detach.poll(rigCtx))
+  assert(checks["broken hitch still in respawn registry"] == false, "reject a registry row changed after physical detach")
+  trailerRegistry[101].node = 5
   assert(detach.poll(rigCtx), "finish the detach with the trailer registry still stale")
   assert(checks["broken hitch still in respawn registry"] == true, "exercise the stale registry case")
   assert(checks["restored hitch detector cleared"] == true, "live coupling clears despite the stale registry")
