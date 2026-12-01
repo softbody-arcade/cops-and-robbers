@@ -1248,6 +1248,7 @@ do
   game.extensions = {isExtensionLoaded = function() return true end, load = function(name)
     assert(name == "arcade")
     loads = loads + 1
+    if listeners.cnr_mode then listeners.cnr_mode({version = "test"}) end
   end}
   local reloadCtx = {
     state = {unloaded = true}, t = 0,
@@ -1261,7 +1262,6 @@ do
   assert(reload.timeout > 0 and reload.timeout <= 20, "HUD refresh must have a bounded wait")
   assert(loads == 1 and not reloadCtx.state.unloaded, "reload both extensions once")
   assert(not reload.poll(reloadCtx), "wait for fresh replies after loading")
-  listeners.cnr_mode({version = "test"})
   listeners.cnr_myColor({})
   listeners.cnr_rules({carMode = "random"})
   listeners.cnr_lobby({online = 2})
