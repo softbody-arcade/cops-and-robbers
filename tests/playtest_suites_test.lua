@@ -929,6 +929,7 @@ do
   c = nightCtx()
   assert(before("#12 night sight dark", "place at dark spot, lamps off", "measure night ranges"),
     "the runner is placed right after release, before the slow measurement, so the game keeps the move")
+  playerCar.pos, copCar.pos = game.vec3(10, 20, 30), game.vec3(40, 50, 60)
   start("#12 night sight dark / place at dark spot, lamps off", c)
   local dk = spots.nightDark
   assert(near(playerCar.pos.x, dk.x) and near(playerCar.pos.y, dk.y), "runner placed at the dark spot first")
@@ -944,6 +945,33 @@ do
   assert(near(copCar.pos.x, dk.x + dk.dx / dn * 125), "cop stands along the heading")
   assert(near(teleports[#teleports].rot.x, -dk.dx / dn) and near(teleports[#teleports].rot.y, -dk.dy / dn), "cop faces the runner")
   assert(playerCar.commands[1] == "electrics.setLightsState(0)", "lamps off in the dark")
+  do
+    local function snapshot(stage, runner, cop)
+      for _, row in ipairs(c.notes) do
+        if row:find(stage, 1, true) and row:find(runner, 1, true) and row:find(cop, 1, true) then return row end
+      end
+      error("missing positions of both cars at " .. stage)
+    end
+    local runnerStart, copStart = "runner 1 at (10.0,20.0,30.0)", "cop 202 at (40.0,50.0,60.0)"
+    local runnerRoad, copRoad = "runner 1 at (-305.4,173.8,90.8)", "cop 202 at (-396.7,88.5,90.8)"
+    snapshot("after release, before runner placement", runnerStart, copStart)
+    snapshot("after runner placement", runnerRoad, copStart)
+    snapshot("before cop placement", runnerRoad, copStart)
+    snapshot("after cop placement", runnerRoad, copRoad)
+    local settleCtx = newCtx()
+    settleCtx.state.night, settleCtx.state.placed, settleCtx.state.placedTargets = c.state.night, c.state.placed, c.state.placedTargets
+    settleCtx.note = c.note
+    local darkSettle = start("#12 night sight dark / settle at dark spot", settleCtx)
+    assert(not darkSettle.poll(settleCtx))
+    local held = playerCar.pos
+    playerCar.pos, settleCtx.t = game.vec3(held.x + 5.1, held.y, held.z), 1
+    local ok, err = pcall(darkSettle.poll, settleCtx)
+    assert(not ok and tostring(err):find("placement did not hold", 1, true), "5.1 m drift fails the dark leg")
+    local row = snapshot("at settle", "runner 1 at (-300.3,173.8,90.8)", copRoad)
+    assert(row:find("target (-305.4,173.8,90.8) off 5.1 m", 1, true)
+      and row:find("target (-396.7,88.5,90.8) off 0.0 m", 1, true), "compare both cars before reporting the failure")
+    playerCar.pos = held
+  end
   c.state.sightRows = {}
   local off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.t = 4
