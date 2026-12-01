@@ -29,9 +29,14 @@ printf '%s\n' "$1" "$SHA" "$PLAYTEST" "$ARCADE_BASE" "$BEAMNG_USER" "$PLAYTEST_K
 STUB
 chmod +x scripts/server
 literal='path with spaces/$(flavor MAKE)'
+warning_marker='path with spaces/$(CNR142_LITERAL_STAGE_WARNING)'
 for target in start start-test; do
   mk "$target" SHA="$literal" PLAYTEST="$literal" ARCADE_BASE="$literal" BEAMNG_USER="$literal" PLAYTEST_KEEP="$literal"
   printf '%s\n' "$target" "$literal" "$literal" "$literal" "$literal" "$literal" | cmp - "$rec/start"
+  mk --warn-undefined-variables "$target" SHA="$warning_marker" PLAYTEST="$warning_marker" \
+    ARCADE_BASE="$warning_marker" BEAMNG_USER="$warning_marker" PLAYTEST_KEEP="$warning_marker" 2> "$tmp/warnings"
+  if grep 'CNR142_LITERAL_STAGE_WARNING' "$tmp/warnings"; then exit 1; fi
+  printf '%s\n' "$target" "$warning_marker" "$warning_marker" "$warning_marker" "$warning_marker" "$warning_marker" | cmp - "$rec/start"
 done
 fresh() { rm -f "$rec/args" "$rec/env"; }
 args() { mapfile -t got < "$rec/args"; }
@@ -121,6 +126,16 @@ fresh
 ARCADE_BASE="$base" mk game
 args
 expect_equal run game --checkout "$here" --server-port 9999 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+cat > .testserver/ServerConfig.toml <<'TOML'
+[General] # """ and '''
+Description = 'a literal """'
+Name = "an escaped \" and a literal ''' after #"
+Port = 30814 # another """ and '''
+TOML
+fresh
+ARCADE_BASE="$base" mk playtest SUITE=smoke
+check_suite_call smoke
 
 for config in '[General]\nPort = "30814"' '[General]\nPort = 30_814' \
   '[General]\nPort = 30814junk' '[General]\nPort = 65536' \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS MAKEFILES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -341,7 +342,8 @@ scripts/server stop
 if [[ -z ${ISOLATION_CHILD:-} ]]; then
   mkdir -p "$tmp/sentinel"
   printf untouched > "$tmp/sentinel/marker"
-  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
+  printf 'outer:\n\tbash "%s"\n' "$root/tests/server_test.sh" > "$tmp/outer.mk"
+  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" make -s -f "$tmp/outer.mk" outer PLAYTEST=1 > "$tmp/hostile.log"
   [[ $(find "$tmp/sentinel" -type f | wc -l) == 1 ]]
   grep -qx untouched "$tmp/sentinel/marker"
 fi
