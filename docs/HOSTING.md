@@ -84,7 +84,10 @@ clearing the recovery files and restarting.
 Player colour saves in `data/colors.json` use the same host tools and file
 protection checks. When a player saves a colour and the file is malformed,
 the log names the byte-for-byte backup beside it. If the file changes during
-the save, the player receives an error and can retry.
+the save, the player receives an error. Check the server log before retrying.
+If it reports a `pending file save`, stop the server, keep copies of the files
+named in the diagnostic, and restore the intended `colors.json` before clearing
+the recovery files. The player can retry after the server restarts.
 
 ## Traffic
 
