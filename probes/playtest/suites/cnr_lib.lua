@@ -63,8 +63,6 @@ local function rigConfig(id)
   return data and data.config
 end
 
--- The spectator restore copies the managed config, including this run's marker.
--- Mark the default config after spawning so the probe doesn't change the chosen parts.
 local function markSpawn(s, key, car)
   local id = car:getID()
   s[key] = id
@@ -113,7 +111,6 @@ local function removeHalf(ctx, key, model, id, partner, reason)
   local ok, err = pcall(function()
     assert(id, reason)
     local car = be:getObjectByID(id)
-    -- Driving practice normally removes the spare before cleanup.
     if not car and key == "spareId" then return end
     assert(car and car:getID() == id and marked(s, car, model) and isOwned(id), "identity or ownership changed")
     for _, pair in ipairs(assert(core_vehicles.attachedCouplers, "live coupling data unavailable")) do
@@ -139,7 +136,6 @@ local function cleanRig(ctx)
     if ok then return id, reason end
     return nil, id
   end
-  -- Resolve both before deleting either one, including when only one ID changed.
   local truck, truckReason = locate("spawnedTruckId", "us_semi")
   local trailer, trailerReason = locate("spawnedTrailerId", "dryvan")
   removeHalf(ctx, "spawnedTrailerId", "dryvan", trailer, truck, trailerReason)
@@ -285,7 +281,6 @@ local function remainingObjects(ctx, all)
   ctx.check("scene cleanup", #left == 0, #left .. " remaining " .. table.concat(left, ", "))
 end
 
--- core/vehicles.lua adds this tuple on attach and removes it even on a force break.
 local function trailerOf(truck, trailerId)
   if not truck then return end
   local id = truck:getID()

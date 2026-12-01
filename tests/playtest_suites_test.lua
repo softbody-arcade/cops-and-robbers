@@ -359,7 +359,6 @@ local rotDirections, placement, spawned = {}, nil, {}
 game.quatFromDir = function(d) rotDirections[#rotDirections + 1] = d return {x = d.x, y = d.y, z = d.z, w = 1} end
 local position, direction = game.vec3(0, 0, 2), game.vec3(0, 1, 0)
 local player = {getPosition = function() return position end, getDirectionVector = function() return direction end}
--- spectator.park copies each managed config, and restore passes it to spawnNewVehicle.
 local configs = {}
 for _, id in ipairs({101, 102, 103, 53, 501, 502}) do configs[id] = {config = {}} end
 game.core_vehicle_manager = {getVehicleData = function(id) return configs[id] end}
@@ -604,7 +603,6 @@ do
     assert(rigDeletes[101] and rigDeletes[102], "resolve either replacement even with a surviving detached half")
   end
 
-  -- A reused, locally owned game ID alone cannot authorize deletion.
   configs[101].config.cnrPlaytestRig = nil
   local reused = context(101, 102)
   steps.cleanup(reused)
@@ -633,7 +631,6 @@ do
   end
   game.be.getObjectByID = getObjectByID
 end
--- If another vehicle was cloned with the marker, neither matching ID proves identity.
 configs[501].config.cnrPlaytestRig, configs[502].config.cnrPlaytestRig = rigMarker, rigMarker
 game.core_vehicles.attachedCouplers = {{101, 102, 5, 9}, {501, 502, 5, 9}}
 rigDeletes = {}
