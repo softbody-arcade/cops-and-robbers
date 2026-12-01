@@ -7,6 +7,7 @@ local READING_TOLERANCE = 0.5
 local FRESH_SECONDS = 1
 local END_SECONDS = 40
 local SWITCH_EVERY = 2
+local LATE_TRAFFIC_CLEANUP_SECONDS = 15 -- arcade/traffic.stop keeps deleting late spawns this long
 local REJOIN_SECONDS = 480
 local REJOIN_WAIT_SECONDS = 720
 local SEAT_SECONDS = 300
@@ -1362,6 +1363,7 @@ return function(helpers, release)
     local switching = settings.getValue("trafficEnableSwitching") == true
     local c = g.c3a
     if switching and not c.spawnAttempted then
+      if g.c1.endAt and ctx.t - g.c1.endAt < LATE_TRAFFIC_CLEANUP_SECONDS then return end
       c.spawnAttempted = true
       local ok, result = false, "gameplay_traffic.spawnTraffic is unavailable"
       if type(gt) == "table" and type(gt.spawnTraffic) == "function" then
@@ -1392,13 +1394,18 @@ return function(helpers, release)
     if c.spawnFailed or not c.spawned then return end
     recordLobbyTraffic(c)
     local pool = c.aiPool
-    if id and switching and id ~= c.startSeat and pool[id] then
+    local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
+    local entry = type(data) == "table" and data[id]
+    -- GE skips AI setup when the player is already driving the pickup at group activation.
+    local registered = type(entry) == "table" and type(entry.isAi) == "boolean"
+    local seat = id and be:getObjectByID(id)
+    if switching and id ~= c.startSeat and seat and (pool[id] or registered) and
+        seat:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag and isOwn(id) == true then
       c.lobbyCar = id
-      ctx.note("check 3a precondition met: switched from car " .. tostring(c.startSeat) .. " into AI traffic car " .. id ..
+      ctx.note("check 3a precondition met: switched from car " .. tostring(c.startSeat) .. " into suite traffic car " .. id ..
         " with trafficEnableSwitching on")
       return true
     end
-    local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
     if type(data) == "table" then
       for vid, vehicle in pairs(data) do
         if vid ~= id and c.spawned[vid] and type(vehicle) == "table" and vehicle.isAi == true then pool[vid] = true end

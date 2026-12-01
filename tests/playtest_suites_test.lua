@@ -1448,6 +1448,7 @@ local function gapWorld(client)
         if id and group[1] and group[1].spawnMeta then
           world.spawnTags = {[id] = group[1].spawnMeta}
           world.existing[id] = true
+          world.own[id] = true
           world.traffic = {[id] = {isAi = true}}
         end
         world.spawns = (world.spawns or 0) + 1
@@ -1675,11 +1676,13 @@ do
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
     world.seat = world.traffic[50] and 50 or 53
+    world.traffic[50] = nil -- the previously observed AI row can disappear on a seat change
   end
   assert(drive(step, ctx, function(c)
     if c.t < 3 then assert(attempts == 0 and #c.inputs == 0, "switching off prevents spawn and input") end
     if c.t == 3 then
       world.switching = true
+      world.existing[53], world.own[53] = true, true
       world.traffic = {[53] = {isAi = true}}
     end
     if c.t < 8 and world.seat == 53 then
@@ -1688,7 +1691,8 @@ do
     if c.t == 8 then
       assert(attempts == 1 and amount == 3 and #group == amount, "switching on spawns exactly one group of three")
       world.spawnTags = {[50] = group[1].spawnMeta, [51] = group[2].spawnMeta, [52] = group[3].spawnMeta}
-      world.existing[50], world.existing[51], world.existing[52], world.existing[53] = true, true, true, true
+      world.own[50], world.own[51], world.own[52] = true, true, true
+      world.existing[50], world.existing[51], world.existing[52] = true, true, true
       world.traffic = {[50] = {isAi = true}, [51] = {isAi = true}, [53] = {isAi = true}}
     end
   end))
@@ -1722,6 +1726,50 @@ do
     assert(notes == 1 and calls == (failure == "missing" and 0 or 1), "spawn failure reports the reason once")
     noFails(brokenCtx, "lobby traffic spawn failure")
   end
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local step = gapStep(suite, "check 3a / switch into a traffic car")
+  world.seat, world.switching = 74274, true
+  local tag
+  world.game.gameplay_traffic.spawnTraffic = function(_, group)
+    tag = group[1].spawnMeta
+    return 3
+  end
+  step.enter(ctx)
+  assert(not step.poll(ctx))
+  -- The retained run switched into the first pickup before group activation.
+  -- GE registers a player-controlled pickup with AI disabled.
+  world.seat = 76775
+  world.existing[76775], world.spawnTags = true, {[76775] = tag}
+  world.own[76775] = true
+  assert(not step.poll(ctx), "a spawn tag alone cannot prove traffic registration")
+  world.traffic = {[76775] = {isAi = false}}
+  world.own[76775] = false
+  assert(not step.poll(ctx), "a seat without confirmed local ownership cannot start practice")
+  world.own[76775] = true
+  world.spawnTags[76775] = "another run"
+  assert(not step.poll(ctx), "a local registered pickup must still carry this run's tag")
+  world.spawnTags[76775] = tag
+  assert(step.poll(ctx) and ctx.state.gap.c3a.lobbyCar == 76775,
+    "recognize the suite pickup first registered while the player was driving it")
+  assert(#ctx.checks == 0, "entering lobby traffic only establishes the practice precondition")
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local step = gapStep(suite, "check 3a / switch into a traffic car")
+  world.seat, world.switching, world.lobbySpawnId = 10, true, 50
+  ctx.state.gap.c1.endAt = 60
+  step.enter(ctx)
+  ctx.t = 65
+  assert(not step.poll(ctx) and not world.spawns and #ctx.inputs == 0,
+    "the prior round can still delete newly activated traffic for 15 seconds after it stops")
+  ctx.t = 76
+  assert(not step.poll(ctx) and world.spawns == 1, "spawn once the prior round's cleanup has finished")
 end
 
 do
