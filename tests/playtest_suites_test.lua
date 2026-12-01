@@ -743,48 +743,106 @@ do
   assert(#teleports == before + 1 and teleports[#teleports].obj == runnerCar, "the old freeze step still runs on another level")
   steps.cleanup(gridCtx)
   do
-    local savedProbe, savedDecode = game.cnrCopSightProbe, game.jsonDecode
-    game._G, game.log = game, function() end
-    game.extensions = {isExtensionLoaded = function() return game.cnrCopSightProbe ~= nil end, load = function() end}
-    local observations = {
-      lit = {range = 180, street = 1, lamps = false},
-      dark = {range = 100, street = 0, lamps = false},
-      low = {range = 150, street = 0, lamps = true},
+    game._G = game
+    local globalLog = function() end
+    game.log = globalLog
+    local sight = {
+      lookDirection = function(car) return car:getDirectionVector(), car:getDirectionVector() end,
+      visible = function(observer, target) return true, observer:distance(target) end,
     }
-    game.jsonDecode = function(data) return observations[data] end
-    for _, scenario in ipairs({"available", "partial", "silent", "trace failed", "missing"}) do
+    local visibility = {
+      bearing = function() return 1 end,
+      range = function(_, _, _, _, lamps, street) return 100 + (lamps and 50 or 0) + 80 * street end,
+    }
+    fakes["copsAndRobbers/sight"] = sight
+    local originalVisibility = fakes["copsAndRobbers/visibility"]
+    fakes["copsAndRobbers/visibility"] = visibility
+    fakes["copsAndRobbers/sightConditions"].reset = function() end
+    local originalVisible = sight.visible
+    local function observe(lamps, street)
+      local observer, target = copCar:getPosition(), playerCar:getPosition()
+      local gaze, forward = sight.lookDirection(copCar)
+      local delta = target - observer
+      local range = visibility.range(400, visibility.bearing(gaze, delta), visibility.bearing(forward, delta), 0, lamps, street)
+      sight.visible(observer, target, gaze, range)
+    end
+    local emitted, unloads = 0, 0
+    local function loadProbe()
+      return assert(loadfile("probes/playtest/optional/cnrCopSightProbe.lua", "t", setmetatable({
+        log = function(_, tag, message)
+          if tag == "cnrCopSightProbe" and message:match("^observation ") then emitted = emitted + 1 end
+        end,
+        jsonEncode = function() return "{}" end,
+      }, {__index = game})))()
+    end
+    local preloaded = loadProbe()
+    for _, scenario in ipairs({"available", "partial", "timed out", "owned", "silent", "trace failed", "old probe", "missing"}) do
+      game.cnrCopSightProbe = preloaded
+      if scenario == "missing" or scenario == "owned" then game.cnrCopSightProbe = nil end
+      if scenario == "trace failed" then
+        game.cnrCopSightProbe = loadProbe()
+        game.cnrCopSightProbe.trace = function() error("probe incompatible") end
+      end
+      if scenario == "old probe" then game.cnrCopSightProbe = {trace = function() end} end
+      game.extensions = {
+        isExtensionLoaded = function() return game.cnrCopSightProbe ~= nil end,
+        load = function()
+          if scenario == "owned" then game.cnrCopSightProbe = loadProbe() end
+        end,
+        unload = function()
+          unloads = unloads + 1
+          game.cnrCopSightProbe.onExtensionUnloaded()
+          game.cnrCopSightProbe = nil
+        end,
+      }
       local rc = newCtx()
       local toast
       rc.toast = function(message) toast = message end
-      game.cnrCopSightProbe = scenario ~= "missing" and {trace = function()
-        if scenario == "trace failed" then error("probe incompatible") end
-      end} or nil
       start("#12 night sight / record night sight lines", rc)
-      start("#12 night sight / sample night ranges", rc)
+      assert(game.log == globalLog, "sight capture leaves the GE logger alone")
+      local sample = start("#12 night sight / sample night ranges", rc)
       fakeGame.sendServer("cnr_sight", {aiId = 2, seen = true})
-      game.log("I", "cnrCopSightProbe", "observation invalid")
-      if scenario == "available" or scenario == "partial" then
-        game.log("I", "cnrCopSightProbe", "observation dark")
+      if scenario == "available" or scenario == "partial" or scenario == "timed out" or scenario == "owned" then
+        local count = emitted
+        observe(false, 0)
+        assert(emitted == count + 1, "the real probe emitted an observation through its extension logger")
+        assert(rc.notes[#rc.notes] == "cnrCopSightProbe observation {}", "the suite receives the observation directly from the probe")
       end
-      if scenario == "available" then
-        game.log("I", "cnrCopSightProbe", "observation lit")
-        game.log("I", "cnrCopSightProbe", "observation low")
+      if scenario == "available" or scenario == "owned" then
+        observe(false, 1)
+        observe(true, 0)
+      end
+      if scenario == "timed out" then
+        rc.t = sample.timeout
+        sample.onTimeout(rc)
+        observe(true, 0)
       end
       start("#12 night sight / show captured lines", rc)
       local question = step("#12 night sight / night ranges").question
       assert(rc.state.sightRows[1] == "cnr_sight cop 2: runner in sight" and #rc.state.sightRows == 1, "range rows do not replace transitions")
-      if scenario == "available" then
+      if scenario == "available" or scenario == "owned" then
         for _, reading in ipairs({"100 m", "150 m", "180 m"}) do
           assert(question:find(reading, 1, true) and toast:find(reading, 1, true), "show the measured range in the prompt and toast: " .. reading)
         end
       else
         assert(question:find("unavailable", 1, true) and question:find("Skip", 1, true), "incomplete readings are reported honestly")
-        if scenario == "partial" then assert(question:find("100 m", 1, true), "show the partial reading") end
+        if scenario == "partial" or scenario == "timed out" then
+          assert(question:find("100 m", 1, true) and not question:find("150 m", 1, true), "show only readings taken during sampling")
+        end
       end
       steps.cleanup(rc, true)
+      assert(game.log == globalLog, "cleanup preserves the GE logger")
+      if scenario == "available" or scenario == "partial" then
+        local count, notes = emitted, #rc.notes
+        rc.t = rc.t + 3
+        observe(true, 0)
+        assert(emitted == count + 1 and #rc.notes == notes, "cleanup detaches the suite from the preloaded probe")
+      end
+      if scenario == "timed out" or scenario == "silent" then preloaded.onExtensionUnloaded() end
     end
-    game.cnrCopSightProbe, game.jsonDecode = savedProbe, savedDecode
-    game.extensions, game.log = nil, nil
+    assert(unloads == 1 and sight.visible == originalVisible, "cleanup unloads only the suite-owned probe and restores the original observer")
+    game.cnrCopSightProbe, game.extensions, game.log = nil, nil, nil
+    fakes["copsAndRobbers/visibility"] = originalVisibility
     sentToServer = {}
   end
   teleports = {}
@@ -984,6 +1042,23 @@ do
     assert(reading.poll(ctx), "the vehicle replied with its lamp setting")
   end
 
+  do
+    level = "/levels/gridmap_v2/info.json"
+    local rc = nightCtx()
+    rc.toast = function() end
+    saveLamps("#12 night sight", rc, 2, true)
+    playerCar:queueLuaCommand("electrics.setLightsState(1)")
+    local sample = start("#12 night sight / sample night ranges", rc)
+    rc.t = sample.timeout
+    sample.onTimeout(rc)
+    assert(rc.skips[sample.name] == "no answer", "sampling timeout remains a skip")
+    start("#12 night sight / show captured lines", rc)
+    assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(2)", "restore high beams before the comparison after sampling times out")
+    local commands = #playerCar.commands
+    steps.cleanup(rc, true)
+    assert(#playerCar.commands == commands, "round cleanup does not repeat the successful timeout restore")
+    level = "/levels/west_coast_usa/info.json"
+  end
   c = nightCtx()
   saveLamps("#12 night sight dark", c, 2, true)
   local releasedReading = start("#12 night sight dark / save headlights", c)

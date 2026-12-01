@@ -60,6 +60,17 @@ end
 
 local restoredRig, trailerOf
 
+local function restoreNightHeadlights(saved)
+  if not saved then return end
+  for id, entry in pairs(saved) do
+    local car = be:getObjectByID(id)
+    if entry.lights ~= nil and car == entry.car then
+      car:queueLuaCommand("electrics.setLightsState(" .. entry.lights .. ")")
+    end
+    saved[id] = nil
+  end
+end
+
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local function undo(key, fn)
@@ -77,17 +88,10 @@ local function cleanup(ctx, continuing)
       _G.cnrNightHeadlightReading = reader.previous
     end
   end)
-  undo("nightHeadlights", function(saved)
-    for id, entry in pairs(saved) do
-      local car = be:getObjectByID(id)
-      if entry.lights ~= nil and car == entry.car then
-        car:queueLuaCommand("electrics.setLightsState(" .. entry.lights .. ")")
-      end
-      saved[id] = nil
-    end
-  end)
+  undo("nightHeadlights", restoreNightHeadlights)
+  s.samplingNightRanges = nil
   s.nightRanges = nil
-  undo("originalLog", function(fn) _G.log = fn end)
+  undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
   undo("unloaded", function()
@@ -285,11 +289,8 @@ local function checkPose(ctx, name, car, saved)
     string.format("%s (expected %s), %.3f m, %.2f degrees", current.model, saved.model, distance, angle))
 end
 
-local function receiveNightRange(ranges, message)
-  local json = type(message) == "string" and message:match("^observation%s+(.+)$")
-  if not json then return end
-  local ok, row = pcall(jsonDecode, json)
-  if not ok or type(row) ~= "table" or type(row.lamps) ~= "boolean"
+local function receiveNightRange(ranges, row)
+  if type(row.lamps) ~= "boolean"
       or type(row.street) ~= "number" or not (row.street >= 0 and row.street < math.huge)
       or type(row.range) ~= "number"
       or not (row.range >= 0 and row.range < math.huge) then return end
@@ -305,19 +306,8 @@ end
 
 local function captureSight(ctx)
   local s = ctx.state
-  s.originalLog = _G.log
-  local original = s.originalLog
   local note = ctx.note
-  s.sightTime, s.lastRangeAt, s.sightRows = ctx.t, nil, {}
-  _G.log = function(level, tag, message, ...)
-    original(level, tag, message, ...)
-    if tag ~= "cnrCopSightProbe" then return end
-    if s.nightRanges then receiveNightRange(s.nightRanges, message) end
-    if not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2 then
-      s.lastRangeAt = s.sightTime
-      note(tag .. " " .. tostring(message))
-    end
-  end
+  s.sightRows = {}
   local game = require("copsAndRobbers/game")
   s.originalSend = game.sendServer
   local send, last = s.originalSend, {}
@@ -336,14 +326,28 @@ local function captureSight(ctx)
   end
   local alreadyLoaded = loaded("cnrCopSightProbe")
   if not alreadyLoaded then pcall(extensions.load, "cnrCopSightProbe") end
-  s.hasSightProbe = cnrCopSightProbe ~= nil
-  if s.hasSightProbe then
-    s.probeLoaded = not alreadyLoaded
-    local ok, err = pcall(cnrCopSightProbe.trace)
-    if not ok then ctx.note("Optional cnrCopSightProbe could not trace: " .. tostring(err)) end
+  local probe = cnrCopSightProbe
+  s.sightProbeStatus = nil
+  s.probeLoaded = probe ~= nil and not alreadyLoaded
+  if not probe then
+    s.sightProbeStatus = "Optional cnrCopSightProbe missing."
+  elseif type(probe.subscribeObservations) ~= "function" then
+    s.sightProbeStatus = "Optional cnrCopSightProbe needs the version with observation subscriptions."
   else
-    ctx.note("Optional cnrCopSightProbe unavailable. Recording cnr_sight transitions.")
+    local lastRangeAt
+    local ok, err = pcall(function()
+      s.stopSightObservations = probe.subscribeObservations(function(row, encoded)
+        if s.samplingNightRanges then receiveNightRange(s.nightRanges, row) end
+        if not lastRangeAt or ctx.t - lastRangeAt >= 2 then
+          lastRangeAt = ctx.t
+          note("cnrCopSightProbe observation " .. encoded)
+        end
+      end)
+      probe.trace()
+    end)
+    if not ok then s.sightProbeStatus = "Optional cnrCopSightProbe could not trace: " .. tostring(err) end
   end
+  if s.sightProbeStatus then note(s.sightProbeStatus) end
 end
 
 local SIGHT_MAX = 400
@@ -525,7 +529,6 @@ return function(helpers, areas)
     end
     step.poll = function(ctx)
       if not step.active(ctx) then return true end
-      if ctx.state.originalLog then ctx.state.sightTime = ctx.t end
       if ctx.state.freezeEntries and ctx.t >= (ctx.state.nextFreezeAt or 0) then
         guarded(ctx, function(c)
           local ai = require("copsAndRobbers/ai")
@@ -1393,14 +1396,23 @@ return function(helpers, areas)
         local sample = helpers.ask(group .. " / sample night ranges",
           "Sample with lamps off under a streetlight, then in darkness with lamps off and with low beams on. Press Pass after sampling all three.", 300)
         sample.description = "Drive through the lit and dark areas with the requested lamp states, then press Pass within five minutes."
-        sample.enter = function(ctx) ctx.state.nightRanges = {} end
+        sample.enter = function(ctx)
+          ctx.state.nightRanges = {}
+          ctx.state.samplingNightRanges = true
+        end
+        local skipSample = sample.onTimeout
+        sample.onTimeout = function(ctx)
+          ctx.state.samplingNightRanges = nil
+          skipSample(ctx)
+          restoreNightHeadlights(ctx.state.nightHeadlights)
+        end
         add(sample, true)
         local unavailable = "Press Skip when numeric readings are unavailable."
         local nightPrompt = helpers.ask(group .. " / night ranges", unavailable, 300)
         run("show captured lines", "Showing the recorded night sight ranges.", function(ctx)
           local s = ctx.state
           local ranges = s.nightRanges or {}
-          s.nightRanges = nil
+          s.samplingNightRanges, s.nightRanges = nil, nil
           local function fmt(key)
             local range = ranges[key]
             if not range then return "unavailable" end
@@ -1409,7 +1421,7 @@ return function(helpers, areas)
           end
           local summary = string.format("Streetlight, lamps off: %s. Dark, lamps off: %s. Dark, lamps on: %s.",
             fmt("lit"), fmt("dark"), fmt("lamps"))
-          if not s.hasSightProbe then summary = "Optional cnrCopSightProbe missing. " .. summary end
+          if s.sightProbeStatus then summary = s.sightProbeStatus .. " " .. summary end
           nightPrompt.question = summary .. "\n" .. (ranges.lit and ranges.dark and ranges.lamps
             and "Did the range shrink outside the streetlight and grow with low beam on?" or unavailable)
           ctx.note(nightPrompt.question)
