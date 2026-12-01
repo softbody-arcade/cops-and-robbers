@@ -356,9 +356,27 @@ chmod --reference="$input" -- "$object" || exit 74
 actual=$(access "$object") && test "$rules" = "$actual" || exit 74
 cat <&4 >&3 || exit 73
 cmp -s "$object" - || exit 75
-ln -LT -- "$object" "$dest" && exit 0
-test -e "$dest" || test -L "$dest" || exit 76
-exit 17]]
+python3 -I -c '
+import os, sys
+try:
+    directory = os.open("/proc/self/fd", os.O_RDONLY)
+    os.link("3", sys.argv[1], src_dir_fd=directory, follow_symlinks=True)
+except FileExistsError:
+    sys.exit(17)
+except (NotImplementedError, OSError):
+    sys.exit(76)
+' "$dest"
+status=$?
+case $status in 126|127) ;; *) exit "$status";; esac
+for tool in ln gnuln; do
+  case $(LC_ALL=C "$tool" --version 2>/dev/null) in
+    "ln (GNU coreutils) "*)
+      "$tool" -LT -- "$object" "$dest" && exit 0
+      if test -e "$dest" || test -L "$dest"; then exit 17; fi
+      exit 76;;
+  esac
+done
+exit 76]]
 
 local anonymousFile = [[python3 -I -c '
 import os, sys
@@ -460,7 +478,7 @@ local function saveArchive(path, basename, bytes, prefix, index)
         ok, code = windowsArchive(path, nextStage(path, basename, true), dest, bytes)
       else
         ok, code = posixArchive(path, dest, bytes)
-        if code == 125 or code == 126 or code == 127 then
+        if code == 76 or code == 125 or code == 126 or code == 127 then
           ok, code = posixArchive(path, dest, bytes, nextStage(path, basename, false))
         end
       end

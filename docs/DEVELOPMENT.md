@@ -18,8 +18,9 @@ Run `make doctor` to check these prerequisites and your contributor setup.
 On macOS, `make test` exercises the station request and save logic with host
 fixtures. The Linux ACL and file-mode checks run on Linux.
 
-On Windows, run `lua tests/run.lua tests/test_station_windows.lua` on NTFS
-with Windows PowerShell available to check station access and rollback.
+On Windows, run `lua tests/run.lua tests/test_station_windows.lua tests/test_settings_windows.lua`
+on NTFS with Windows PowerShell available. This checks station access and rollback,
+corrupt config archives and config file protections.
 
 ## The base submodule
 

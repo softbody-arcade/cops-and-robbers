@@ -401,16 +401,59 @@ local function withArchiveTools(path, tools, check)
   assert(ok, err)
 end
 
+local pathnameLink = 'target=$(readlink "$3") || exit 1\nexec link "$target" "$4"'
+
+test("settings archive an anonymous file when ln needs a filesystem pathname", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    withArchiveTools(path, {
+      ln = pathnameLink,
+      gnuln = "exit 127",
+    }, function() sameValues(service:load(), defaults) end)
+    assertEq(store.read(backup), "{broken")
+    sameValues(logs, { kept })
+  end)
+end)
+
+test("a named stage stays unpublished when the only linker reopens its pathname", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    withArchiveTools(path, { python3 = "exit 127", ln = pathnameLink, gnuln = "exit 127" },
+      function() sameValues(service:load(), defaults) end)
+    assertEq(store.read(backup), nil)
+    assertEq(store.read(path .. ".corrupt-staging.d/game.json"), "{broken")
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[1], warning .. "could not keep a copy: could not publish the verified file by handle without overwriting")
+  end)
+end)
+
+test("settings retry with a named file when the filesystem refuses to link an anonymous inode", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    withArchiveTools(path, { python3 = [[
+if test -f /proc/self/fd/3 && test "$(stat -Lc %h /proc/self/fd/3)" = 0; then exit 76; fi
+exec "$(command -p -v python3)" "$@"]] }, function() sameValues(service:load(), defaults) end)
+    local stage = path .. ".corrupt-staging.d/game.json"
+    assertEq(store.read(backup), "{broken")
+    assert(os.execute("test '" .. backup .. "' -ef '" .. stage .. "'"))
+    sameValues(logs, { kept })
+  end)
+end)
+
+local function withNamedArchiveLink(path, body, check)
+  local function wrapper(tool)
+    return 'real=$(command -p -v ' .. tool .. ') || exit 127\n'
+      .. 'if test "$1" = --version; then exec "$real" "$@"; fi\n' .. body
+  end
+  withArchiveTools(path, { python3 = "exit 127", ln = wrapper("ln"), gnuln = wrapper("gnuln") }, check)
+end
+
 for _, kind in ipairs({ "file", "identical file", "directory" }) do
   test("a " .. kind .. " replacing the verified stage survives descriptor publication", function()
     withSettings("{broken", function(service, path, backup)
       local stage = path .. ".corrupt-staging.d/game.json"
       local replace = kind == "directory" and 'mkdir "$STAGE"; echo keep > "$STAGE/marker"'
         or ('printf %s ' .. (kind == "file" and "'{competing'" or "'{broken'") .. ' > "$STAGE"')
-      withArchiveTools(path, {
-        python3 = "exit 127",
-        ln = 'mv "$STAGE" "$STAGE.displaced" || exit 1\n' .. replace .. '\nexec /bin/ln "$@"',
-      }, function() sameValues(service:load(), defaults) end)
+      withNamedArchiveLink(path,
+        'mv "$STAGE" "$STAGE.displaced" || exit 1\n' .. replace .. '\nexec "$real" "$@"',
+        function() sameValues(service:load(), defaults) end)
       assertEq(store.read(backup), "{broken")
       assert(os.execute("test '" .. backup .. "' -ef '" .. stage .. ".displaced'"))
       assert(os.execute("! test '" .. backup .. "' -ef '" .. stage .. "'"))
@@ -427,10 +470,9 @@ end
 test("unlinking the verified stage prevents the replacement from being published", function()
   withSettings("{broken", function(service, path, backup)
     local stage = path .. ".corrupt-staging.d/game.json"
-    withArchiveTools(path, {
-      python3 = "exit 127",
-      ln = 'rm "$STAGE" && printf %s "{new owner" > "$STAGE" || exit 1\nexec /bin/ln "$@"',
-    }, function() sameValues(service:load(), defaults) end)
+    withNamedArchiveLink(path,
+      'rm "$STAGE" && printf %s "{new owner" > "$STAGE" || exit 1\nexec "$real" "$@"',
+      function() sameValues(service:load(), defaults) end)
     assertEq(store.read(stage), "{new owner")
     assertEq(store.read(backup), nil)
     sameValues(service:load(), defaults)
@@ -444,10 +486,9 @@ end)
 test("a replacement created immediately after descriptor publication survives a restart", function()
   withSettings("{broken", function(service, path, backup, logs)
     local stage = path .. ".corrupt-staging.d/game.json"
-    withArchiveTools(path, {
-      python3 = "exit 127",
-      ln = '/bin/ln "$@" || exit 1\nrm "$STAGE" && printf %s "{new owner" > "$STAGE"',
-    }, function() sameValues(service:load(), defaults) end)
+    withNamedArchiveLink(path,
+      '"$real" "$@" || exit 1\nrm "$STAGE" && printf %s "{new owner" > "$STAGE"',
+      function() sameValues(service:load(), defaults) end)
     local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
     sameValues(restarted:load(), defaults)
     assertEq(store.read(stage), "{new owner")
@@ -531,9 +572,12 @@ end)
 
 test("descriptor publication preserves a competing destination and retries with the next suffix", function()
   withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, {
-      ln = 'if test ! -f "$SOURCE.once"; then : > "$SOURCE.once"; printf %s "{competing" > "$4"; fi\nexec /bin/ln "$@"',
-    }, function() sameValues(service:load(), defaults) end)
+    withArchiveTools(path, { cmp = [[
+/usr/bin/cmp "$@" || exit 1
+if test ! -f "$SOURCE.once"; then
+  : > "$SOURCE.once"
+  printf %s "{competing" > "$SOURCE.corrupt-20261128-101500"
+fi]] }, function() sameValues(service:load(), defaults) end)
     assertEq(store.read(backup), "{competing")
     assertEq(store.read(backup .. "-2"), "{broken")
     assertEq(store.read(path), "{broken")
@@ -562,65 +606,12 @@ end)
 
 test("unavailable handle publication leaves the source intact and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
-    withArchiveTools(path, { ln = "exit 1" }, function() sameValues(service:load(), defaults) end)
+    withNamedArchiveLink(path, "exit 1", function() sameValues(service:load(), defaults) end)
     assertEq(store.read(path), "{broken")
     assertEq(FS.Exists(backup), false)
     assertEq(logs[1], warning .. "could not keep a copy: could not publish the verified file by handle without overwriting")
   end)
 end)
-
-
-if package.config:sub(1, 1) == "\\" then
-  test("native Windows reload archives ordinary settings and writes no protected config bytes", function()
-    local temp = assert(io.popen('powershell -NoProfile -Command "[IO.Path]::GetTempFileName()"'))
-    local path = assert(temp:read("*l")):gsub("\r$", "")
-    assert(temp:close())
-    local archive, stage = path .. ".corrupt-20261128-101500", path .. ".corrupt-staging"
-    local fs, util, date, remove = FS, Util, os.date, os.remove
-    FS = { Exists = function(name) return store.read(name) ~= nil end, ListFiles = function() return {} end }
-    Util = { JsonDecode = function() error("invalid config") end }
-    os.date = function() return "20261128-101500" end
-    local ok, err = pcall(function()
-      local file = assert(io.open(path, "wb"))
-      local binary = "{broken\0\255\r\n"
-      assert(file:write(binary))
-      assert(file:close())
-      local service = settings.new(path, decl, function() end)
-      sameValues(service:load(), defaults)
-      assertEq(store.read(archive), binary)
-      assertEq(store.read(stage), nil)
-      assert(remove(archive))
-
-      assert(os.execute('attrib +R "' .. path .. '"'))
-      sameValues(service:load(), defaults)
-      assertEq(store.read(archive), nil)
-      assertEq(store.read(stage), nil)
-      assert(os.execute('attrib -R "' .. path .. '"'))
-
-      assert(os.execute('icacls "' .. path .. '" /setintegritylevel L >nul'))
-      sameValues(service:load(), defaults)
-      assertEq(store.read(archive), nil)
-      assertEq(store.read(stage), "")
-      assert(remove(stage))
-      assert(remove(path))
-      local ordinary = assert(io.open(path, "wb"))
-      assert(ordinary:write("{broken"))
-      assert(ordinary:close())
-
-      assert(os.execute('icacls "' .. path .. '" /inheritance:r /grant:r "%USERDOMAIN%\\%USERNAME%:(F)" >nul'))
-      sameValues(service:load(), defaults)
-      assertEq(store.read(path), "{broken")
-      assertEq(store.read(archive), nil)
-      assertEq(store.read(stage), "")
-    end)
-    FS, Util, os.date = fs, util, date
-    os.execute('attrib -R "' .. path .. '"')
-    remove(path)
-    remove(archive)
-    remove(stage)
-    assert(ok, err)
-  end)
-end
 
 test("an empty settings file keeps an empty copy", function()
   withSettings("", function(service, path, backup, logs)
