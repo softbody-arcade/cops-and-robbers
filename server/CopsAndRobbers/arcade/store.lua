@@ -57,12 +57,32 @@ end
 local function recoveryMessage(path, staged, held)
   return "pending station save: stop other writers and check " .. path .. "; restore from "
     .. held .. " if the primary is missing, or archive the displaced file if the primary exists; "
-    .. "compare the primary with the complete staged data in " .. staged .. " before removing any recovery files"
+    .. "compare the primary with the complete staged data in " .. staged
+    .. " before removing any recovery files, including " .. staged .. "-publish"
 end
 
 function store.pendingConditional(path)
   local staged, held = conditionalPaths(path)
-  if FS.Exists(staged) or FS.Exists(held) then return recoveryMessage(path, staged, held) end
+  if FS.Exists(staged) or FS.Exists(held) or FS.Exists(staged .. "-publish") then
+    return recoveryMessage(path, staged, held)
+  end
+end
+
+local function publishConditional(path, candidate, held, content)
+  if FS.Exists(candidate) then return nil, "pending station file: " .. candidate end
+  local called, published, err = pcall(function()
+    if held then
+      local copied, copyErr = FS.Copy(held, candidate)
+      if not copied then return nil, copyErr or "could not copy the displaced station file" end
+    end
+    local written, writeErr = writeBytes(candidate, content)
+    if not written then return nil, writeErr end
+    return store.copyVerified(candidate, path, content)
+  end)
+  local removed, removeErr, code = os.remove(candidate)
+  if not removed and code ~= 2 then return nil, removeErr end
+  if not called or not published then return nil, tostring(err or published) end
+  return true
 end
 
 local function writeConditional(path, content, expected)
@@ -122,7 +142,7 @@ local function writeConditional(path, content, expected)
       if not bytes then return nil, readErr or "could not read the displaced file" end
       if bytes ~= expected then return nil, "station file changed before replacement" end
     end
-    return store.copyVerified(staged, path, content)
+    return publishConditional(path, staged .. "-publish", expected ~= false and held, content)
   end)
   if not called or not published then return abort(err or published) end
 

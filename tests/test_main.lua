@@ -2211,7 +2211,7 @@ local function bootWithStations(bytes)
 end
 
 for _, bytes in ipairs({
-  '{ broken JSON\r\n', '', '{"stations":true}', '{"stations":{}}',
+  '{ broken JSON\r\n', '{ broken\0JSON\r\n', '', '{"stations":true}', '{"stations":{}}',
   '{"stations":{"":true}}', '{"stations":{"depot":{"x":4,"y":5,"z":6}}}', '{"other":[]}',
   '{"stations":{},"nested":{"stations":[]},"text":"station list: []"}',
 }) do
@@ -2349,6 +2349,92 @@ local function writeStationFixture(path, bytes)
   assert(file:close())
 end
 
+local function fileMode(path)
+  local stat = assert(io.popen("stat -c %a -- " .. string.format("%q", path)))
+  local mode = stat:read("*l")
+  assert(stat:close())
+  return mode
+end
+
+local function copyWithMode(from, to)
+  if FS.Exists(to) then return false, "File exists" end
+  return os.execute(("cp -pn -- %q %q"):format(from, to))
+end
+
+for _, mode in ipairs({ "644", "660", "600", false }) do
+  test("station discovery preserves file access, mode=" .. tostring(mode), function()
+    local env = boot()
+    local path = env.dir .. "data/stations/west_coast_usa.json"
+    local expectedMode
+    if mode then
+      writeStationFixture(path, '{"stations":[]}')
+      assert(os.execute("chmod " .. mode .. " " .. string.format("%q", path)))
+      expectedMode = mode
+    else
+      local reference = path .. ".reference"
+      writeStationFixture(reference, "")
+      expectedMode = fileMode(reference)
+    end
+    env.reload()
+    FS.Copy = copyWithMode
+    env.call("cnr_stations", 1, stationReport)
+    local saved = decodeJson(assert(readFileAt(path)))
+    local savedMode = fileMode(path)
+    env.cleanup()
+    assertEq(saved.stations[1].r, 12)
+    assertEq(savedMode, expectedMode)
+  end)
+end
+
+test("the replacement inherits the mode of the file actually displaced", function()
+  local env, path = bootWithStations('{"stations":[]}')
+  FS.Copy = copyWithMode
+  local rename = FS.Rename
+  FS.Rename = function(from, to)
+    if from == path then
+      local replacement = path .. ".host-edit"
+      writeStationFixture(replacement, '{"stations":[]}')
+      assert(os.execute(("chmod 600 %q"):format(replacement)))
+      assert(os.rename(replacement, path))
+    end
+    return rename(from, to)
+  end
+  assert(os.execute(("chmod 644 %q"):format(path)))
+  env.call("cnr_stations", 1, stationReport)
+  local saved, mode = decodeJson(assert(readFileAt(path))), fileMode(path)
+  env.cleanup()
+  assertEq(saved.stations[1].r, 12)
+  assertEq(mode, "600")
+end)
+
+test("a failed staging copy leaves the original available for another save", function()
+  local env, path = bootWithStations('{"stations":[]}')
+  local store = require("arcade.store")
+  local copy = FS.Copy
+  FS.Copy = function(from, to)
+    if from == path .. ".station-save-original" and to ~= path then
+      writeStationFixture(to, "partial")
+      return false, "copy failed"
+    end
+    return copy(from, to)
+  end
+  local original = assert(store.read(path))
+  local saved = store.write(path, stationReport, original)
+  FS.Copy = copy
+  local remaining = store.read(path)
+  local retried, err = store.write(path, stationReport, original)
+  env.cleanup()
+  assertEq(saved, nil)
+  assertEq(remaining, original)
+  assert(retried, err)
+end)
+
+local function replaceStationFixture(path, bytes)
+  local replacement = path .. ".host-edit"
+  writeStationFixture(replacement, bytes)
+  assert(os.rename(replacement, path))
+end
+
 for _, primary in ipairs({false, '{"stations":[]}'}) do
   test("station discovery keeps a host primary written just before replacement, existing=" .. tostring(primary ~= false), function()
     local env, path
@@ -2364,7 +2450,7 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
     local function replacePrimary()
       if injected then return end
       injected = true
-      writeStationFixture(path, edited)
+      replaceStationFixture(path, edited)
     end
     FS.Remove = function(name)
       if name == path then replacePrimary() end
@@ -2394,11 +2480,11 @@ test("station discovery keeps both versions when a host wins during publication"
   local edited = '{host publication edit'
   local copy, rename = FS.Copy, FS.Rename
   FS.Copy = function(from, to)
-    if to == path then writeStationFixture(path, edited) end
+    if to == path then replaceStationFixture(path, edited) end
     return copy(from, to)
   end
   FS.Rename = function(from, to)
-    if to == path then writeStationFixture(path, edited) end
+    if to == path then replaceStationFixture(path, edited) end
     return rename(from, to)
   end
   env.call("cnr_stations", 1, stationReport)
@@ -2418,7 +2504,7 @@ test("station discovery keeps a host edit made immediately after publication", f
   local copy = FS.Copy
   FS.Copy = function(from, to)
     local ok, err = copy(from, to)
-    if to == path and ok then writeStationFixture(path, edited) end
+    if to == path and ok then replaceStationFixture(path, edited) end
     return ok, err
   end
   env.call("cnr_stations", 1, stationReport)
@@ -4918,7 +5004,7 @@ end)
 local function denyStationPublication(path)
   local copy = FS.Copy
   FS.Copy = function(from, to)
-    if from == path .. ".station-save" and to == path then return false, "publication denied" end
+    if to == path and from ~= path .. ".station-save-original" then return false, "publication denied" end
     return copy(from, to)
   end
 end

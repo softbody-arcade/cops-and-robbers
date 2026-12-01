@@ -35,6 +35,22 @@ inside `Resources/Server/CopsAndRobbers/`.
 
 For a five-second lightning test, choose **Night** and **Thunderstorm** in the Sky settings. Under **More settings → Sky**, turn **Weather changes** off and set **Minimum strike interval** and **Maximum strike interval** to **5 s**. Turn **Lightning flashes** on in your player settings, then start a round and press **GO**. The first strike comes five seconds after the runner countdown starts, with another every five seconds. Watch the flashes outdoors. Thunder takes longer to arrive from distant strikes.
 
+## Editing gas stations
+
+Use the Map tab to add or remove a station while BeamMP is running. To edit
+`data/stations/<map>.json` in place, stop the server first, save and close the
+file in your editor, then restart the server to load your changes. Discovery
+and panel saves can replace the file while the server is running.
+
+If discovery replaces malformed station data, it saves the original bytes
+beside the map file as `<map>.json.corrupt-<timestamp>`. If the log reports
+an interrupted station save, stop the server before inspecting the files it
+names. Keep a copy of each version. After an interrupted first save, compare
+the map file with `<map>.json.station-save`, which holds the intended data
+during publication. During a replacement, `<map>.json.station-save-original`
+holds the displaced file. Restore the version you want before clearing the
+recovery files and restarting.
+
 ## Traffic
 
 Traffic is off by default ([settings](CONFIG.md)). Set `trafficPerPlayer` above zero to spawn that many AI cars around each player during a round.
