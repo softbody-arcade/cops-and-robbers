@@ -256,9 +256,13 @@ end
 
 local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
 
+local function shellQuote(value)
+  return "'" .. value:gsub("'", "'\\''") .. "'"
+end
+
 local function posixPath(path)
   if path:sub(1, 1) ~= "/" then path = "./" .. path end
-  return "'" .. path:gsub("'", "'\\''") .. "'"
+  return shellQuote(path)
 end
 
 local function windowsPathExpression(path)
@@ -267,17 +271,17 @@ local function windowsPathExpression(path)
   return '[Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. '))'
 end
 
-local function windowsPathCommand(path, script)
+local function windowsCommand(path, script)
   local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
     .. '$path = ' .. windowsPathExpression(path) .. '; ' .. script .. '""'
-  return os.execute(command)
+  return command
 end
 
 local function isIndependentArchive(path, primary)
   if package.config:sub(1, 1) == "\\" then
-    return windowsPathCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
+    return os.execute(windowsCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
       .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
-      .. '-or $item.LinkType) { exit 1 }; exit 0') == true
+      .. '-or $item.LinkType) { exit 1 }; exit 0')) == true
   end
   local quoted = posixPath(path)
   local probe = io.popen("! test " .. quoted .. " -ef " .. posixPath(primary) .. " && LC_ALL=C ls -ldn " .. quoted .. " 2>/dev/null")
@@ -313,69 +317,103 @@ local function laterArchiveIndex(index, previous)
   return #index > #previous or (#index == #previous and index > previous)
 end
 
-local noReplaceMove = [[python3 -I -c '
-import errno, os, sys
+local function writeArchiveInput(command, input)
+  local pipe, err = io.popen(command, "w")
+  if not pipe then return nil, err end
+  local written, writeErr = pipe:write(input)
+  local closed, _, code = pipe:close()
+  if not written then return nil, writeErr end
+  return closed, code
+end
+
+-- FD 3 stays open from exclusive creation through the no-clobber link. A
+-- replacement at the staging pathname is never read, linked, or removed.
+-- FD 4 holds the source whose access rules are checked before copying.
+local posixTransaction = [[
+source=$1
+dest=$2
+stage=$3
+set -f
+test -d /proc/self/fd || exit 76
+if test -n "$stage"; then trap 'exit 72' USR1; fi
+object=/proc/self/fd/3
+input=/proc/self/fd/4
+access() {
+  info=$(LC_ALL=C ls -Lnd -- "$1") || return 1
+  set -- $info
+  case "$1" in -?????????) echo "$1 $3 $4";; *) return 1;; esac
+}
+test ! -L "$source" && test -f "$source" || exit 74
+exec 4<"$source"
+rules=$(access "$input") || exit 74
+if test -n "$stage"; then
+  mkdir -m 700 -- "${stage%/*}" || exit 72
+  test ! -e "$stage" && test ! -L "$stage" || exit 72
+  umask 077
+  set -C
+  exec 3>"$stage"
+  trap '' USR1
+fi
+test -f "$object" || exit 72
+chmod --reference="$input" -- "$object" || exit 74
+actual=$(access "$object") && test "$rules" = "$actual" || exit 74
+cat <&4 >&3 || exit 73
+cmp -s "$object" - || exit 75
+ln -LT -- "$object" "$dest" && exit 0
+test -e "$dest" || test -L "$dest" || exit 76
+exit 17]]
+
+local anonymousFile = [[python3 -I -c '
+import os, sys
 try:
-    import ctypes
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
-except (AttributeError, ImportError, OSError):
+    fd = os.open(sys.argv[1], os.O_TMPFILE | os.O_RDWR, 0o600)
+except (AttributeError, OSError):
     sys.exit(125)
-AT_FDCWD = -100
-RENAME_NOREPLACE = 1
-result = rename(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys.argv[2]), RENAME_NOREPLACE)
-if result != 0:
-    unsupported = (errno.ENOSYS, errno.ENOTSUP, errno.EINVAL, errno.EPERM)
-    sys.exit(125 if ctypes.get_errno() in unsupported else 1)
+if fd != 3:
+    os.dup2(fd, 3)
+    os.close(fd)
+os.set_inheritable(3, True)
+os.execvp("sh", sys.argv[2:])
 ' ]]
 
-local function publishArchiveAt(stage, dest)
-  if package.config:sub(1, 1) == "\\" then
-    return os.rename(stage, dest)
+local function posixArchive(source, dest, bytes, stage)
+  local transaction = "sh -c " .. shellQuote(posixTransaction) .. " sh " .. posixPath(source)
+    .. " " .. posixPath(dest) .. " " .. shellQuote(stage or "")
+  if stage then
+    -- POSIX noclobber can open a FIFO. Bound acquisition until FD 3 is open.
+    transaction = "timeout --foreground --preserve-status -s USR1 10s " .. transaction
+  else
+    local directory = source:match("^(.*)/") or "."
+    transaction = anonymousFile .. posixPath(directory ~= "" and directory or "/") .. " " .. transaction
   end
-  local paths = posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null"
-  local moved, kind, code = os.execute(noReplaceMove .. paths)
-  if moved then return true end
-  if kind ~= "exit" or (code ~= 125 and code ~= 126 and code ~= 127) then return false end
-  return os.execute("link " .. paths)
+  return writeArchiveInput("(" .. transaction .. ") 2>/dev/null; status=$?; cat >/dev/null; exit \"$status\"", bytes)
 end
 
-local function publishArchive(stage, prefix, index)
-  while true do
-    local dest = index == "1" and prefix or prefix .. "-" .. index
-    if not FS.Exists(dest) then
-      if publishArchiveAt(stage, dest) then return dest end
-      if not FS.Exists(dest) then return nil, "could not publish the staged archive without overwriting" end
-    end
-    index = nextArchiveIndex(index)
-  end
-end
+local windowsNative = [[
+[System.Runtime.InteropServices.DllImport(~advapi32.dll~, SetLastError=true)]
+public static extern bool GetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+    uint sections, [System.Runtime.InteropServices.Out] byte[] descriptor, uint length, out uint needed);
+[System.Runtime.InteropServices.DllImport(~kernel32.dll~, SetLastError=true)]
+private static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+    int infoClass, byte[] info, uint length);
+public static int Publish(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string destination) {
+    byte[] name = System.Text.Encoding.Unicode.GetBytes(System.IO.Path.GetFullPath(destination));
+    int lengthOffset = 2 * System.IntPtr.Size;
+    byte[] info = new byte[lengthOffset + 4 + name.Length + 2];
+    System.Buffer.BlockCopy(System.BitConverter.GetBytes(name.Length), 0, info, lengthOffset, 4);
+    System.Buffer.BlockCopy(name, 0, info, lengthOffset + 4, name.Length);
+    if (SetFileInformationByHandle(handle, 3, info, (uint)info.Length)) return 0;
+    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+    return error == 80 || error == 183 ? 17 : 76;
+}]]
 
-local function archiveStage(path, basename)
-  local stagePrefix = path .. ".corrupt-staging"
-  local stage, stageIndex = stagePrefix, "1"
-  while true do
-    if not FS.Exists(stage) then
-      if package.config:sub(1, 1) == "\\" then return stage end
-      local directory = stage .. ".d"
-      local ok, created = pcall(os.execute, "mkdir -m 700 " .. posixPath(directory) .. " 2>/dev/null")
-      if ok and created == true then return directory .. "/" .. basename, directory end
-      if not FS.Exists(directory) then return stage end
-    end
-    stageIndex = nextArchiveIndex(stageIndex)
-    stage = stagePrefix .. "-" .. stageIndex
-  end
-end
-
-local function copyWindowsStage(source, stage)
-  local signature = '[System.Runtime.InteropServices.DllImport(~advapi32.dll~, SetLastError=true)] '
-    .. 'public static extern bool GetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeFileHandle handle, '
-    .. 'uint sections, [System.Runtime.InteropServices.Out] byte[] descriptor, uint length, out uint needed);'
-  local ok, _, code = windowsPathCommand(stage, "$ErrorActionPreference = 'Stop'; "
-    .. "try { Add-Type -Name ArchiveSecurity -Namespace Arcade -MemberDefinition ('" .. signature .. "'.Replace('~',[char]34)); "
+local function windowsArchive(source, stage, dest, bytes)
+  local script = "$ErrorActionPreference = 'Stop'; $expected = [Console]::ReadLine(); "
+    .. "try { Add-Type -Name ArchiveFile -Namespace Arcade -MemberDefinition ('" .. windowsNative:gsub("%s+", " ") .. "'.Replace('~',[char]34)); "
     .. 'function AccessRules($file) { [uint32]$size = 0; $handle = $file.SafeFileHandle; '
-    .. '$sections = 0x1f7; $null = [Arcade.ArchiveSecurity]::GetKernelObjectSecurity($handle,$sections,$null,0,[ref]$size); '
+    .. '$sections = 0x1f7; $null = [Arcade.ArchiveFile]::GetKernelObjectSecurity($handle,$sections,$null,0,[ref]$size); '
     .. 'if ($size -eq 0) { throw 74 }; $buffer = [byte[]]::new($size); '
-    .. 'if (![Arcade.ArchiveSecurity]::GetKernelObjectSecurity($handle,$sections,$buffer,$size,[ref]$size)) { throw 74 }; '
+    .. 'if (![Arcade.ArchiveFile]::GetKernelObjectSecurity($handle,$sections,$buffer,$size,[ref]$size)) { throw 74 }; '
     .. 'return [Convert]::ToBase64String($buffer) }; '
     .. '$source = [IO.Path]::GetFullPath(' .. windowsPathExpression(source) .. '); $src = [IO.File]::OpenRead($source); '
     .. '$attrs = [IO.File]::GetAttributes($source); '
@@ -383,43 +421,58 @@ local function copyWindowsStage(source, stage)
     .. '$streams = @(Get-Item -LiteralPath $source -Stream *); '
     .. "if ($streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA') { exit 74 }; "
     .. '$rules = AccessRules $src } catch { exit 74 }; '
-    .. 'try { $dst = [IO.File]::Open($path, [IO.FileMode]::CreateNew) } catch { exit 1 }; '
+    .. "try { $rights = [Security.AccessControl.FileSystemRights]'Read,Write,Delete,ReadPermissions'; "
+    .. '$dst = [IO.FileStream]::new($path,[IO.FileMode]::CreateNew,$rights,[IO.FileShare]::None,4096,[IO.FileOptions]::None) } catch { exit 72 }; '
     .. 'try { if ($rules -cne (AccessRules $dst)) { exit 74 } } catch { exit 74 }; '
-    .. 'try { $src.CopyTo($dst); $dst.Dispose() } catch { exit 73 }; exit 0')
-  if ok then return true end
-  if code == 74 then return nil, "could not preserve source file protections" end
-  if code == 73 then return nil, "could not write the staged config bytes" end
-  return nil, "could not acquire the staging file"
+    .. 'try { $src.CopyTo($dst); $dst.Flush(); $dst.Position = 0; $saved = [IO.MemoryStream]::new(); $dst.CopyTo($saved); '
+    .. "if ([BitConverter]::ToString($saved.ToArray()).Replace('-','') -cne $expected) { exit 75 } } catch { exit 73 }; "
+    .. 'exit ([Arcade.ArchiveFile]::Publish($dst.SafeFileHandle,' .. windowsPathExpression(dest) .. '))'
+  local hex = bytes:gsub(".", function(c) return string.format("%02X", c:byte()) end)
+  return writeArchiveInput(windowsCommand(stage, script), hex .. "\n")
 end
 
-local function checkPosixAccess(source, stage)
-  local command = [[LC_ALL=C; export LC_ALL; set -f; access() {
-    info=$(ls -ldn "$1") || return 1
-    set -- $info
-    case "$1" in -?????????) echo "$1 $3 $4";; *) return 1;; esac
-  }; ]] .. "source_access=$(access " .. posixPath(source) .. ")"
-  if stage then
-    command = command .. " && stage_access=$(access " .. posixPath(stage) .. ') && test "$source_access" = "$stage_access"'
+local function nextStage(path, basename, windows)
+  local prefix = path .. ".corrupt-staging"
+  local index = "1"
+  while true do
+    local name = index == "1" and prefix or prefix .. "-" .. index
+    if not FS.Exists(name) then
+      if windows then return name end
+      if not FS.Exists(name .. ".d") then return name .. ".d/" .. basename end
+    end
+    index = nextArchiveIndex(index)
   end
-  return os.execute(command) == true
 end
+
+local archiveErrors = {
+  [72] = "could not acquire the staging file",
+  [73] = "could not write the staged config bytes",
+  [74] = "could not verify or preserve source file protections",
+  [75] = "staged copy does not contain the config bytes",
+  [76] = "could not publish the verified file by handle without overwriting",
+  [127] = "host tools for verified archive publication are unavailable",
+}
 
 local function saveArchive(path, basename, bytes, prefix, index)
   if store.read(path) ~= bytes then return nil, "config changed before archival" end
   local windows = package.config:sub(1, 1) == "\\"
-  if not windows and not checkPosixAccess(path) then return nil, "could not verify source file protections" end
-  local stage, directory = archiveStage(path, basename)
-  if not windows and not directory then return nil, "could not acquire a private staging directory" end
-  local copied, err
-  if windows then
-    copied, err = copyWindowsStage(path, stage)
-  else
-    copied, err = FS.Copy(path, directory .. "/")
+  while true do
+    local dest = index == "1" and prefix or prefix .. "-" .. index
+    if not FS.Exists(dest) then
+      local ok, code
+      if windows then
+        ok, code = windowsArchive(path, nextStage(path, basename, true), dest, bytes)
+      else
+        ok, code = posixArchive(path, dest, bytes)
+        if code == 125 or code == 126 or code == 127 then
+          ok, code = posixArchive(path, dest, bytes, nextStage(path, basename, false))
+        end
+      end
+      if ok then return dest end
+      if code ~= 17 then return nil, archiveErrors[code] or ("archive operation failed: " .. tostring(code)) end
+    end
+    index = nextArchiveIndex(index)
   end
-  if not copied then return nil, err end
-  if not windows and not checkPosixAccess(path, stage) then return nil, "could not preserve source file protections" end
-  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
-  return publishArchive(stage, prefix, index)
 end
 
 local function keepBrokenFile(path, basename, bytes)

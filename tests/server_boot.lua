@@ -181,13 +181,16 @@ local function fakes(env, opts)
       if os.execute("test -e " .. dst .. " || test -L " .. dst) then return false, "File exists" end
       local input, err = io.open(from, "rb")
       if not input then return false, err end
-      local bytes = input:read("*a")
+      local bytes, readErr = input:read("*a")
       input:close()
+      if not bytes then return false, readErr end
       local output, openErr = io.open(to, "wb")
       if not output then return false, openErr end
       local written, writeErr = output:write(bytes)
       local closed, closeErr = output:close()
       if not written or not closed then return false, writeErr or closeErr end
+      local mode = "mode=$(stat -c %a " .. src .. " 2>/dev/null || stat -f %Lp " .. src .. ")"
+      if not os.execute(mode .. ' && chmod "$mode" ' .. dst) then return false, "could not copy file permissions" end
       return true
     end,
     CreateDirectory = function(p)
