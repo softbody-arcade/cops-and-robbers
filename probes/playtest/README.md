@@ -74,3 +74,21 @@ Remove the installed runner, app and suites with the same arcade-base checkout.
 ```sh
 "<arcade-base>/probes/playtest/install.sh" --remove "<BeamNG user folder>/current"
 ```
+
+## Repaint and rebuild (#28)
+
+Run `cnr_28` on the idle test server as host with no scheduled round. The rebuild needs an existing evolving build. Both cases use separate Practice runner rounds. The suite waits for the server to publish the seated car's registration during prep, then saves a different nonempty colour or applies the existing build. It never presses GO. It restores the saved colour, host car mode and sit-out status and closes the panel subscription if it opened it.
+
+From the maintainer's checkout of `develop`, use the full reviewed suite commit and a trusted arcade-base checkout.
+
+```sh
+make playtest SUITE=cnr_28 SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"
+```
+
+With the suite installed and the host connected, use this GE console line.
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_28")
+```
+
+For each case, match the host name and the BeamMP `vid` in the client report to `<host> placed the round car (vid <vid>)` in the captured server log. Use the UTC action and send times and the order of the log lines. The initial server registration belongs before the action. Look for a fresh server line after the action even if the vehicle kept the same ID. Record the initial and final game IDs, the destruction callbacks for the initial ID during the observation window, and the fresh server line or its absence separately for repaint and rebuild. The client result reports whether a matching placement packet was sent. The server log determines whether it was acknowledged. A skipped case has no live verdict.

@@ -136,7 +136,7 @@ local function loadSuite(name, env, ...)
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression", "cnr_28"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -219,6 +219,140 @@ for _, name in ipairs(suiteNames) do
       assert(step[field] == nil or type(step[field]) == "function", step.name .. " has invalid " .. field)
     end
   end
+end
+
+for _, repaintSends in ipairs({false, true}) do
+  local env = setmetatable({}, {__index = _G})
+  local listeners, sent, notes, results = {}, {}, {}, {}
+  local gameId, vid = 12, 4
+  local function event(name, data)
+    if listeners[name] then listeners[name](data) end
+  end
+  local function send(name, data) sent[#sent + 1] = {name, data} end
+  local function panel(phase, mode)
+    event("cnr_panelState", {phase = phase, test = phase ~= "idle", settings = {carMode = mode},
+      evolving = mode == "evolving", build = {label = "fixture"}})
+  end
+  local hud = {
+    pushNow = function() env.guihooks.trigger("CnRHud", {visible = true, color = "#d126fe"}) end,
+    sittingOut = function() return true end,
+  }
+  env.require = function(name)
+    if name == "copsAndRobbers/hudfeed" then return hud end
+    if name == "copsAndRobbers/apps" then return {isOpen = function() return false end} end
+    error(name)
+  end
+  env.arcadePlaytest = {}
+  env.extensions = {hookUpdate = function(name) assert(name == "onVehicleDestroyed") end}
+  env.guihooks = {trigger = function() end}
+  env.TriggerServerEvent = send
+  env.jsonDecode = function(data) return data end
+  env.MPConfig = {getNickname = function() return "Host" end, getPlayerServerID = function() return 7 end}
+  env.MPVehicleGE = {isOwn = function() return true end,
+    getVehicleByGameID = function(id)
+      assert(id == gameId)
+      return {serverVehicleString = "7-" .. vid}
+    end}
+  env.be = {getPlayerVehicle = function() return {getID = function() return gameId end} end}
+  env.copsAndRobbers = {ui = function(data)
+    if data.action == "color" then send("cnr_color", data)
+    elseif data.action == "sitOut" then send("cnr_sitOut", data)
+    else assert(data.action == "apply") send("cnr_panel", data) end
+  end}
+  local suite = loadSuite("cnr_28", env)
+  local elapsed = 0
+  local ctx = {state = {}, t = 0, listen = function(name, fn) listeners[name] = fn end,
+    send = send, elapsed = function() return elapsed end, note = function(line) notes[#notes + 1] = line end,
+    check = function(name, ok) results[name] = ok end,
+    skip = function(name) results[name] = "skip" end,
+    fail = function(name, detail) error(name .. ": " .. tostring(detail)) end}
+  local function start(name)
+    for _, step in ipairs(suite) do
+      if step.name == name then
+        elapsed = 0
+        if step.enter then step.enter(ctx) end
+        return step
+      end
+    end
+    error(name)
+  end
+  local preflight = start("Open host panel")
+  panel("idle", "random")
+  assert(preflight.poll(ctx))
+  local participant = start("Join Practice roster")
+  assert(not participant.poll(ctx), "wait for sit-out readback")
+  event("cnr_sitOut", {on = false})
+  assert(participant.poll(ctx))
+
+  assert(start("repaint / select car mode").poll(ctx))
+  local prep = start("repaint / acknowledged prep car")
+  panel("prep", "random")
+  event("cnr_roundCars", {keys = {"7-4"}})
+  assert(not prep.poll(ctx), "registration from before setup is stale")
+  event("cnr_roundSetup", {phase = "prep", role = "runner", practice = true})
+  env.TriggerServerEvent("cnr_myVehicle", {vid = 4})
+  assert(not prep.poll(ctx), "a client send alone does not establish server acknowledgement")
+  event("cnr_roundCars", {keys = {"8-4", "7-5"}})
+  assert(not prep.poll(ctx), "registration must match the seated car")
+  event("cnr_roundCars", {keys = {"7-4"}})
+  assert(prep.poll(ctx))
+  local repaint = start("repaint / observe replacement")
+  local color = sent[#sent][2].hex
+  assert(color and color ~= "#d126fe", "repaint saves a different nonempty colour")
+  env.TriggerServerEvent("cnr_myVehicle", {vid = 4})
+  env.arcadePlaytest.onVehicleDestroyed(12)
+  event("cnr_myColor", {hex = color})
+  event("cnr_paint", {color = {hex = color}})
+  if repaintSends then
+    env.TriggerServerEvent("cnr_myVehicle", {vid = 4})
+    env.arcadePlaytest.onVehicleDestroyed(12)
+    env.arcadePlaytest.onVehicleDestroyed(99)
+  end
+  elapsed = 10
+  assert(repaint.poll(ctx) and results.repaint == repaintSends, "only a post-paint send counts")
+  local evidence = table.concat(notes, "\n")
+  assert(evidence:find("onVehicleDestroyed gameId=12", 1, true))
+  assert(evidence:find("destruction callbacks for initial ID=" .. (repaintSends and 2 or 1), 1, true),
+    "count late destruction of the reused ID and exclude unrelated IDs")
+  local stop = start("repaint / stop practice")
+  assert(not stop.poll(ctx), "wait for idle after stop")
+  panel("idle", "random")
+  assert(stop.poll(ctx))
+  local restore = start("Restore saved colour")
+  assert(sent[#sent][1] == "cnr_color" and sent[#sent][2].hex == "#d126fe")
+  assert(not restore.poll(ctx), "wait for colour restore acknowledgement")
+  event("cnr_myColor", {hex = "#d126fe"})
+  assert(restore.poll(ctx))
+
+  local mode = start("rebuild / select car mode")
+  local change = sent[#sent][2]
+  assert(change.values.carMode == "evolving")
+  event("cnr_panelReply", {id = change.id, ok = true})
+  assert(not mode.poll(ctx), "wait for car mode readback")
+  panel("idle", "evolving")
+  assert(mode.poll(ctx))
+  prep = start("rebuild / acknowledged prep car")
+  gameId, vid = 14, 6
+  panel("prep", "evolving")
+  event("cnr_roundSetup", {phase = "prep", role = "runner", practice = true, evolving = true})
+  event("cnr_roundCars", {keys = {"7-6"}})
+  assert(prep.poll(ctx))
+  local rebuild = start("rebuild / observe replacement")
+  assert(sent[#sent][2].action == "apply")
+  event("cnr_rebuild", {rebuild = 8})
+  env.TriggerServerEvent("cnr_myVehicle", {vid = 6, rebuild = 7})
+  assert(not rebuild.poll(ctx), "keep observing while waiting for the matching rebuild")
+  env.arcadePlaytest.onVehicleDestroyed(14)
+  gameId, vid = 15, 9
+  env.TriggerServerEvent("cnr_myVehicle", {vid = 9, rebuild = 8})
+  elapsed = 10
+  assert(rebuild.poll(ctx) and results.rebuild == true)
+  assert(table.concat(notes, "\n"):find("cnr_myVehicle gameId=15 vid=9 rebuild=8", 1, true))
+  suite.cleanup(ctx)
+  assert(env.TriggerServerEvent == send and env.arcadePlaytest.onVehicleDestroyed == nil, "detach observations")
+  assert(sent[#sent - 2][2].values.carMode == "random", "restore host car mode")
+  assert(sent[#sent - 1][2].on == true, "restore host sit-out")
+  assert(sent[#sent][2].action == "close", "close a probe-owned panel subscription")
 end
 
 do
