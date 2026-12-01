@@ -380,8 +380,10 @@ local rigMarker = configs[101].config.cnrPlaytestRig
 assert(rigMarker and configs[102].config.cnrPlaytestRig == rigMarker, "mark both spawned configs for restoration")
 local coupledData, uncoupledData = {{102, 101, 9, 5}}, {}
 game.core_vehicles.attachedCouplers = coupledData
+game.core_vehicles.couplerTagsOptions = {fifthwheel = "autoCouple"}
 game.core_vehicles.vehsCouplerCache = setmetatable({}, {__index = function()
-  return {[5] = {couplerTag = "fifthwheel"}, [9] = {tag = "fifthwheel"}}
+  return {[5] = {couplerTag = "fifthwheel"}, [9] = {tag = "fifthwheel"},
+    [11] = {couplerTag = "ramp_latch"}, [14] = {tag = "ramp_latch"}}
 end})
 game.core_trailerRespawn = {getTrailerData = function() return {[101] = {trailerId = 102}} end}
 game.be.getPlayerVehicle = function() return truck end
@@ -556,6 +558,48 @@ do
     c.fail = function(_, detail) c.errors[#c.errors + 1] = detail end
     rigDeletes = {}
     return c
+  end
+  game.core_vehicles.attachedCouplers = {{101, 102, 11, 14}}
+  local latched = context(51, 52)
+  inspect.poll(latched)
+  latched.t = 1.1
+  assert(not inspect.poll(latched) and latched.state.spawnedTruckId == 51,
+    "matching live ramp latch nodes do not establish a towing hitch")
+  do
+    local manual = context(51, 52)
+    manual.state.panel = {phase = "idle"}
+    manual.note = function() end
+    game.be.getPlayerVehicle = function() return mineTruck end
+    game.core_vehicles.attachedCouplers = {}
+    assert(steps[indexOf("#12 spectating with a rig / back to idle after end")].poll(manual))
+    manual.t = inspect.timeout
+    assert(not inspect.poll(manual), "the restored halves are still detached when inspection expires")
+    inspect.onTimeout(manual)
+    assert(manual.state.failedStep == inspect.name and manual.state.spawnedTruckId == 51 and manual.state.spawnedTrailerId == 52)
+
+    local drive = steps[indexOf("#12 driving with a rig / spawn spare and save IDs")]
+    local spawn = game.core_vehicles.spawnNewVehicle
+    local spares = 0
+    game.core_vehicles.spawnNewVehicle = function(model)
+      assert(model == "covet")
+      spares = spares + 1
+      return {getID = function() return 53 end}
+    end
+    truck.getDirectionVectorUp = function() return game.vec3(0, 0, 1) end
+    game.core_vehicles.attachedCouplers = coupledData
+    drive.enter(context(51, 52))
+    assert(spares == 0, "driving practice requires the player in the marked truck")
+    game.be.getPlayerVehicle = function() return truck end
+    game.MPVehicleGE.isOwn = function(id) return id ~= 102 end
+    drive.enter(context(51, 52))
+    assert(spares == 0, "driving practice requires a locally owned trailer")
+    game.MPVehicleGE.isOwn = allOwned
+    drive.enter(manual)
+    assert(spares == 1 and manual.state.truckId == 101 and manual.state.trailerId == 102 and manual.state.spareId == 53,
+      "driving practice must resolve both new IDs after a manual hitch following the inspection timeout")
+    assert(manual.state.spawnedTruckId == 101 and manual.state.spawnedTrailerId == 102, "retain the confirmed IDs for cleanup")
+    assert(manual.state.failedStep == inspect.name and #manual.errors == 0, "manual recovery preserves the spectator verdict")
+    game.core_vehicles.spawnNewVehicle = spawn
   end
   game.core_vehicles.attachedCouplers = {{501, 502, 5, 9}}
   local early = context(51, 52)
@@ -1148,7 +1192,10 @@ do
   truckCar.getNodePosition = function(_, node) return game.vec3(0, -2, 1) end
   trailerCar.getNodePosition = function(_, node) return game.vec3(0, 3, 0) end
   trailerCar.setClusterPosRelRot = function(_, ...) placedTrailer = {...} end
-  game.core_vehicles = {vehsCouplerCache = {[101] = {[5] = {couplerTag = "fifthwheel"}}, [102] = {[9] = {tag = "fifthwheel"}}}}
+  game.core_vehicles = {
+    couplerTagsOptions = {fifthwheel = "autoCouple"},
+    vehsCouplerCache = {[101] = {[5] = {couplerTag = "fifthwheel"}}, [102] = {[9] = {tag = "fifthwheel"}}},
+  }
   game.core_vehicles.attachedCouplers = {}
   start("#12 spectating with a rig / hitch rig automatically", c)
   assert(placedTrailer and placedTrailer[1] == -1 and placedTrailer[2] == 0 and placedTrailer[3] == -5 and placedTrailer[4] == 1 and truckCar.commands[1] == "beamstate.activateAutoCoupling()",
@@ -1169,6 +1216,10 @@ do
   assert(not hitchPoll.poll(c), "wait the full ten seconds")
   c.t = 30.1
   assert(hitchPoll.poll(c) and not c.state.autoHitched and manual.active(c) == true, "no coupling falls back to the prompt")
+  game.core_vehicles.vehsCouplerCache = {[101] = {[11] = {couplerTag = "ramp_latch"}}, [102] = {[14] = {tag = "ramp_latch"}}}
+  placedTrailer = nil
+  start("#12 spectating with a rig / hitch rig automatically", c)
+  assert(not c.state.autoHitchTried and not placedTrailer, "matching ramp latch nodes cannot position the rig for towing")
   game.core_vehicles = {vehsCouplerCache = {}}
   c.state.autoHitchTried = nil
   start("#12 spectating with a rig / hitch rig automatically", c)
