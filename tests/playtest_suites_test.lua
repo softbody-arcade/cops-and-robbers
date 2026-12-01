@@ -136,7 +136,7 @@ local function loadSuite(name, env, ...)
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -219,6 +219,50 @@ for _, name in ipairs(suiteNames) do
       assert(step[field] == nil or type(step[field]) == "function", step.name .. " has invalid " .. field)
     end
   end
+end
+
+do
+  local env = setmetatable({}, {__index = _G})
+  env._G = env
+  local car, seat, deleted, commands = {}, nil, false, {}
+  car.getID = function() return 7 end
+  car.getJBeamFilename = function() return "covet" end
+  car.queueLuaCommand = function(_, cmd) commands[#commands + 1] = cmd end
+  car.delete = function() deleted = true end
+  env.be = {getPlayerVehicle = function() return seat end, getObjectByID = function(_, id) return id == 7 and car end}
+  env.core_vehicles = {spawnNewVehicle = function(model, opts)
+    assert(model == "covet" and opts.autoEnterVehicle)
+    return car
+  end}
+  local suite = loadSuite("cnr_night_regression", env)
+  local function named(name)
+    for _, step in ipairs(suite) do if step.name == name then return step end end
+    error(name)
+  end
+  local ctx = {state = {}, t = 0}
+  local save = named("save original vehicle lamps")
+  save.enter(ctx)
+  assert(not save.poll(ctx), "wait for the fixture seat")
+  seat = car
+  local values = {lights_state = 1}
+  local settersWork = false
+  local vehicle = setmetatable({electrics = {values = values, setLightsState = function(value)
+    if settersWork then values.lights_state = value end
+  end}, obj = {getID = car.getID, queueGameEngineLua = function(_, reply) assert(load(reply, nil, "t", env))() end}}, {__index = _G})
+  local function tick(step)
+    local queue = commands
+    commands = {}
+    for _, cmd in ipairs(queue) do assert(load(cmd, nil, "t", vehicle))() end
+    ctx.t = ctx.t + 0.25
+    return step.poll(ctx)
+  end
+  assert(not tick(save) and tick(save), "save the original lamps only after a vehicle reply")
+  local baseline = named("completion baseline")
+  baseline.enter(ctx)
+  assert(not tick(baseline) and not tick(baseline), "an ignored high-beam write cannot establish the baseline")
+  settersWork = true
+  suite.cleanup(ctx)
+  assert(deleted and not env.cnrNightRegressionLamp, "release the fixture car and reader after an interrupted baseline")
 end
 
 local function names(steps)
@@ -1903,4 +1947,5 @@ local cleanupSends = {}
 lj.cleanup({role = "runner", state = {round = true, panelOpen = true, changed = {catchHoldSeconds = true}, saved = SAVED},
   send = function(_, data) cleanupSends[#cleanupSends + 1] = {data = data} end, fail = function(_, why) error(why) end})
 assert(commands(cleanupSends) == "stop,settings latejoin-cleanup,close", "an interrupted runner stops the round, restores and closes the panel")
+if os.getenv("ARCADE_BASE") then dofile("tests/night_regression_runner.lua") end
 print("playtest suite shapes and regressions passed")

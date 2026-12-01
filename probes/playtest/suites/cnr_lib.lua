@@ -94,7 +94,7 @@ local function cleanup(ctx, continuing)
   s.nightRanges = nil
   undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
-  undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
+  undo("probeLoaded", function(name) extensions.unload(name) end)
   undo("unloaded", function()
     extensions.load("arcade")
     require("copsAndRobbers/hudfeed").connect(true)
@@ -305,7 +305,7 @@ local function receiveNightRange(ranges, row)
   end
 end
 
-local function captureSight(ctx)
+local function captureSight(ctx, probeName)
   local s = ctx.state
   local note = ctx.note
   s.sightRows = {}
@@ -325,11 +325,12 @@ local function captureSight(ctx)
     end
     return send(event, payload, ...)
   end
-  local alreadyLoaded = loaded("cnrCopSightProbe")
-  if not alreadyLoaded then pcall(extensions.load, "cnrCopSightProbe") end
-  local probe = cnrCopSightProbe
+  probeName = probeName or "cnrCopSightProbe"
+  local alreadyLoaded = loaded(probeName)
+  if not alreadyLoaded then pcall(extensions.load, probeName) end
+  local probe = _G[probeName]
   s.sightProbeStatus = nil
-  s.probeLoaded = probe ~= nil and not alreadyLoaded
+  s.probeLoaded = probe ~= nil and not alreadyLoaded and probeName
   if not probe then
     s.sightProbeStatus = "Optional cnrCopSightProbe missing."
   elseif type(probe.subscribeObservations) ~= "function" then
@@ -375,12 +376,6 @@ local SPOTS = {
     rig = {x = -164.4, y = -128.7, z = 119.4, dx = -0.809, dy = -0.588},
   },
 }
-
-local function currentSpots()
-  local file = getMissionFilename and getMissionFilename()
-  local level = type(file) == "string" and file:lower():match("levels/([^/]+)/")
-  return level and SPOTS[level] or nil
-end
 
 local function chooseNightDistance(darkOff, darkOn, litOff)
   local high = math.min(darkOn, litOff)
@@ -483,7 +478,7 @@ local function alignRig(truck, trailer)
   error("no matching coupler nodes", 0)
 end
 
-return function(helpers, areas)
+return function(helpers, areas, options)
   if type(areas) ~= "table" then
     error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_mapchange)", 0)
   end
@@ -496,6 +491,12 @@ return function(helpers, areas)
     condition = outer and function(ctx) return outer(ctx) and cond(ctx) end or cond
     fn()
     condition = outer
+  end
+  local spots = options and options.spots or SPOTS
+  local function currentSpots()
+    local file = getMissionFilename and getMissionFilename()
+    local level = type(file) == "string" and file:lower():match("levels/([^/]+)/")
+    return level and spots[level] or nil
   end
   local function onSpots() return currentSpots() ~= nil end
   local function noSpots() return currentSpots() == nil end
@@ -1442,7 +1443,9 @@ return function(helpers, areas)
     local function nightRound(fn)
       saveHeadlights("save headlights before practice")
       practice("runner", false)
-      run("record night sight lines", "Starting the night sight recording before GO, so every sight change is captured.", captureSight)
+      run("record night sight lines", "Starting the night sight recording before GO, so every sight change is captured.", function(ctx)
+        captureSight(ctx, options and options.sightProbeName)
+      end)
       local dark = group == darkGroup
       go(nil, dark and beforeDarkGo)
       awaitAI("cop", "Waiting up to 15 seconds for release and the AI cops to be ready.")

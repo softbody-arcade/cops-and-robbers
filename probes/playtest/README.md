@@ -47,6 +47,28 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
 
 Read PASS, FAIL, SKIP and NOTE lines in `settings/arcade-playtest/<suite>.txt` under the current user folder or look for `arcade-playtest` in `beamng.log`. The runner calls `steps.cleanup(ctx)` once at the end of every run, including an external stop, abort, fatal failure or runner unload. Use `arcadePlaytest.stop()` when the GE console is available. After an interrupted run, check the original settings recorded in the results.
 
+## Automated night-sight regressions (#139 / #162)
+
+Run `cnr_night_regression` on an idle test server as host, with the **Arcade Playtest** and **Messages** apps on the active HUD. Install this build's optional sight probe as described above. The suite uses the seated vehicle, or spawns and removes a Covet if the player is on foot. It reads the original lamps, sets high beams as the baseline, and answers the sampling and comparison prompts automatically.
+
+From the maintainer's checkout of `develop`, with `ARCADE_BASE` set to the trusted runner checkout and `SHA` set to the full reviewed commit containing the suite, run the following command.
+
+```sh
+make playtest SUITE=cnr_night_regression SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"
+```
+
+With those suites already installed and the host connected, use this GE console line.
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_night_regression")
+```
+
+The fixture selects the manual steps with an empty map-spot table, so it also runs on West Coast USA. During sampling it reads the vehicle's actual lamp state and feeds controlled night, streetlight, and weather inputs through the game's sight and visibility functions. The optional probe observes those calls through its normal subscription. The expected prompt and toast report **160–200 m** under the streetlight, **120 m** in darkness with lamps off, and **220 m** with low beams. A second run of the same calculations resolves an intentionally absent probe extension and must show all three readings as unavailable with the Skip instruction. Both verdicts require matching text in the rendered Arcade Playtest question and Messages HUD row. A GE event or log line alone cannot pass them. The existing `cnr_night` suite covers lighting and AI sight on the physical map.
+
+High-beam readback must arrive from the same vehicle after the normal end-of-round cleanup, after an actual shared runner stop during sampling, and immediately after the unanswered sampling step times out, before another cleanup can restore the lamps. The timeout case deliberately records a sampling skip. The outer suite's named readback and HUD checks must all pass in the conductor report under `.playtest/`. The final check restores the pre-test lamp setting and reads it back. An interrupted suite also requests restoration during cleanup.
+
+To run the offline sensitivity checks with Lua, Node and the shared runner installed, run `ARCADE_BASE="$ARCADE_BASE" lua tests/playtest_suites_test.lua`. These checks discard each of the three restoration writes in turn, swap lighting ranges, and hide a HUD message after its toast was sent. Each fault must fail its matching regression check.
+
 Remove the installed runner, app and suites with the same arcade-base checkout.
 
 ```sh
