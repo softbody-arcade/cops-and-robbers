@@ -147,7 +147,7 @@ function M.setRoundCars(keys, instances)
   for _, key in ipairs(type(keys) == "table" and keys or {}) do
     local owner = type(key) == "string" and key:match("^(%d+)%-")
     if owner then
-      roundCars[key] = instances and instances[key] or true
+      roundCars[key] = type(instances) == "table" and instances[key] or true
       ownerCar[owner] = key
     end
   end

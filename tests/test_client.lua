@@ -6254,6 +6254,16 @@ test("runner registration changes between frames renew sight even with a reused 
   end
 end)
 
+test("malformed optional instances preserve keys-only sight registration", function()
+  local env = bootClient()
+  copInChase(env)
+  env.fire("cnr_roundCars", {keys={"1-100", "2-0"}, instances=true})
+  sample(env)
+  local report = env.lastSent("cnr_sight")
+  assertEq(report and report.seen, true)
+  assertEq(report.runnerInstance, nil)
+end)
+
 test("a new instance of the same runner car renews the human sight report", function()
   local env = bootClient()
   copInChase(env)
