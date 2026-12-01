@@ -72,11 +72,14 @@ version:
 
 .PHONY: start start-test stop server-log game game-stop playtest clients-stop
 ifneq ($(origin SHA),undefined)
-start start-test: export SHA := $(value SHA)
+start start-test: override export SHA := $(value SHA)
 endif
-start start-test: export PLAYTEST := $(value PLAYTEST)
-start start-test: export ARCADE_BASE := $(value ARCADE_BASE)
-start start-test: export BEAMNG_USER := $(value BEAMNG_USER)
+ifneq ($(origin PLAYTEST_KEEP),undefined)
+start start-test: override export PLAYTEST_KEEP := $(value PLAYTEST_KEEP)
+endif
+start start-test: override export PLAYTEST := $(value PLAYTEST)
+start start-test: override export ARCADE_BASE := $(value ARCADE_BASE)
+start start-test: override export BEAMNG_USER := $(value BEAMNG_USER)
 start start-test stop:
 	./scripts/server $@
 
@@ -84,7 +87,7 @@ server-log:
 	./scripts/server log
 
 NEED_BASE = [ -n "$$ARCADE_BASE" ] || { echo '$@ requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1; }
-SERVER_PORT = port=$$(sed -n 's/^[[:space:]]*Port[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*$$/\1/p' .testserver/ServerConfig.toml 2>/dev/null | head -n 1); [ -n "$$port" ] || { echo '$@ could not read Port from .testserver/ServerConfig.toml; run make start-test first.' >&2; exit 1; }
+SERVER_PORT = port=$$(python3 -I -c 'import sys, tomllib; config = tomllib.load(open(sys.argv[1], "rb")); port = config.get("General", config).get("Port"); print(port) if type(port) is int and 1 <= port <= 65535 else sys.exit(1)' .testserver/ServerConfig.toml 2>/dev/null) || { echo '$@ requires a valid Port (1–65535) in .testserver/ServerConfig.toml and Python 3.11 or newer.' >&2; exit 1; }
 
 game playtest game-stop clients-stop: override export ARCADE_BASE := $(value ARCADE_BASE)
 playtest: override export SUITE := $(value SUITE)

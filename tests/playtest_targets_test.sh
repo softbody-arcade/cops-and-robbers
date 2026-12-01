@@ -22,6 +22,17 @@ export REC="$rec"
 cd "$work"
 here=$(pwd)
 mk() { make -s -f "$root/Makefile" "$@"; }
+mkdir scripts
+cat > scripts/server <<'STUB'
+#!/bin/bash
+printf '%s\n' "$1" "$SHA" "$PLAYTEST" "$ARCADE_BASE" "$BEAMNG_USER" "$PLAYTEST_KEEP" > "$REC/start"
+STUB
+chmod +x scripts/server
+literal='path with spaces/$(flavor MAKE)'
+for target in start start-test; do
+  mk "$target" SHA="$literal" PLAYTEST="$literal" ARCADE_BASE="$literal" BEAMNG_USER="$literal" PLAYTEST_KEEP="$literal"
+  printf '%s\n' "$target" "$literal" "$literal" "$literal" "$literal" "$literal" | cmp - "$rec/start"
+done
 fresh() { rm -f "$rec/args" "$rec/env"; }
 args() { mapfile -t got < "$rec/args"; }
 expect_equal() {
@@ -93,6 +104,17 @@ fresh
 ARCADE_BASE="$base" mk game
 args
 expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+printf '[Other]\nPort = 1234\n[General]\nPort = 30_814 # test server\n' > .testserver/ServerConfig.toml
+fresh
+ARCADE_BASE="$base" mk game
+args
+expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
+printf '[General]\nPort = "30814"\n' > .testserver/ServerConfig.toml
+fresh
+if ARCADE_BASE="$base" mk playtest SUITE=smoke > "$tmp/out" 2>&1; then exit 1; fi
+grep -q ServerConfig.toml "$tmp/out"
+[[ ! -e $rec/args ]]
 
 fresh
 ARCADE_BASE="$base" mk game-stop
