@@ -261,16 +261,20 @@ local function posixPath(path)
   return "'" .. path:gsub("'", "'\\''") .. "'", path
 end
 
+local function windowsPathCommand(path, script)
+  local bytes = {}
+  for i = 1, #path do bytes[i] = path:byte(i) end
+  local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
+    .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
+    .. script .. '""'
+  return os.execute(command) == true
+end
+
 local function isIndependentArchive(path)
   if package.config:sub(1, 1) == "\\" then
-    local bytes = {}
-    for i = 1, #path do bytes[i] = path:byte(i) end
-    local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
-      .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
-      .. '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
+    return windowsPathCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
       .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
-      .. '-or $item.LinkType) { exit 1 }; exit 0""'
-    return os.execute(command) == true
+      .. '-or $item.LinkType) { exit 1 }; exit 0')
   end
   local quoted, literal = posixPath(path)
   local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
@@ -307,19 +311,45 @@ local function publishArchive(stage, prefix, index)
   end
 end
 
-local function saveArchive(path, bytes, prefix, index)
+local function createStageDirectory(path)
+  if package.config:sub(1, 1) == "\\" then
+    return windowsPathCommand(path, 'try { $fs = New-Object -ComObject Scripting.FileSystemObject -ErrorAction Stop; '
+      .. '$null = $fs.CreateFolder($path); exit 0 } catch { exit 1 }')
+  end
+  return os.execute("mkdir -m 700 " .. posixPath(path) .. " 2>/dev/null") == true
+end
+
+local function archiveStage(path)
   local stagePrefix = path .. ".corrupt-staging"
   local stage, stageIndex = stagePrefix, "1"
-  while FS.Exists(stage) do
+  while true do
+    if not FS.Exists(stage) then
+      -- BeamMP's CreateDirectory succeeds for existing directories too.
+      local directory = stage .. ".d"
+      local ok, created = pcall(createStageDirectory, directory)
+      if ok and created then return directory .. "/copy", directory end
+      -- Hosts without the directory primitive can still publish an exclusive
+      -- copy, but a failed copy at this shared name has no known owner.
+      if not FS.Exists(directory) then return stage end
+    end
     stageIndex = nextArchiveIndex(stageIndex)
     stage = stagePrefix .. "-" .. stageIndex
   end
-  local copied, copyErr = FS.Copy(path, stage)
-  if not copied then return nil, copyErr end
-  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+end
 
-  local ok, dest, err = pcall(publishArchive, stage, prefix, index)
-  os.remove(stage)
+local function saveArchive(path, bytes, prefix, index)
+  local stage, directory = archiveStage(path)
+  local removeStage = directory ~= nil
+  local function copyAndPublish()
+    local copied, copyErr = FS.Copy(path, stage)
+    if not copied then return nil, copyErr end
+    if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+    removeStage = true
+    return publishArchive(stage, prefix, index)
+  end
+  local ok, dest, err = pcall(copyAndPublish)
+  if removeStage then os.remove(stage) end
+  if directory then FS.Remove(directory) end
   if not ok then return nil, dest end
   return dest, err
 end

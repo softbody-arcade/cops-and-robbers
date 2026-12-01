@@ -319,27 +319,103 @@ test("a gap in same-second archives keeps their numeric order", function()
   end)
 end)
 
-test("an interrupted snapshot cannot become a reusable archive after restart", function()
+test("a failed copy removes its partial staging data", function()
   withSettings("{partial extra", function(service, path, backup, logs)
-    local copy = FS.Copy
-    local interrupted
+    local stage
     FS.Copy = function(_, dst)
-      interrupted = dst
+      stage = dst
       assert(store.write(dst, "{partial"))
       return false, "interrupted"
     end
     sameValues(service:load(), defaults)
-    FS.Copy = copy
     assertEq(store.read(path), "{partial extra")
     assertEq(logs[1], warning .. "could not keep a copy: interrupted")
     assertEq(FS.Exists(backup), false)
-    assert(interrupted and interrupted ~= backup)
+    assert(stage)
+    assertEq(FS.Exists(stage), false)
+    assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
+  end)
+end)
 
-    assert(store.write(path, "{partial"))
-    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
-    sameValues(restarted:load(), defaults)
+test("a successful copy with different bytes removes its stage", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage
+    FS.Copy = function(_, dst)
+      stage = dst
+      return store.write(dst, "{different")
+    end
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
+    assertEq(FS.Exists(backup), false)
+    assert(stage)
+    assertEq(FS.Exists(stage), false)
+    assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
+  end)
+end)
+
+test("a competing staging directory survives a failed copy", function()
+  withSettings("{broken", function(service, path, backup)
+    local competing = path .. ".corrupt-staging.d"
+    local execute = os.execute
+    local raced = false
+    os.execute = function(command)
+      if command:match("^mkdir ") and not raced then
+        raced = true
+        FS.CreateDirectory(competing)
+        assert(store.write(competing .. "/copy", "{host"))
+      end
+      return execute(command)
+    end
+    FS.Copy = function(_, dst)
+      if FS.Exists(dst) then return false, "occupied" end
+      assert(store.write(dst, "{partial"))
+      return false, "interrupted"
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assert(raced)
+    assertEq(store.read(competing .. "/copy"), "{host")
+    assertEq(store.read(path), "{broken")
+    assertEq(FS.Exists(backup), false)
+  end)
+end)
+
+test("a failed copy at an unreserved name leaves a competing file alone", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local execute = os.execute
+    local competing
+    FS.Copy = function(_, dst)
+      competing = dst
+      assert(store.write(dst, "{host"))
+      return false, "occupied"
+    end
+    os.execute = nil
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(logs[1], warning .. "could not keep a copy: occupied")
+    assertEq(FS.Exists(backup), false)
+    assertEq(store.read(competing), "{host")
+    assertEq(store.read(path), "{broken")
+  end)
+end)
+
+test("an interrupted snapshot cannot become a reusable archive after restart", function()
+  withSettings("{partial", function(service, path, backup, logs)
+    local oldStage = path .. ".corrupt-staging"
+    local directory = oldStage .. "-2.d"
+    assert(store.write(oldStage, "{partial"))
+    FS.CreateDirectory(directory)
+    assert(store.write(directory .. "/copy", "{partial"))
+    sameValues(service:load(), defaults)
     assertEq(store.read(backup), "{partial")
-    assertEq(logs[2], kept)
+    assertEq(logs[1], kept)
+    assertEq(store.read(oldStage), "{partial")
+    assertEq(store.read(directory .. "/copy"), "{partial")
   end)
 end)
 
