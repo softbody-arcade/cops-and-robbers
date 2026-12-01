@@ -1,7 +1,12 @@
 dofile("tests/env_stubs.lua")
+-- Keep other fixtures' cached modules paired with the dependencies they loaded.
+local modules = { "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }
+local savedModules = {}
+for _, name in ipairs(modules) do savedModules[name] = package.loaded[name] end
+
 local function load(opts)
   local fake = fakeEnvironment(opts)
-  for _, n in ipairs({ "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
+  for _, name in ipairs(modules) do package.loaded[name] = nil end
   return require("arcade/sky"), fake
 end
 local RAIN_NIGHT = { time = "night", weather = "rain", driving = true, windDir = 90, windSeed = 7 }
@@ -1240,3 +1245,5 @@ test("sky stays busy until the restore blend re-locks the environment", function
   assertEq(fake.locked, true)
   assertEq(sky.busy(), false)
 end)
+
+for _, name in ipairs(modules) do package.loaded[name] = savedModules[name] end
