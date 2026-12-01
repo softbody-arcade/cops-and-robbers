@@ -54,11 +54,11 @@ local function conditionalPaths(path)
   return path .. ".station-save", path .. ".station-save-original"
 end
 
-local function recoveryMessage(path, staged, held)
-  return "pending station save: stop other writers and check " .. path .. "; restore from "
-    .. held .. " if the primary is missing, or archive the displaced file if the primary exists; "
-    .. "compare the primary with the complete staged data in " .. staged
-    .. " before removing any recovery files, including " .. staged .. "-publish"
+local function recoveryMessage(path, staged, held, verified)
+  local status = verified and "verified before publication" or "unverified; it may be incomplete"
+  return "pending station save: stop other writers and inspect " .. path .. " and " .. held
+    .. " (the displaced original, if present); the staged data in " .. staged .. " is " .. status
+    .. "; keep copies before clearing recovery files, including " .. staged .. "-publish"
 end
 
 function store.pendingConditional(path)
@@ -68,8 +68,29 @@ function store.pendingConditional(path)
   end
 end
 
-local function publishConditional(path, candidate, held, content)
-  if FS.Exists(candidate) then return nil, "pending station file: " .. candidate end
+local function claimDirectory(path)
+  if package.config:sub(1, 1) == "\\" then
+    local command = [[powershell.exe -NoProfile -NonInteractive -Command "]]
+      .. [[try { $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8); ]]
+      .. [[$null = (New-Object -ComObject Scripting.FileSystemObject).CreateFolder($reader.ReadToEnd()) } ]]
+      .. [[catch { exit 1 }"]]
+    local pipe, err = io.popen(command, "w")
+    if not pipe then return nil, err end
+    local sent, writeErr = pipe:write((path:gsub("/", "\\")))
+    local created = pipe:close()
+    if not sent or not created then return nil, writeErr or "could not claim " .. path end
+    return true
+  end
+  local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
+  if not os.execute("mkdir -m 700 -- " .. quoted) then return nil, "could not claim " .. path end
+  return true
+end
+
+local function publishConditional(path, workspace, held, content)
+  if FS.Exists(workspace) then return nil, "pending station file: " .. workspace end
+  local claimed, claimErr = claimDirectory(workspace)
+  if not claimed then return nil, claimErr end
+  local candidate = workspace .. "/stations"
   local called, published, err = pcall(function()
     if held then
       local copied, copyErr = FS.Copy(held, candidate)
@@ -81,6 +102,10 @@ local function publishConditional(path, candidate, held, content)
   end)
   local removed, removeErr, code = os.remove(candidate)
   if not removed and code ~= 2 then return nil, removeErr end
+  local cleared, clearErr = FS.Remove(workspace)
+  if cleared == false or (not cleared and clearErr) then
+    return nil, clearErr or "could not remove " .. workspace
+  end
   if not called or not published then return nil, tostring(err or published) end
   return true
 end
@@ -123,17 +148,17 @@ local function writeConditional(path, content, expected)
     end)
     if not recoveryCall or not restored then
       return nil, tostring(err) .. "; recovery incomplete (" .. tostring(restoreErr or restored)
-        .. "); " .. recoveryMessage(path, staged, held)
+        .. "); " .. recoveryMessage(path, staged, held, true)
     end
     local cleared, clearErr = os.remove(staged)
     if not cleared then
-      return nil, tostring(err) .. "; " .. tostring(clearErr) .. "; " .. recoveryMessage(path, staged, held)
+      return nil, tostring(err) .. "; " .. tostring(clearErr) .. "; " .. recoveryMessage(path, staged, held, true)
     end
     return nil, tostring(err)
   end
 
   local called, published, err = pcall(function()
-    if FS.Exists(held) then return nil, recoveryMessage(path, staged, held) end
+    if FS.Exists(held) then return nil, recoveryMessage(path, staged, held, true) end
     if expected ~= false then
       moveAttempted = true
       local moved, moveErr = FS.Rename(path, held)
@@ -155,7 +180,7 @@ local function writeConditional(path, content, expected)
     return os.remove(staged)
   end)
   if not cleaned or not ok then
-    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held)
+    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held, true)
   end
   return true
 end

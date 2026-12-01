@@ -40,16 +40,20 @@ For a five-second lightning test, choose **Night** and **Thunderstorm** in the S
 Use the Map tab to add or remove a station while BeamMP is running. To edit
 `data/stations/<map>.json` in place, stop the server first, save and close the
 file in your editor, then restart the server to load your changes. Discovery
-and panel saves can replace the file while the server is running.
+and panel saves can replace the file while the server is running. To reserve
+a temporary directory beside the map file, BeamMP uses `mkdir` on Linux and
+Windows PowerShell on Windows. Give it permission to create and remove
+directories there.
 
 If discovery replaces malformed station data, it saves the original bytes
 beside the map file as `<map>.json.corrupt-<timestamp>`. If the log reports
 an interrupted station save, stop the server before inspecting the files it
-names. Keep a copy of each version. After an interrupted first save, compare
-the map file with `<map>.json.station-save`, which holds the intended data
-during publication. During a replacement, `<map>.json.station-save-original`
-holds the displaced file. Restore the version you want before clearing the
-recovery files and restarting.
+names. Keep a copy of each version. During a replacement,
+`<map>.json.station-save-original` holds the displaced file. Compare it, if
+present, with the map file and `<map>.json.station-save`. The latter can be
+partial if the initial staging copy was interrupted. After a restart, verify
+its JSON and station list before using it. Restore the version you want before
+clearing the recovery files and restarting.
 
 ## Traffic
 

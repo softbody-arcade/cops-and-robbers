@@ -71,6 +71,7 @@ function M.new(ctx)
   local send, log = ctx.messages.send, ctx.messages.log
   local now = ctx.clock.now
   local gridClients = roster:perPlayer("gridClients", "early")
+  local stationSnapshot
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
@@ -602,10 +603,12 @@ function M.new(ctx)
   local function readStationFile(path)
     local ok, bytes, err, code = pcall(ctx.store.read, path)
     if not ok then return nil, tostring(bytes) end
-    return bytes, err, code
+    if code == 2 then return false end
+    return bytes, err
   end
 
   local function decodeStationList(bytes)
+    if bytes:find("\0", 1, true) then return nil end
     local ok, decoded = pcall(Util.JsonDecode, bytes)
     if not ok or type(decoded) ~= "table" or type(decoded.stations) ~= "table" then return nil end
     local diffOk, changes = pcall(function()
@@ -631,6 +634,29 @@ function M.new(ctx)
     return true
   end
 
+  local function stationPositions(list)
+    local stations = {}
+    for _, s in ipairs(list or {}) do
+      local v = vec.toVec(s)
+      if v then
+        v.r = tonumber(s.r) or 0
+        stations[#stations + 1] = v
+      end
+    end
+    return stations
+  end
+
+  local function adoptStationFile(bytes)
+    stationSnapshot = { map = game.mapName, bytes = bytes }
+    game.stations = stationPositions(bytes and decodeStationList(bytes))
+  end
+
+  local function refreshStationFile(path, reload)
+    local bytes, err = readStationFile(path)
+    if bytes == nil then log("could not read station data for " .. game.mapName .. ": " .. tostring(err)) end
+    if reload or stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then adoptStationFile(bytes) end
+  end
+
   function game:loadStations()
     local path = stationsPath()
     local inspected, pending = pcall(ctx.store.pendingConditional, path)
@@ -639,47 +665,46 @@ function M.new(ctx)
     elseif pending then
       log(pending)
     end
-    local bytes, err, code = readStationFile(path)
-    if not bytes and code ~= 2 then
-      log("could not read station data for " .. game.mapName .. ": " .. tostring(err))
-    end
-    game.stations = {}
-    for _, s in ipairs(bytes and decodeStationList(bytes) or {}) do
-      local v = vec.toVec(s)
-      if v then
-        v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
-      end
-    end
+    refreshStationFile(path, true)
     log(string.format("%d gas stations loaded for %s", #game.stations, game.mapName))
   end
 
   function game:saveStations(updated)
     local path = stationsPath()
-    local bytes, readErr, code = readStationFile(path)
-    if not bytes and code ~= 2 then return saveError(path, tostring(readErr)) end
+    local bytes, readErr = readStationFile(path)
+    if bytes == nil then return saveError(path, tostring(readErr)) end
+    if stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then
+      adoptStationFile(bytes)
+      return saveError(path, "station file changed since it was loaded")
+    end
+    local function failed(err)
+      local current = readStationFile(path)
+      if current and current ~= bytes and decodeStationList(current) then adoptStationFile(current) end
+      return saveError(path, err)
+    end
     if bytes and not decodeStationList(bytes) then
       local called, backedUp, backupErr = pcall(backupBrokenStations, path, bytes)
       if not called or not backedUp then
-        return saveError(path, "could not back up station data: " .. tostring(backupErr or backedUp))
+        return failed("could not back up station data: " .. tostring(backupErr or backedUp))
       end
     end
-    local ok, err
-    if #updated == 0 then
-      local called
-      called, ok, err = pcall(ctx.store.write, path, '{"stations":[]}\n', bytes or false)
-      if not called then return saveError(path, tostring(ok)) end
-    else
-      ok, err = ctx.store.writeJson(path, { stations = updated }, bytes or false)
-    end
-    if not ok then return saveError(path, err) end
+    local content = '{"stations":[]}\n'
+    local called, ok, err = pcall(function()
+      if #updated > 0 then content = Util.JsonPrettify(Util.JsonEncode({ stations = updated })) end
+      return ctx.store.write(path, content, stationSnapshot.bytes)
+    end)
+    if not called or not ok then return failed(tostring(err or ok)) end
+    stationSnapshot = { map = game.mapName, bytes = content }
     game.stations = updated
     return true
   end
 
   function game:requestStations(pid)
-    if #game.stations > 0 or stationsRequested[pid] then return end
-    stationsRequested[pid] = true
+    local requested = stationsRequested[pid]
+    if #game.stations > 0 or (requested and requested.map == game.mapName) then return end
+    refreshStationFile(stationsPath())
+    if #game.stations > 0 then return end
+    stationsRequested[pid] = stationSnapshot
     send(pid, "cnr_requestStations", { map = game.mapName })
   end
 
@@ -1305,17 +1330,15 @@ function M.new(ctx)
     local decoded = decodePacket(data)
     if not decoded or decoded.map ~= game.mapName or #game.stations > 0 then return end
     if type(decoded.stations) ~= "table" then return end
-    for _, s in ipairs(decoded.stations) do
-      local v = vec.toVec(s)
-      if v then
-        v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
-      end
-    end
-    if #game.stations > 0 then
-      game:saveStations(game.stations)
-      log(string.format("%d gas stations detected for %s", #game.stations, game.mapName))
-    end
+    local requested = stationsRequested[pid]
+    if requested and requested ~= stationSnapshot then return end
+    local detected = stationPositions(decoded.stations)
+    if #detected == 0 then return end
+    local baseline = stationSnapshot
+    local saved = game:saveStations(detected)
+    if not saved and stationSnapshot ~= baseline then return end
+    game.stations = detected
+    log(string.format("%d gas stations detected for %s", #detected, game.mapName))
   end
 
   function game:clientEvent(name, pid, data)
