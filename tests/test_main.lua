@@ -2000,7 +2000,7 @@ test("station discovery persists the first matching map report with its radius",
   env.call("onPlayerJoin", 1)
   assertEq(decodeJson(env.lastSent("cnr_requestStations").data).map, "west_coast_usa")
   local function report(map, z)
-    env.call("cnr_stations", 1, string.format('{"map":"%s","stations":[{"x":1,"y":2,"z":%d,"r":12}]}', map, z))
+    env.stationReply(1, string.format('{"map":"%s","stations":[{"x":1,"y":2,"z":%d,"r":12}]}', map, z))
   end
   report("italy", 100)
   report("west_coast_usa", 5)
@@ -2248,7 +2248,7 @@ for _, bytes in ipairs({
     assert(require("arcade.store").write(prefix, "previous backup"))
     env.call("onPlayerJoin", 1)
     assertEq(env.lastSent("cnr_requestStations").pid, 1)
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(1, stationReport)
     local saved = decodeJson(readFileAt(path))
     local previous, backup = readFileAt(prefix), readFileAt(prefix .. "-2")
     local logged = env.logHas("kept a copy of station data as west_coast_usa.json.corrupt-1700000000-2")
@@ -2266,7 +2266,7 @@ for _, bytes in ipairs({
 }) do
   test("station discovery accepts a list with no usable stations " .. string.format("%q", bytes), function()
     local env, path = bootWithStations(bytes)
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(1, stationReport)
     local backup = readFileAt(path .. ".corrupt-1700000000")
     local saved = decodeJson(readFileAt(path))
     env.cleanup()
@@ -2288,7 +2288,7 @@ test("station discovery keeps stations loaded from a valid file", function()
   local bytes = '{"stations":[{"x":4,"y":5,"z":6}]}'
   local env, path = bootWithStations(bytes)
   env.call("onPlayerJoin", 1)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local request = env.lastSent("cnr_requestStations")
   local saved = readFileAt(path)
   env.cleanup()
@@ -2304,7 +2304,7 @@ test("station discovery preserves the original when the corrupt backup fails", f
     if to:find(".corrupt-", 1, true) then return false, "backup denied" end
     return copy(from, to)
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local saved = readFileAt(path)
   local logged = env.logHas("backup denied")
   local stations = panelOf(env).stationCount
@@ -2329,7 +2329,7 @@ test("station discovery leaves a competing backup and the original in place", fu
   end
   FS.Rename = function(from, to) return competingCopy(rename, from, to) end
   FS.Copy = function(from, to) return competingCopy(copy, from, to) end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local primary, competing = readFileAt(path), readFileAt(backup)
   env.cleanup()
   assertEq(competing, "competing backup")
@@ -2345,7 +2345,7 @@ test("station discovery checks the archived bytes before replacement", function(
     assert(f:close())
     return true
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local primary = readFileAt(path)
   env.cleanup()
   assertEq(primary, bytes)
@@ -2364,7 +2364,7 @@ test("station discovery keeps a primary changed during backup", function()
     end
     return ok, err
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local primary = readFileAt(path)
   env.cleanup()
   assertEq(primary, edited)
@@ -2404,7 +2404,7 @@ for _, mode in ipairs({ "644", "660", "600", false }) do
     end
     env.reload()
     FS.Copy = copyWithMode
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(1, stationReport)
     local saved = decodeJson(assert(readFileAt(path)))
     local savedMode = fileMode(path)
     env.cleanup()
@@ -2427,7 +2427,7 @@ test("the replacement inherits the mode of the file actually displaced", functio
     return rename(from, to)
   end
   assert(os.execute(("chmod 644 %q"):format(path)))
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local saved, mode = decodeJson(assert(readFileAt(path))), fileMode(path)
   env.cleanup()
   assertEq(saved.stations[1].r, 12)
@@ -2471,7 +2471,7 @@ test("station discovery archives a valid JSON prefix and every byte after a raw 
   Util.JsonDiff = function(before, after) return diff(before, after:match("^[^%z]*")) end
   env.reload()
   env.call("onPlayerJoin", 1)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local archive
   for _, line in ipairs(env.logs) do
     local name = line:match("kept a copy of station data as (.+)")
@@ -2483,6 +2483,160 @@ test("station discovery archives a valid JSON prefix and every byte after a raw 
   assertEq(saved.stations[1].r, 12)
 end)
 
+test("only the current request can complete discovery after a same-map reload", function()
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  env.call("onPlayerJoin", 1)
+  local old = decodeJson(env.lastSent("cnr_requestStations").data)
+  local custom = '{"stations":[],"host":"replacement"}\r\n'
+  replaceStationFixture(path, custom)
+  env.reload()
+  local function reply(pid, requestId)
+    local report = decodeJson(stationReport)
+    report.requestId = requestId
+    env.call("cnr_stations", pid, encode(report))
+    return readFileAt(path)
+  end
+  local unsolicited = reply(1, old.requestId)
+  env.call("onPlayerJoin", 1)
+  local current = decodeJson(env.lastSent("cnr_requestStations").data)
+  env.call("onPlayerJoin", 2)
+  local other = decodeJson(env.lastSent("cnr_requestStations").data)
+  local delayed = reply(1, old.requestId)
+  local legacy = reply(1, nil)
+  local wrongPlayer = reply(2, current.requestId)
+  local fresh = reply(1, current.requestId)
+  env.cleanup()
+  assertEq(unsolicited, custom)
+  assertEq(type(old.requestId), "string")
+  assertEq(type(current.requestId), "string")
+  assert(other.requestId ~= current.requestId)
+  assert(current.requestId ~= old.requestId)
+  assertEq(delayed, custom)
+  assertEq(legacy, custom)
+  assertEq(wrongPlayer, custom)
+  assertEq(decodeJson(fresh).stations[1].r, 12)
+end)
+
+test("a reconnect on the same map supersedes that player's previous request", function()
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  env.call("onPlayerJoin", 1)
+  local oldId = decodeJson(env.lastSent("cnr_requestStations").data).requestId
+  env.call("onPlayerDisconnect", 1)
+  local custom = '{"stations":[],"host":"edited while disconnected"}'
+  replaceStationFixture(path, custom)
+  env.call("onPlayerJoin", 1)
+  local currentId = decodeJson(env.lastSent("cnr_requestStations").data).requestId
+  local report = decodeJson(stationReport)
+  report.requestId = oldId
+  env.call("cnr_stations", 1, encode(report))
+  local afterOld = readFileAt(path)
+  report.requestId = currentId
+  env.call("cnr_stations", 1, encode(report))
+  local afterCurrent = readFileAt(path)
+  env.cleanup()
+  assert(oldId ~= currentId)
+  assertEq(afterOld, custom)
+  assertEq(decodeJson(afterCurrent).stations[1].r, 12)
+end)
+
+local function stationAcl(path)
+  local pipe = assert(io.popen(("getfacl -cEn -- %q"):format(path)))
+  local output = pipe:read("*a")
+  assert(pipe:close())
+  return output
+end
+
+test("station saves refuse an extended ACL before moving or archiving the primary", function()
+  local original = "broken\0stations"
+  local env, path = bootWithStations(original)
+  assert(os.execute(("setfacl -m u::rw-,g::---,m::rw-,o::--- %q"):format(path)))
+  local before = stationAcl(path)
+  local moved = false
+  local rename = FS.Rename
+  FS.Rename = function(from, to)
+    if from == path then moved = true end
+    return rename(from, to)
+  end
+  env.stationReply(1, stationReport)
+  local after, saved = stationAcl(path), readFileAt(path)
+  local archive = readFileAt(path .. ".corrupt-1700000000")
+  local pending = require("arcade.store").pendingConditional(path)
+  env.cleanup()
+  assertEq(moved, false)
+  assertEq(after, before)
+  assertEq(saved, original)
+  assertEq(archive, nil)
+  assertEq(pending, nil)
+end)
+
+test("unavailable access inspection leaves the original ready for a retry", function()
+  local original = '{"stations":[]}'
+  local env, path = bootWithStations(original)
+  local store, popen = require("arcade.store"), io.popen
+  io.popen = function(command, ...)
+    if command:find("getfacl", 1, true) then error("access inspection unavailable") end
+    return popen(command, ...)
+  end
+  local called, saved = pcall(store.write, path, stationReport, original)
+  io.popen = popen
+  local primary, pending = readFileAt(path), store.pendingConditional(path)
+  local retried = store.write(path, stationReport, original)
+  env.cleanup()
+  assert(called)
+  assertEq(saved, nil)
+  assertEq(primary, original)
+  assertEq(pending, nil)
+  assert(retried)
+end)
+
+for _, outcome in ipairs({ "changed bytes", "changed ACL", "competing primary", "rename exception" }) do
+  test("a restrictive ACL arriving during replacement survives " .. outcome, function()
+    local original = '{"stations":[]}'
+    local env, path = bootWithStations(original)
+    local replacement = outcome == "changed bytes" and "custom host data" or original
+    local held = path .. ".station-save-original"
+    local before
+    local rename = FS.Rename
+    FS.Rename = function(from, to)
+      if from ~= path then return rename(from, to) end
+      replaceStationFixture(path, replacement)
+      assert(os.execute(("setfacl -m g::---,m::rw- %q"):format(path)))
+      before = stationAcl(path)
+      assert(rename(from, to))
+      if outcome == "competing primary" then writeStationFixture(path, "competitor") end
+      if outcome == "rename exception" then error("injected post-move exception") end
+      return true
+    end
+    local saved = require("arcade.store").write(path, "detected stations", original)
+    local protected = outcome == "competing primary" and held or path
+    local after, displaced, primary = stationAcl(protected), readFileAt(protected), readFileAt(path)
+    env.cleanup()
+    assertEq(saved, nil)
+    assert(before)
+    assertEq(after, before)
+    assertEq(displaced, replacement)
+    assertEq(primary, outcome == "competing primary" and "competitor" or replacement)
+  end)
+end
+
+test("a first publication leaves the directory's default ACL in force", function()
+  local env = boot()
+  local dir = env.dir .. "data/stations"
+  local path = dir .. "/west_coast_usa.json"
+  assert(os.execute(("setfacl -dm g::---,m::rw- %q"):format(dir)))
+  local before = stationAcl(dir)
+  local store = require("arcade.store")
+  local saved = store.write(path, stationReport, false)
+  local primary, pending, after = readFileAt(path), store.pendingConditional(path), stationAcl(dir)
+  env.cleanup()
+  assertEq(saved, nil)
+  assertEq(primary, nil)
+  assertEq(pending, nil)
+  assertEq(after, before)
+end)
+
 for _, initial in ipairs({ false, '{"stations":[]}' }) do
   test("a host replacement survives outstanding station reports and the next panel edit, existing=" .. tostring(initial ~= false), function()
     local env = boot()
@@ -2492,8 +2646,8 @@ for _, initial in ipairs({ false, '{"stations":[]}' }) do
     env.call("onPlayerJoin", 2)
     local custom = '{"stations":[{"x":93,"y":2,"z":3}]}\r\n'
     replaceStationFixture(path, custom)
-    env.call("cnr_stations", 2, stationReport)
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(2, stationReport)
+    env.stationReply(1, stationReport)
     local untouched = readFileAt(path)
     env.call("cnr_panel", 1, '{"action":"stations"}')
     local loaded = decodeJson(env.lastSent("cnr_stationList").data).stations
@@ -2522,7 +2676,7 @@ for _, initial in ipairs({ false, '{"stations":[]}' }) do
       end
       return found
     end
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(1, stationReport)
     local survivor = readFileAt(candidate)
     local primary = readFileAt(path)
     env.cleanup()
@@ -2539,9 +2693,9 @@ test("overlapping requests use the station file that each player was asked to di
   local empty = '{"stations":[]}\r\n'
   replaceStationFixture(path, empty)
   env.call("onPlayerJoin", 2)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local afterOld = readFileAt(path)
-  env.call("cnr_stations", 2, stationReport)
+  env.stationReply(2, stationReport)
   local saved = decodeJson(readFileAt(path)).stations
   env.cleanup()
   assertEq(afterOld, empty)
@@ -2554,11 +2708,11 @@ test("a report from an earlier request cannot repopulate stations after a panel 
   local path = env.dir .. "data/stations/west_coast_usa.json"
   env.call("onPlayerJoin", 1)
   env.call("onPlayerJoin", 2)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   env.positions[1] = 0
   env.call("cnr_panel", 1, '{"action":"station","op":"remove"}')
   local removed = readFileAt(path)
-  env.call("cnr_stations", 2, stationReport)
+  env.stationReply(2, stationReport)
   local saved, count = readFileAt(path), panelOf(env).stationCount
   env.cleanup()
   assertEq(removed, '{"stations":[]}\n')
@@ -2577,7 +2731,7 @@ test("a read error at startup does not authorize a later overwrite", function()
   env.reload()
   env.call("onPlayerJoin", 1)
   io.open = open
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   env.call("cnr_panel", 1, '{"action":"stations"}')
   local loaded = decodeJson(env.lastSent("cnr_stationList").data).stations
   local saved = readFileAt(path)
@@ -2593,10 +2747,10 @@ test("an outstanding request on a previous map cannot populate the new map", fun
   options.map = "/levels/italy/info.json"
   env.reload()
   env.call("onPlayerJoin", 1)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local path = env.dir .. "data/stations/italy.json"
   local untouched = readFileAt(path)
-  env.call("cnr_stations", 1, (stationReport:gsub("west_coast_usa", "italy")))
+  env.stationReply(1, (stationReport:gsub("west_coast_usa", "italy")))
   local current = decodeJson(readFileAt(path)).stations
   env.cleanup()
   assertEq(untouched, nil)
@@ -2615,7 +2769,7 @@ test("partial initial staging is reported as unverified immediately and after re
     end
     return copy(from, to)
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local immediate = env.logHas("unverified")
   env.logs = {}
   env.reload()
@@ -2656,7 +2810,7 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
       if not primary and to == path then replacePrimary() end
       return copy(from, to)
     end
-    env.call("cnr_stations", 1, stationReport)
+    env.stationReply(1, stationReport)
     local saved = readFileAt(path)
     local logged = env.logHas("could not save west_coast_usa.json")
     env.cleanup()
@@ -2679,7 +2833,7 @@ test("station discovery keeps both versions when a host wins during publication"
     if to == path then replaceStationFixture(path, edited) end
     return rename(from, to)
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local held = path .. ".station-save-original"
   local saved, displaced = readFileAt(path), readFileAt(held)
   local logged = env.logHas(held)
@@ -2699,7 +2853,7 @@ test("station discovery keeps a host edit made immediately after publication", f
     if to == path and ok then replaceStationFixture(path, edited) end
     return ok, err
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local saved, displaced = readFileAt(path), readFileAt(path .. ".station-save-original")
   env.cleanup()
   assertEq(saved, edited)
@@ -2719,7 +2873,7 @@ test("partial first station publication retains the complete staged data", funct
     end
     return copy(from, to)
   end
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local kept = readFileAt(staged)
   local primary = readFileAt(path)
   local logged = env.logHas(staged)
@@ -2741,7 +2895,7 @@ test("station startup reports interrupted replacement and discovery retains its 
   writeStationFixture(held, original)
   env.reload()
   local reportedOnStartup = env.logHas(held)
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   local saved, displaced, stagedBytes = readFileAt(path), readFileAt(held), readFileAt(staged)
   local logged = env.logHas("could not save west_coast_usa.json")
   env.cleanup()
@@ -2761,7 +2915,7 @@ test("station startup and discovery contain a thrown read error", function()
     return open(name, mode)
   end
   local booted, bootErr = pcall(env.reload)
-  local reported, reportErr = pcall(env.call, "cnr_stations", 1, stationReport)
+  local reported, reportErr = pcall(env.stationReply, 1, stationReport)
   io.open = open
   local saved = readFileAt(path)
   local logged = env.logHas("injected read exception")
@@ -2819,7 +2973,7 @@ test("station discovery leaves an unreadable station file in place", function()
     return open(name, mode)
   end
   env.reload()
-  env.call("cnr_stations", 1, stationReport)
+  env.stationReply(1, stationReport)
   io.open = open
   local saved = readFileAt(path)
   local logged = env.logHas("read denied")
@@ -5303,7 +5457,7 @@ test("discovered stations stay usable for the session when their save fails", fu
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
   denyStationPublication(path)
-  env.call("cnr_stations", 1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3,"r":12}]}')
+  env.stationReply(1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3,"r":12}]}')
   env.call("cnr_panel", 1, '{"action":"stations"}')
   local stations = decodeJson(sentTo(env, "cnr_stationList", 1)).stations
   assertEq(#stations, 1)
@@ -5465,8 +5619,8 @@ end)
 
 test("a station report without a list leaves discovery open for the next report", function()
   local env = boot()
-  env.call("cnr_stations", 1, '{"map":"west_coast_usa","stations":true}')
-  env.call("cnr_stations", 1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3}]}')
+  env.stationReply(1, '{"map":"west_coast_usa","stations":true}')
+  env.stationReply(1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3}]}')
   env.call("cnr_panel", 1, '{"action":"stations"}')
   local stations = decodeJson(env.lastSent("cnr_stationList").data).stations
   env.cleanup()

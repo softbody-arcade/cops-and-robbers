@@ -68,6 +68,38 @@ function store.pendingConditional(path)
   end
 end
 
+local function shellPath(path)
+  return "'" .. path:gsub("'", "'\\''") .. "'"
+end
+
+local function accessReport(path)
+  local opened, pipe, err = pcall(io.popen, "unset POSIXLY_CORRECT; LC_ALL=C getfacl -nEp -- " .. shellPath(path))
+  if not opened or not pipe then return nil, tostring(err or pipe) end
+  local report = pipe:read("*a")
+  local ok = pipe:close()
+  local ownership = report and report:match("\n# owner: (%d+\n# group: %d+)\n")
+  if not ok or not ownership then return nil, "could not verify Linux access permissions on " .. path end
+  return report, ownership
+end
+
+local function checkStationAccess(path, source, staged)
+  if package.config:sub(1, 1) == "\\" then return true end
+  local parent = path:match("^(.*)/") or "."
+  local directory, err = accessReport(parent == "" and "/" or parent)
+  if not directory then return nil, err end
+  if directory:find("\ndefault:", 1, true) then return nil, "station directory has an inherited ACL" end
+  if not source then return true end
+  local original, owner = accessReport(source)
+  if not original then return nil, owner end
+  if original:find("\nmask::", 1, true) or original:find("\n# flags:", 1, true) then
+    return nil, "station file has access permissions that BeamMP cannot copy"
+  end
+  local created, newOwner = accessReport(staged)
+  if not created then return nil, newOwner end
+  if owner ~= newOwner then return nil, "station file ownership would change" end
+  return true
+end
+
 local function claimDirectory(path)
   if package.config:sub(1, 1) == "\\" then
     local command = [[powershell.exe -NoProfile -NonInteractive -Command "]]
@@ -81,8 +113,7 @@ local function claimDirectory(path)
     if not sent or not created then return nil, writeErr or "could not claim " .. path end
     return true
   end
-  local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
-  if not os.execute("mkdir -m 700 -- " .. quoted) then return nil, "could not claim " .. path end
+  if not os.execute("mkdir -m 700 -- " .. shellPath(path)) then return nil, "could not claim " .. path end
   return true
 end
 
@@ -110,7 +141,7 @@ local function publishConditional(path, workspace, held, content)
   return true
 end
 
-local function writeConditional(path, content, expected)
+local function writeConditional(path, content, expected, archive)
   local staged, held = conditionalPaths(path)
   local pending = store.pendingConditional(path)
   if pending then return nil, pending end
@@ -130,6 +161,13 @@ local function writeConditional(path, content, expected)
     return nil, tostring(claimErr or claimed) .. "; " .. recoveryMessage(path, staged, held)
   end
 
+  local safe, accessErr = checkStationAccess(path, expected ~= false and path, staged)
+  if not safe then
+    local cleared, clearErr = os.remove(staged)
+    if not cleared then return nil, tostring(accessErr) .. "; " .. tostring(clearErr) end
+    return nil, accessErr
+  end
+
   local moveAttempted = false
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
@@ -141,7 +179,14 @@ local function writeConditional(path, content, expected)
       local moved, readErr, code = store.read(held)
       if code == 2 then return true end
       if not moved then return nil, readErr end
-      local ok, copyErr = store.copyVerified(held, path, moved)
+      local ok, copyErr
+      if checkStationAccess(path, held, staged) then
+        ok, copyErr = store.copyVerified(held, path, moved)
+      else
+        ok = os.execute("ln -T -- " .. shellPath(held) .. " " .. shellPath(path))
+        copyErr = "could not restore the displaced inode at " .. path
+        if ok and store.read(path) ~= moved then return nil, "restored station file changed during recovery" end
+      end
       if not ok then return nil, copyErr end
       if store.read(held) ~= moved then return nil, "displaced station file changed during recovery" end
       return os.remove(held)
@@ -166,6 +211,13 @@ local function writeConditional(path, content, expected)
       local bytes, readErr = store.read(held)
       if not bytes then return nil, readErr or "could not read the displaced file" end
       if bytes ~= expected then return nil, "station file changed before replacement" end
+      local allowed, err = checkStationAccess(path, held, staged)
+      if not allowed then return nil, err end
+      if archive then
+        local copied, archiveErr = archive(held)
+        if not copied then return nil, archiveErr end
+        if store.read(held) ~= expected then return nil, "station file changed during backup" end
+      end
     end
     return publishConditional(path, staged .. "-publish", expected ~= false and held, content)
   end)
@@ -185,8 +237,8 @@ local function writeConditional(path, content, expected)
   return true
 end
 
-function store.write(path, content, expected)
-  if expected ~= nil then return writeConditional(path, content, expected) end
+function store.write(path, content, expected, archive)
+  if expected ~= nil then return writeConditional(path, content, expected, archive) end
   local tmp, backup = path .. ".tmp", path .. backupSuffix
   local function failed(err)
     os.remove(tmp)

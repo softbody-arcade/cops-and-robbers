@@ -227,6 +227,23 @@ local function fakes(env, opts)
     end,
   }
 
+  function env.stationReply(pid, text)
+    local function request()
+      for i = #env.sent, 1, -1 do
+        local sent = env.sent[i]
+        if sent.ev == "cnr_requestStations" and sent.pid == pid then return decodeJson(sent.data) end
+      end
+    end
+    local pending = request()
+    if not pending then
+      env.call("onPlayerJoin", pid)
+      pending = request()
+    end
+    local report = decodeJson(text)
+    report.requestId = pending and pending.requestId
+    return env.call("cnr_stations", pid, encode(report))
+  end
+
   function env.lastSent(ev)
     for i = #env.sent, 1, -1 do if env.sent[i].ev == ev then return env.sent[i] end end
   end

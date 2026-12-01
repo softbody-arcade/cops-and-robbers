@@ -60,6 +60,21 @@ local function vehicleVerdict(allow, reason, roundCar)
   return { allow = allow, reason = reason, roundCar = roundCar, notify = allow }
 end
 
+local function stationRequestEpoch()
+  local stream, err
+  if package.config:sub(1, 1) == "\\" then
+    stream, err = io.popen('powershell.exe -NoProfile -NonInteractive -Command "[guid]::NewGuid().ToString()"')
+  else
+    stream, err = io.open("/proc/sys/kernel/random/uuid", "r")
+  end
+  if not stream then return nil, err end
+  local id = stream:read("*l")
+  local closed, closeErr = stream:close()
+  if not closed then return nil, closeErr end
+  if not id or #id ~= 36 or not id:match("^[%x%-]+$") then return nil, "invalid discovery UUID" end
+  return id
+end
+
 function M.new(ctx)
   local game = {
     current = round.new(ctx.settings:effective()), mapName = ctx.map,
@@ -71,7 +86,8 @@ function M.new(ctx)
   local send, log = ctx.messages.send, ctx.messages.log
   local now = ctx.clock.now
   local gridClients = roster:perPlayer("gridClients", "early")
-  local stationSnapshot
+  local stationSnapshot, discoveryEpoch
+  local discoverySerial = 0
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
@@ -621,15 +637,15 @@ function M.new(ctx)
     return decoded.stations
   end
 
-  local function backupBrokenStations(path, bytes)
+  local function backupBrokenStations(path, source, bytes)
     local prefix = path .. ".corrupt-" .. ctx.clock.unixTime()
     local dest, index = prefix, 1
     while FS.Exists(dest) do
       index = index + 1
       dest = prefix .. "-" .. index
     end
-    local ok, err = ctx.store.copyVerified(path, dest, bytes)
-    if not ok then return nil, err end
+    local ok, err = ctx.store.copyVerified(source, dest, bytes)
+    if not ok then return nil, "could not back up station data: " .. tostring(err) end
     log("kept a copy of station data as " .. dest:match("[^/\\]+$"))
     return true
   end
@@ -682,16 +698,14 @@ function M.new(ctx)
       if current and current ~= bytes and decodeStationList(current) then adoptStationFile(current) end
       return saveError(path, err)
     end
+    local archive
     if bytes and not decodeStationList(bytes) then
-      local called, backedUp, backupErr = pcall(backupBrokenStations, path, bytes)
-      if not called or not backedUp then
-        return failed("could not back up station data: " .. tostring(backupErr or backedUp))
-      end
+      archive = function(source) return backupBrokenStations(path, source, bytes) end
     end
     local content = '{"stations":[]}\n'
     local called, ok, err = pcall(function()
       if #updated > 0 then content = Util.JsonPrettify(Util.JsonEncode({ stations = updated })) end
-      return ctx.store.write(path, content, stationSnapshot.bytes)
+      return ctx.store.write(path, content, stationSnapshot.bytes, archive)
     end)
     if not called or not ok then return failed(tostring(err or ok)) end
     stationSnapshot = { map = game.mapName, bytes = content }
@@ -701,11 +715,18 @@ function M.new(ctx)
 
   function game:requestStations(pid)
     local requested = stationsRequested[pid]
-    if #game.stations > 0 or (requested and requested.map == game.mapName) then return end
+    if #game.stations > 0 or (requested and requested.snapshot.map == game.mapName) then return end
     refreshStationFile(stationsPath())
     if #game.stations > 0 then return end
-    stationsRequested[pid] = stationSnapshot
-    send(pid, "cnr_requestStations", { map = game.mapName })
+    if not discoveryEpoch then
+      local ok, epoch, err = pcall(stationRequestEpoch)
+      if not ok or not epoch then return log("could not start station discovery: " .. tostring(err or epoch)) end
+      discoveryEpoch = epoch
+    end
+    discoverySerial = discoverySerial + 1
+    local id = discoveryEpoch .. "/" .. discoverySerial
+    stationsRequested[pid] = { snapshot = stationSnapshot, id = id }
+    send(pid, "cnr_requestStations", { map = game.mapName, requestId = id })
   end
 
   local function plannedRunner(players, peek)
@@ -1331,7 +1352,7 @@ function M.new(ctx)
     if not decoded or decoded.map ~= game.mapName or #game.stations > 0 then return end
     if type(decoded.stations) ~= "table" then return end
     local requested = stationsRequested[pid]
-    if requested and requested ~= stationSnapshot then return end
+    if not requested or decoded.requestId ~= requested.id or requested.snapshot ~= stationSnapshot then return end
     local detected = stationPositions(decoded.stations)
     if #detected == 0 then return end
     local baseline = stationSnapshot

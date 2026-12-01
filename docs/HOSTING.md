@@ -45,6 +45,17 @@ a temporary directory beside the map file, BeamMP uses `mkdir` on Linux and
 Windows PowerShell on Windows. Give it permission to create and remove
 directories there.
 
+On Linux, install `getfacl` from the `acl` package. The server checks the
+station file before moving it. If it has an extended POSIX ACL, special mode
+bits, or ownership that a new file would change, the server leaves it in place.
+It also skips saves in directories with a default ACL or when it cannot read
+the access information. You can maintain those station files while BeamMP is
+stopped.
+
+Automatic discovery needs a client that echoes the server's discovery request
+ID. Update the client ZIP along with the server plugin. An older client can
+still play, and its untagged station report leaves the map file untouched.
+
 If discovery replaces malformed station data, it saves the original bytes
 beside the map file as `<map>.json.corrupt-<timestamp>`. If the log reports
 an interrupted station save, stop the server before inspecting the files it

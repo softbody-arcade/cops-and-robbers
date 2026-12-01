@@ -6,7 +6,7 @@ Setting up a machine, testing, releasing and the code layout. How to contribute 
 
 For contributors:
 
-- `lua5.3`, `luajit` and `python3` for tests and Lua checks
+- `lua5.3`, `luajit` and `python3` for tests and Lua checks, plus `getfacl` and `setfacl` from the Linux `acl` package for the station access tests
 - Node 22 with npm for UI checks
 - `zip`, `unzip`, `rsync`, `gzip`, `sha256sum` (GNU coreutils) and GNU tar for packaging
 - `git` 2.41 or newer (the privacy check uses `--attr-source`)
