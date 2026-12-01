@@ -307,7 +307,20 @@ local function pose(car)
   return {model = car:getJBeamFilename(), pos = car:getPosition(), heading = math.deg((math.atan2 or math.atan)(d.x, d.y))}
 end
 
+local function originalRigGone(s)
+  if not s.originalRig then return false end
+  local caches = core_vehicles.vehsCouplerCache
+  for _, original in ipairs(s.originalRig) do
+    if be:getObjectByID(original.id) then
+      local current = caches and caches[original.id]
+      if not current or current == original.nodes then return false end
+    end
+  end
+  return true
+end
+
 local function restoredRig(s)
+  if not originalRigGone(s) then return end
   local truckId = findHalf(s, "us_semi")
   local trailerId = findHalf(s, "dryvan")
   local truck = truckId and be:getObjectByID(truckId)
@@ -316,6 +329,7 @@ local function restoredRig(s)
 end
 
 local function markedRigHalves(s)
+  assert(originalRigGone(s), "both original rig vehicles must disappear or be replaced")
   local truckId = findHalf(s, "us_semi")
   local trailerId = findHalf(s, "dryvan")
   assert(truckId and trailerId and truckId == s.spawnedTruckId and trailerId == s.spawnedTrailerId,
@@ -324,6 +338,9 @@ local function markedRigHalves(s)
 end
 
 local function engineHitch(hitch)
+  local caches = core_vehicles.vehsCouplerCache
+  assert(caches and caches[hitch.towId] == hitch.towNodes and caches[hitch.trailerId] == hitch.trailerNodes,
+    "the restored hitch vehicles changed after selecting the towing nodes")
   local attached = false
   for _, pair in ipairs(assert(core_vehicles.attachedCouplers, "live coupling data unavailable")) do
     local peer, towNode, trailerNode = peerOf(pair, hitch.towId)
@@ -339,19 +356,34 @@ local function engineHitch(hitch)
   return attached, linked == true
 end
 
-local BREAK_HITCH = [[
-local link = beamstate.attachedCouplers[%d]
-if link and link.obj2id == %d and link.obj2nodeId == %d then
-  obj:detachCoupler(%d, 1)
+local function registeredHitch(hitch)
+  local registry = core_trailerRespawn and core_trailerRespawn.getTrailerData()
+  local registered = registry and registry[hitch.towId]
+  return type(registered) == "table" and registered.trailerId == hitch.trailerId
+    and registered.node == hitch.towNode and registered.trailerNode == hitch.trailerNode
+end
+
+local FIFTH_WHEEL = [[
+local node = %d
+local wheel = controller.getController("fifthwheel")
+local setup = v.data.fifthwheel
+if not (wheel and wheel.typeName == "couplings/fifthwheel" and setup and setup.fifthwheelNode == "fwk2"
+    and beamstate.nodeNameMap.fwk2 == node) then return end
+]]
+
+local BREAK_HITCH = FIFTH_WHEEL .. [[
+local link = beamstate.attachedCouplers[node]
+if wheel.isAttached() and link and link.obj2id == %d and link.obj2nodeId == %d then
+  obj:detachCoupler(node, 1)
 end
 ]]
 
-local RECONNECT_HITCH = [[
-local c = beamstate.couplerCache[%d]
-if c and c.couplerTag == %q and not beamstate.attachedCouplers[c.cid] and
-    obj:getNodeLatch(c.cid) <= 0 and obj:getNodeCoupler(c.cid) <= 0 then
-  obj:attachExternalCoupler(c.cid, %d, %d, c.couplerStrength or 1000000, c.couplerRadius or 0.2,
-    c.couplerLockRadius or 0.025, c.couplerLatchSpeed or 0.3, c.couplerTargets or 0)
+local RECONNECT_HITCH = FIFTH_WHEEL .. [[
+if not wheel.isAttached() and not beamstate.attachedCouplers[node]
+    and obj:getNodeLatch(node) <= 0 and obj:getNodeCoupler(node) <= 0 then
+  wheel.reset()
+  wheel.kingpinDataCallback(%d, {nodeId = %d, nodePosition = vec3(%.17g, %.17g, %.17g)})
+  wheel.updateGFX(0)
 end
 ]]
 
@@ -1148,6 +1180,12 @@ return function(helpers, areas)
       local truck = be:getObjectByID(ctx.state.spawnedTruckId)
       local trailer = trailerOf(truck, ctx.state.spawnedTrailerId)
       assert(trailer, "the spawned truck is no longer hitched to its trailer; skipping rig practice")
+      local caches = core_vehicles.vehsCouplerCache
+      local truckId, trailerId = truck:getID(), trailer:getID()
+      ctx.state.originalRig = {
+        {id = truckId, nodes = assert(caches[truckId], "original truck nodes unavailable")},
+        {id = trailerId, nodes = assert(caches[trailerId], "original trailer nodes unavailable")},
+      }
       ctx.state.truckPose, ctx.state.trailerPose = pose(truck), pose(trailer)
       local bend = math.abs((ctx.state.truckPose.heading - ctx.state.trailerPose.heading + 180) % 360 - 180)
       ctx.check("rig stands at an angle", bend >= 10, string.format("truck and trailer differ by %.0f degrees", bend))
@@ -1157,7 +1195,7 @@ return function(helpers, areas)
     go()
     wait(5, nil, "Watching the spectator chase for five seconds before ending the round.")
     finishRound("end", function(ctx)
-      return findHalf(ctx.state, "us_semi") ~= nil and findHalf(ctx.state, "dryvan") ~= nil
+      return originalRigGone(ctx.state) and findHalf(ctx.state, "us_semi") ~= nil and findHalf(ctx.state, "dryvan") ~= nil
     end)
     poll("inspect restored rig", 15, "Waiting up to 15 seconds for the game to hitch the restored trailer again, then checking the rig's position and angle.", function(ctx)
       local truck, trailer = restoredRig(ctx.state)
@@ -1182,25 +1220,29 @@ return function(helpers, areas)
       local attached, linked = engineHitch(hitch)
       if attached or linked then return end
       ctx.pass("restored hitch physically detached", hitch.towId .. " -> " .. hitch.trailerId)
-      local registered = core_trailerRespawn.getTrailerData()[hitch.towId]
-      ctx.check("broken hitch still in respawn registry", type(registered) == "table" and registered.trailerId == hitch.trailerId)
+      ctx.check("broken hitch still in respawn registry", registeredHitch(hitch))
       ctx.check("restored hitch detector cleared", restoredRig(s) == nil)
       return true
     end, function(ctx)
       local s = ctx.state
       local truck, trailer = markedRigHalves(s)
       local peer, towNode, trailerNode, ball = trailerOf(truck, trailer:getID())
-      assert(peer and core_vehicles.couplerTagsOptions[ball.couplerTag] == "autoCouple", "no restored fifth-wheel hitch to break")
+      local socket = peer and core_vehicles.vehsCouplerCache[trailer:getID()][trailerNode]
+      assert(peer and ball.couplerTag == "fifthwheel_v2" and ball.name == "fwk2"
+        and socket.name == "kingp3", "no restored stock fifth-wheel hitch to break")
       local hitch = {towId = truck:getID(), trailerId = trailer:getID(), towNode = towNode,
-        trailerNode = trailerNode, tag = ball.couplerTag, lockRadius = ball.couplerLockRadius or 0.025}
+        trailerNode = trailerNode, lockRadius = ball.couplerLockRadius or 0.025}
+      local caches = core_vehicles.vehsCouplerCache
+      hitch.towNodes, hitch.trailerNodes = caches[hitch.towId], caches[hitch.trailerId]
       local attached, linked = engineHitch(hitch)
       assert(attached and linked, "the restored hitch is not present in the engine")
+      assert(registeredHitch(hitch), "the exact restored hitch is missing from the respawn registry")
       s.restoredHitch = hitch
-      truck:queueLuaCommand(string.format(BREAK_HITCH, towNode, hitch.trailerId, trailerNode, towNode))
+      truck:queueLuaCommand(string.format(BREAK_HITCH, towNode, hitch.trailerId, trailerNode))
     end)
     poll("recover restored hitch", 10, "Reconnecting the same nodes and waiting for the recovered hitch to settle.", function(ctx)
       local s = ctx.state
-      local truck = markedRigHalves(s)
+      local truck, trailer = markedRigHalves(s)
       local hitch = s.restoredHitch
       local attached, linked = engineHitch(hitch)
       if attached and linked and trailerOf(truck, hitch.trailerId) then
@@ -1212,7 +1254,8 @@ return function(helpers, areas)
       end
       hitch.recoveredAt = nil
       if not attached and not linked and ctx.t >= hitch.nextAttach then
-        truck:queueLuaCommand(string.format(RECONNECT_HITCH, hitch.towNode, hitch.tag, hitch.trailerId, hitch.trailerNode))
+        local kingpin = trailer:getPosition() + trailer:getNodePosition(hitch.trailerNode)
+        truck:queueLuaCommand(string.format(RECONNECT_HITCH, hitch.towNode, hitch.trailerId, hitch.trailerNode, kingpin.x, kingpin.y, kingpin.z))
         hitch.nextAttach = ctx.t + 0.5
       end
     end, function(ctx)
@@ -1232,6 +1275,7 @@ return function(helpers, areas)
 
     group = "#12 driving with a rig"
     when(function(ctx)
+      if not originalRigGone(ctx.state) then return false end
       if not ctx.state.rigHitchRecovered then return true end
       local truck = restoredRig(ctx.state)
       local seated = be:getPlayerVehicle(0)
