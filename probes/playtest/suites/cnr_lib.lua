@@ -1,7 +1,3 @@
-local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
-end
-
 local function flashes(on)
   copsAndRobbers.ui({action = "setting", key = "lightning", value = on})
 end
@@ -21,10 +17,6 @@ local function originalSitOut(panel)
     end
   end
   return original
-end
-
-local function restoreSitOut(s)
-  if s.sittingOut and type(s.originalSitOut) == "boolean" then sitOut(s.originalSitOut) end
 end
 
 local function originals(ctx)
@@ -95,17 +87,34 @@ end
 local function reloadConnection()
   if MPCoreNetwork and MPCoreNetwork.isMPSession and MPCoreNetwork.isMPSession()
       and MPCoreNetwork.getCurrentServer and MPConfig and MPConfig.getPlayerServerID then
-    return MPCoreNetwork.getCurrentServer(), MPConfig.getPlayerServerID()
+    local server, pid = MPCoreNetwork.getCurrentServer(), tonumber(MPConfig.getPlayerServerID())
+    if type(server) == "table" and pid and pid >= 0 and pid % 1 == 0 then return server, pid end
   end
 end
 
 local function sameReloadConnection(s)
+  if s.reloadServer == nil or s.reloadPid == nil then return false end
   local server, pid = reloadConnection()
-  return server ~= nil and pid ~= nil and server == s.reloadServer and pid == s.reloadPid
+  return server == s.reloadServer and pid == s.reloadPid
 end
 
 local function originalServerAvailable(s)
-  return not s.leftServer and (s.reloadServer == nil or sameReloadConnection(s))
+  return not s.leftServer and sameReloadConnection(s)
+end
+
+local function requireOriginalServer(s)
+  assert(originalServerAvailable(s), "original BeamMP server identity and player ID are required")
+end
+
+local function command(ctx, text)
+  requireOriginalServer(ctx.state)
+  ctx.send("cnr_panel", {action = "command", text = text})
+end
+
+local function restoreSitOut(s)
+  if s.sittingOut and type(s.originalSitOut) == "boolean" and originalServerAvailable(s) then
+    sitOut(s.originalSitOut)
+  end
 end
 
 local function restoreLocalSetting(key, value)
@@ -161,19 +170,20 @@ end
 
 local function resetHudSample(s)
   s.hudSample, s.nextHudSample = nil, nil
-  s.hudSampleId = (s.hudSampleId or 0) + 1
+  s.hudSampleAccepted = s.hudSampleId or 0
 end
 
 local function cleanup(ctx, continuing)
   local s = ctx.state
   local canSend = originalServerAvailable(s)
+  local canRestoreScene = not s.leftServer and ((not s.preflightStarted and s.reloadServer == nil) or canSend)
   s.noteDarkRelease = nil
   local function undo(key, fn)
     if not s[key] then return end
     local ok, err = pcall(fn, s[key])
     if ok then s[key] = nil else ctx.fail("cleanup " .. key, tostring(err)) end
   end
-  if canSend then
+  if canRestoreScene then
     undo("frozenAI", function() unfreezeAI(ctx) end)
     undo("throttleId", function(id)
       local car = be:getObjectByID(id)
@@ -185,7 +195,7 @@ local function cleanup(ctx, continuing)
       _G.cnrNightHeadlightReading = reader.previous
     end
   end)
-  if canSend then undo("nightHeadlights", restoreNightHeadlights) end
+  if canRestoreScene then undo("nightHeadlights", restoreNightHeadlights) end
   s.samplingNightRanges = nil
   s.nightRanges = nil
   undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
@@ -199,11 +209,7 @@ local function cleanup(ctx, continuing)
     undo("reloadColorBackup", function(saved) setColour(saved.hex) end)
     undo("round", function() command(ctx, "stop") end)
     undo("sittingOut", function() restoreSitOut(s) end)
-    undo("spareId", function(id)
-      local vehicle = be:getObjectByID(id)
-      if vehicle and vehicle:getID() == id then vehicle:delete() end
-    end)
-  elseif not s.leftServer and not s.cleanupConnectionLost then
+  elseif s.reloadServer ~= nil and not s.leftServer and not s.cleanupConnectionLost then
     s.cleanupConnectionLost = true
     ctx.note("Original BeamMP connection ended. Recover the recorded values on the original server.")
     if s.reloadColorBackup then ctx.note("Original saved colour: " .. (s.reloadColorBackup.hex or "none")) end
@@ -211,6 +217,12 @@ local function cleanup(ctx, continuing)
       ctx.note("Original sit-out setting: " .. tostring(s.originalSitOut))
     end
     if s.round then ctx.note("Stop the test practice on the original server if it is still running.") end
+  end
+  if canRestoreScene then
+    undo("spareId", function(id)
+      local vehicle = be:getObjectByID(id)
+      if vehicle and vehicle:getID() == id then vehicle:delete() end
+    end)
   end
   undo("reloadHudCallback", function(callback)
     if _G.cnrReloadHudSample == callback then _G.cnrReloadHudSample = nil end
@@ -220,7 +232,7 @@ local function cleanup(ctx, continuing)
   undo("flashesOff", function() restoreLocalSetting("lightning", true) end)
   undo("prefChanged", function() restoreLocalSetting("lightning", s.originalFlashes) end)
   if continuing then return end
-  if canSend and not s.rigComplete then
+  if canRestoreScene and not s.rigComplete then
     local tracked = false
     for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
       local id = s[key]
@@ -629,7 +641,7 @@ return function(helpers, areas, options)
     local nextStatus, lastStatus = 0, nil
     local function connectionInterrupted(ctx)
       local s = ctx.state
-      if s.leftServer or originalServerAvailable(s) then return false end
+      if s.leftServer or s.reloadServer == nil or originalServerAvailable(s) then return false end
       if not s.connectionFailureReported then
         s.connectionFailureReported = true
         ctx.fail(step.name, "BeamMP connection changed during the suite")
@@ -798,6 +810,7 @@ return function(helpers, areas, options)
         if restoring then values = originals(ctx) end
         if type(values) == "function" then values = values(s) end
         if not values then return true end
+        requireOriginalServer(s)
         for key in pairs(values) do
           assert(s.saved[key] ~= nil, "missing original " .. key)
           s.changed[key] = true
@@ -819,6 +832,7 @@ return function(helpers, areas, options)
       local s = ctx.state
       if not sent then
         if not idle(ctx) then return end
+        requireOriginalServer(s)
         s.sittingOut = true
         sitOut(spectator)
         s.round = true
@@ -875,10 +889,13 @@ return function(helpers, areas, options)
     ctx.pass("preflight", string.format("idle, dry asphalt %.4f/%.4f, flashes %s", s.static, s.sliding, tostring(s.originalFlashes)))
     return true
   end, function(ctx)
+    local s = ctx.state
+    s.preflightStarted = true
     assert(AddEventHandler and TriggerServerEvent, "not connected to a BeamMP server")
     assert(loaded("arcade") and loaded("copsAndRobbers"), "arcade and copsAndRobbers must be loaded")
-    local s = ctx.state
-    s.reloadServer, s.reloadPid = reloadConnection()
+    local server, pid = reloadConnection()
+    assert(server ~= nil and pid ~= nil, "BeamMP server identity and player ID are required before opening the panel")
+    s.reloadServer, s.reloadPid = server, pid
     s.replies = {}
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
@@ -1123,9 +1140,12 @@ return function(helpers, areas, options)
       assert(be.executeJS, "BeamNG UI JavaScript execution is unavailable")
       assert(not _G.cnrReloadHudSample, "reload HUD observer already installed")
       s.reloadHudCallback = function(run, id, result)
-        if run ~= tostring(s) or id ~= s.hudSampleId then return end
+        if run ~= tostring(s) or type(id) ~= "number"
+            or not (id > (s.hudSampleAccepted or 0) and id <= (s.hudSampleId or 0)) then return end
         local ok, sample = pcall(jsonDecode, result)
-        if ok and type(sample) == "table" then s.hudSample = sample end
+        if ok and type(sample) == "table" then
+          s.hudSample, s.hudSampleAccepted = sample, id
+        end
       end
       _G.cnrReloadHudSample = s.reloadHudCallback
       local playerSettings = require("copsAndRobbers/playerSettings")
@@ -1898,6 +1918,7 @@ return function(helpers, areas, options)
     run("leave server for Gridmap", "Leaving the server and loading Gridmap; you will be disconnected.", function(ctx)
       requireStorm(ctx)
       local s = ctx.state
+      requireOriginalServer(s)
       local _, detail = originals(ctx)
       ctx.note("After leaving, check catchHoldSeconds is " .. tostring(s.saved.catchHoldSeconds) .. " and restore these original host settings: " .. detail)
       restoreSitOut(s)
