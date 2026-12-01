@@ -81,6 +81,11 @@ partial if the initial staging copy was interrupted. After a restart, verify
 its JSON and station list before using it. Restore the version you want before
 clearing the recovery files and restarting.
 
+Player colour saves in `data/colors.json` use the same host tools and file
+protection checks. When a player saves a colour and the file is malformed,
+the log names the byte-for-byte backup beside it. If the file changes during
+the save, the player receives an error and can retry.
+
 ## Traffic
 
 Traffic is off by default ([settings](CONFIG.md)). Set `trafficPerPlayer` above zero to spawn that many AI cars around each player during a round.

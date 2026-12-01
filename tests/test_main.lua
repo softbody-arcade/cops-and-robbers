@@ -1917,6 +1917,33 @@ for _, broken in ipairs({ "{bad", "", '{"name:Reinder":"#abc"}\0host\255\r\n' })
   end)
 end
 
+for _, original in ipairs({ false, "{}" }) do
+  test("a colour save preserves a host replacement after reading " .. tostring(original), function()
+    local files = original and { ["data/colors.json"] = original } or {}
+    local env = boot({ files = files })
+    local path = env.dir .. "data/colors.json"
+    local damaged = "{host edit"
+    local encode = Util.JsonEncode
+    Util.JsonEncode = function(value)
+      if type(value) == "table" and value["name:Reinder"] == "#ff8800" then
+        local replacement = assert(io.open(path .. ".host", "wb"))
+        assert(replacement:write(damaged))
+        assert(replacement:close())
+        assert(os.rename(path .. ".host", path))
+      end
+      return encode(value)
+    end
+    env.call("cnr_color", 1, '{"hex":"#f80"}')
+    Util.JsonEncode = encode
+    local kept = readFileAt(path)
+    local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+    env.cleanup()
+    assertEq(kept, damaged)
+    assertEq(mine.hex, nil)
+    assertEq(mine.error, "Could not save colors.json")
+  end)
+end
+
 test("the first colour save leaves an interrupted recovery in place", function()
   local marker = "data/colors.json.station-save-original"
   local env = boot({ files = { [marker] = "{damaged" } })
@@ -3082,7 +3109,7 @@ for _, suffix in ipairs({ ".station-save-original", ".station-save", ".station-s
     assert(os.execute(("ln -s missing-station-entry %q"):format(marker)))
     env.logs = {}
     env.reload()
-    local reported = env.logHas("pending station save")
+    local reported = env.logHas("pending file save")
     env.positions[1] = 0
     env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
     local pipe = assert(io.popen(("readlink %q"):format(marker)))
@@ -5626,13 +5653,13 @@ for _, hex in ipairs({ "#00ff00", "" }) do
   test("a colour that can't be saved isn't applied (" .. hex .. ")", function()
     local env = boot()
     env.call("cnr_color", 1, '{"hex":"#ff0000"}')
-    local tmp = env.dir .. "data/colors.json.tmp"
-    denyRenameFrom(tmp, tmp .. ": rename denied")
+    local path = env.dir .. "data/colors.json"
+    env.stationHost.moveExclusive = function() return nil, path .. ": rename denied" end
     env.call("cnr_color", 1, encode({ hex = hex }))
     local mine = decodeJson(env.lastSent("cnr_myColor").data)
     assertEq(mine.error, "Could not save colors.json")
     assertEq(mine.hex, "#ff0000")
-    assertEq(env.logHas("could not save colors.json: " .. tmp .. ": rename denied"), true)
+    assertEq(env.logHas("could not save colors.json: " .. path .. ": rename denied"), true)
     env.cleanup()
   end)
 end

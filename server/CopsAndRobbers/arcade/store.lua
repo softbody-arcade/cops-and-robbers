@@ -57,7 +57,7 @@ end
 
 local function recoveryMessage(path, staged, held, verified)
   local status = verified and "verified before publication" or "unverified; it may be incomplete"
-  return "pending station save: stop other writers and inspect " .. path .. " and " .. held
+  return "pending file save: stop other writers and inspect " .. path .. " and " .. held
     .. " (the displaced original, if present); the staged data in " .. staged .. " is " .. status
     .. "; keep copies before clearing recovery files, including " .. staged .. "-publish"
 end

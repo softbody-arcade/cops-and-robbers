@@ -10,25 +10,25 @@ function playerColors.new(path, r, m)
 
   local function readColors()
     local bytes, err, code = store.read(path)
-    if not bytes then return {}, nil, code ~= 2 and err or nil end
+    if not bytes then return {}, false, false, code ~= 2 and err or nil end
     local decoded = not bytes:find("\0", 1, true) and store.decodeBytes(bytes)
-    if not decoded then return {}, bytes end
-    return colors.load(decoded)
+    if not decoded then return {}, bytes, true end
+    return colors.load(decoded), bytes, false
   end
 
   local function persist(pid, hex)
     local pending = store.pendingConditional(path)
     if pending then return nil, pending end
-    local updated, broken, err = readColors()
+    local updated, expected, broken, err = readColors()
     if err then return nil, err end
     updated[r:key(pid)] = hex
     local function archive(source)
-      local name, archiveErr = store.archiveCorrupt(path, source, broken, os.time())
+      local name, archiveErr = store.archiveCorrupt(path, source, expected, os.time())
       if not name then return nil, archiveErr end
       m.log("kept a copy of colour data as " .. name)
       return true
     end
-    local saved, saveErr = store.writeJson(path, updated, broken, broken and archive)
+    local saved, saveErr = store.writeJson(path, updated, expected, broken and archive)
     if not saved then return nil, saveErr end
     return updated
   end
