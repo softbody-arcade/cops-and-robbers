@@ -326,9 +326,6 @@ local function writeArchiveInput(command, input)
   return closed, code
 end
 
--- FD 3 stays open from exclusive creation through the no-clobber link. A
--- replacement at the staging pathname is never read, linked, or removed.
--- FD 4 holds the source whose access rules are checked before copying.
 local posixTransaction = [[
 source=$1
 dest=$2
@@ -380,7 +377,6 @@ local function posixArchive(source, dest, bytes, stage)
   local transaction = "sh -c " .. shellQuote(posixTransaction) .. " sh " .. posixPath(source)
     .. " " .. posixPath(dest) .. " " .. shellQuote(stage or "")
   if stage then
-    -- POSIX noclobber can open a FIFO. Bound acquisition until FD 3 is open.
     transaction = "timeout --foreground --preserve-status -s USR1 10s " .. transaction
   else
     local directory = source:match("^(.*)/") or "."
