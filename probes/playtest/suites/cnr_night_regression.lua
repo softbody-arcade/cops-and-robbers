@@ -118,7 +118,7 @@ end
 return function(helpers)
   local night = lib(helpers, {"night"})
   local required = {}
-  local steps = {night[1], required = {you = required}}
+  local steps = {required = {you = required}}
   local function add(name, description, enter, poll, timeout)
     steps[#steps + 1] = {name = name, description = description, timeout = timeout, fatal = true, enter = enter, poll = poll}
   end
@@ -132,6 +132,31 @@ return function(helpers)
       end, 5)
   end
 
+  add("check idle lobby", "Checking the server's lobby state before changing the vehicle.", function(ctx)
+    assert(extensions.isExtensionLoaded("arcade") and extensions.isExtensionLoaded("copsAndRobbers"), "game extensions are not loaded")
+    local function receive(lobby)
+      if type(lobby) == "table" and type(lobby.active) == "boolean" then
+        ctx.state.panel = {phase = (lobby.active or lobby.practice) and "running" or "idle"}
+      end
+    end
+    ctx.listen("cnr_lobby", receive)
+    local hud = require("copsAndRobbers/hud")
+    local payload = hud.payload
+    hud.payload = function(state, now, info)
+      receive(info.lobby)
+      return payload(state, now, info)
+    end
+    local ok, err = pcall(function() require("copsAndRobbers/hudfeed").pushNow() end)
+    hud.payload = payload
+    assert(ok, err)
+  end, function(ctx)
+    local panel = ctx.state.panel
+    if not panel then return end
+    assert(panel.phase == "idle", "stop the round before running the fixture")
+    ctx.pass("check idle lobby", "server is idle")
+    return true
+  end, 15)
+
   local original
   add("save original vehicle lamps", "Reading the seated vehicle's original lamp state.", function(ctx)
     local s = ctx.state
@@ -141,8 +166,11 @@ return function(helpers)
     _G.cnrNightRegressionLamp, _G.cnrNightRegressionHud = s.lampCallback, s.hudCallback
     s.car = be:getPlayerVehicle(0)
     if not s.car or s.car:getJBeamFilename() == "unicycle" then
-      s.previousSeat = s.car
-      s.previousId = s.car and s.car:getID()
+      if s.car then
+        local pos, rot = gameplay_walk.getPosRot(0)
+        assert(pos and rot, "cannot save the walking pose")
+        s.walkPosition, s.walkRotation = pos, rot
+      end
       s.spawned = assert(core_vehicles.spawnNewVehicle("covet", {autoEnterVehicle = true}), "fixture vehicle spawn failed")
       s.car = s.spawned
     end
@@ -260,10 +288,19 @@ return function(helpers)
     night.cleanup(ctx)
     if _G.cnrNightRegressionLamp == s.lampCallback then _G.cnrNightRegressionLamp = nil end
     if _G.cnrNightRegressionHud == s.hudCallback then _G.cnrNightRegressionHud = nil end
+    if s.spawned and s.walkPosition then
+      local ok, restored = pcall(function()
+        local seat = be:getPlayerVehicle(0)
+        if seat and seat:getJBeamFilename() == "unicycle" then
+          spawn.safeTeleport(seat, s.walkPosition)
+          gameplay_walk.setRot(s.walkRotation * vec3(0, 1, 0), vec3(0, 0, 1), 0)
+          return true
+        end
+        return gameplay_walk.setWalkingMode(true, s.walkPosition, s.walkRotation, true, 0)
+      end)
+      if not ok or not restored then ctx.fail("restore walking pose", "could not re-enter walking mode: " .. tostring(restored)) end
+    end
     if s.spawned and be:getObjectByID(s.id) == s.spawned then
-      if s.previousId and be:getObjectByID(s.previousId) == s.previousSeat and be:getPlayerVehicle(0) == s.spawned then
-        be:enterVehicle(0, s.previousSeat)
-      end
       s.spawned:delete()
     elseif not s.originalRestored and s.original ~= nil and be:getObjectByID(s.id) == s.car then
       s.car:queueLuaCommand("electrics.setLightsState(" .. s.original .. ")")
