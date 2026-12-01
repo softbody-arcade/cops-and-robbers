@@ -6257,9 +6257,11 @@ end)
 test("malformed optional instances preserve keys-only sight registration", function()
   local env = bootClient()
   copInChase(env)
+  env.fire("cnr_roundCars", {keys={}})
+  local cursor = #env.sent
   env.fire("cnr_roundCars", {keys={"1-100", "2-0"}, instances=true})
   sample(env)
-  local report = env.lastSent("cnr_sight")
+  local report = reportsSince(env, cursor).human
   assertEq(report and report.seen, true)
   assertEq(report.runnerInstance, nil)
 end)
