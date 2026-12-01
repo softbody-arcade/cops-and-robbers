@@ -92,25 +92,25 @@ local function windowsStationFile(source, destination, content)
   return true
 end
 
-local function publishConditional(path, workspace, held, content)
+local function publishConditional(path, staged, held, content)
+  local workspace = staged .. "-publish"
   if FS.Exists(workspace) then return nil, "pending station file: " .. workspace end
   if not stationHost.claimDirectory(workspace) then return nil, "could not claim " .. workspace end
   local candidate = workspace .. "/stations"
+  local owned = false
   local called, published, err = pcall(function()
-    if held then
-      local copied, copyErr = FS.Copy(held, candidate)
-      if not copied then return nil, copyErr or "could not copy the displaced station file" end
-    end
-    local written, writeErr = writeBytes(candidate, content)
-    if not written then return nil, writeErr end
-    return store.copyVerified(candidate, path, content)
+    local copied, copyErr, partial = stationHost.copyExclusive(staged, candidate, held or false)
+    owned = copied or partial
+    if not copied then return nil, copyErr end
+    if store.read(candidate) ~= content then return nil, "staged station data changed" end
+    return store.copyVerified(candidate, path, content, stationHost.copyExclusive)
   end)
-  local removed, removeErr, code = os.remove(candidate)
-  if not removed and code ~= 2 then return nil, removeErr end
-  local cleared, clearErr = FS.Remove(workspace)
-  if cleared == false or (not cleared and clearErr) then
-    return nil, clearErr or "could not remove " .. workspace
+  if owned then
+    local removed, removeErr = os.remove(candidate)
+    if not removed then return nil, removeErr end
   end
+  local cleared, clearErr = os.remove(workspace)
+  if not cleared then return nil, clearErr end
   if not called or not published then return nil, tostring(err or published) end
   return true
 end
@@ -130,7 +130,7 @@ local function writeConditional(path, content, expected, archive)
     local stagedCall, claimed, claimErr = pcall(function()
       local written, err = writeBytes(temp, content)
       if not written then return nil, err end
-      return store.copyVerified(temp, staged, content)
+      return store.copyVerified(temp, staged, content, stationHost.copyExclusive)
     end)
     os.remove(temp)
     if not stagedCall or not claimed then
@@ -204,7 +204,7 @@ local function writeConditional(path, content, expected, archive)
       if store.read(held) ~= expected then return nil, "station file changed during backup" end
     end
     if windows then return os.rename(staged, path) end
-    return publishConditional(path, staged .. "-publish", expected ~= false and held, content)
+    return publishConditional(path, staged, expected ~= false and held, content)
   end)
   if not called or not published then return abort(err or published) end
 
@@ -282,9 +282,9 @@ function store.write(path, content, expected, archive)
   return true
 end
 
-function store.writeJson(path, value, expected)
+function store.writeJson(path, value, expected, archive)
   local ok, saved, err = pcall(function()
-    return store.write(path, Util.JsonPrettify(Util.JsonEncode(value)), expected)
+    return store.write(path, Util.JsonPrettify(Util.JsonEncode(value)), expected, archive)
   end)
   if not ok then return nil, tostring(saved) end
   return saved, err
@@ -301,11 +301,11 @@ local function readBackup(path)
   return store.read(backup)
 end
 
-function store.copyVerified(source, dest, bytes)
+function store.copyVerified(source, dest, bytes, copy)
   local inspected, exists = pcall(FS.Exists, dest)
   if not inspected then return nil, tostring(exists) end
   if exists then return nil, "destination exists" end
-  local ok, copied, err = pcall(FS.Copy, source, dest)
+  local ok, copied, err = pcall(copy or FS.Copy, source, dest)
   if not ok then return nil, tostring(copied) end
   if not copied then return nil, err or "copy failed" end
   if store.read(dest) ~= bytes then return nil, "destination does not contain the backup bytes" end
@@ -314,7 +314,19 @@ end
 
 function store.copyStationArchive(source, destination, bytes)
   if package.config:sub(1, 1) == "\\" then return windowsStationFile(source, destination, bytes) end
-  return store.copyVerified(source, destination, bytes)
+  return store.copyVerified(source, destination, bytes, stationHost.copyExclusive)
+end
+
+function store.archiveCorrupt(path, source, bytes, timestamp)
+  local prefix = path .. ".corrupt-" .. timestamp
+  local dest, index = prefix, 1
+  while FS.Exists(dest) do
+    index = index + 1
+    dest = prefix .. "-" .. index
+  end
+  local ok, err = store.copyStationArchive(source, dest, bytes)
+  if not ok then return nil, err end
+  return dest:match("[^/\\]+$")
 end
 
 function store.archiveSavingBackup(path, aside)
@@ -332,7 +344,7 @@ function store.archiveSavingBackup(path, aside)
   return true, archive
 end
 
-local function decodeBytes(bytes)
+function store.decodeBytes(bytes)
   local ok, value = pcall(Util.JsonDecode, bytes)
   if ok and type(value) == "table" then return value end
 end
@@ -342,7 +354,7 @@ local function restoreMissing(path, log)
   local bytes, err, code = readBackup(path)
   if code == 2 then return end
   if bytes then
-    if not decodeBytes(bytes) then
+    if not store.decodeBytes(bytes) then
       err = "backup is not valid JSON"
     else
       local copied
@@ -365,7 +377,7 @@ function store.decode(path, recoveryLog)
     restoreErr = restoreMissing(path, recoveryLog)
     s, err, code = store.read(path)
   end
-  local value = s and s ~= "" and decodeBytes(s)
+  local value = s and s ~= "" and store.decodeBytes(s)
   if restoreErr and not value then return nil, false, nil, restoreErr end
   if not s or s == "" then return nil, false, s, err, code end
   if not value then return nil, true, s end

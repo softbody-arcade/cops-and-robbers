@@ -253,7 +253,7 @@ local function initialize(env, opts)
   os.execute("mkdir -p '" .. env.dir .. "'")
   for name, text in pairs(opts.files or {}) do
     os.execute("mkdir -p '" .. env.dir .. "data'")
-    local ef = assert(io.open(env.dir .. name, "w"))
+    local ef = assert(io.open(env.dir .. name, "wb"))
     ef:write(text)
     ef:close()
   end
@@ -344,6 +344,7 @@ local epoch = 0
 
 local function stationFixtures(env)
   local host = require("arcade.stationHost")
+  local copy = host.copyExclusive
   local requestEpoch, checkAccess, move, claim = host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory
   env.stationHost = host
   host.requestEpoch = function()
@@ -363,6 +364,7 @@ local function stationFixtures(env)
   end
   return function()
     host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory = requestEpoch, checkAccess, move, claim
+    host.copyExclusive = copy
   end
 end
 

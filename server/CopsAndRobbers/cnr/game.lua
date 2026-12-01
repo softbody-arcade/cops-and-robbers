@@ -624,15 +624,9 @@ function M.new(ctx)
   end
 
   local function backupBrokenStations(path, source, bytes)
-    local prefix = path .. ".corrupt-" .. ctx.clock.unixTime()
-    local dest, index = prefix, 1
-    while FS.Exists(dest) do
-      index = index + 1
-      dest = prefix .. "-" .. index
-    end
-    local ok, err = ctx.store.copyStationArchive(source, dest, bytes)
-    if not ok then return nil, "could not back up station data: " .. tostring(err) end
-    log("kept a copy of station data as " .. dest:match("[^/\\]+$"))
+    local name, err = ctx.store.archiveCorrupt(path, source, bytes, ctx.clock.unixTime())
+    if not name then return nil, "could not back up station data: " .. tostring(err) end
+    log("kept a copy of station data as " .. name)
     return true
   end
 

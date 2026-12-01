@@ -1205,7 +1205,7 @@ test("round setup tells clients the sight range", function()
 end)
 
 local function readFileAt(path)
-  local f = io.open(path)
+  local f = io.open(path, "rb")
   if not f then return nil end
   local text = f:read("*a")
   f:close()
@@ -1896,6 +1896,73 @@ test("colour from the UI is saved and confirmed", function()
   env.cleanup()
 end)
 
+for _, broken in ipairs({ "{bad", "", '{"name:Reinder":"#abc"}\0host\255\r\n' }) do
+  test("the first colour save archives and logs malformed bytes " .. string.format("%q", broken), function()
+    local env = boot({ files = { ["data/colors.json"] = broken } })
+    local folder = env.dir .. "data/"
+    local decode = Util.JsonDecode
+    Util.JsonDecode = function(s) return decode(s:match("^[^%z]*")) end
+    env.call("cnr_color", 1, '{"hex":"#f80"}')
+    local archive
+    for _, line in ipairs(env.logs) do
+      archive = line:match("(colors%.json%.corrupt%-%d+[%d%-]*)") or archive
+    end
+    local kept = archive and readFileAt(folder .. archive)
+    local primary = decodeJson(readFileAt(folder .. "colors.json"))
+    local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+    env.cleanup()
+    assertEq(kept, broken)
+    assertEq(primary["name:Reinder"], "#ff8800")
+    assertEq(mine.hex, "#ff8800")
+  end)
+end
+
+test("the first colour save leaves an interrupted recovery in place", function()
+  local marker = "data/colors.json.station-save-original"
+  local env = boot({ files = { [marker] = "{damaged" } })
+  env.call("cnr_color", 1, '{"hex":"#f80"}')
+  local kept, primary = readFileAt(env.dir .. marker), readFileAt(env.dir .. "data/colors.json")
+  local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+  local logged = env.logHas(marker)
+  env.cleanup()
+  assertEq(primary, nil)
+  assertEq(kept, "{damaged")
+  assertEq(mine.hex, nil)
+  assertEq(mine.error, "Could not save colors.json")
+  assert(logged)
+end)
+
+test("the first colour save can retry after an archive failure", function()
+  local broken = "{damaged"
+  local env = boot({ files = { ["data/colors.json"] = broken } })
+  local path = env.dir .. "data/colors.json"
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    if to:find(".corrupt-", 1, true) then return nil, "archive denied" end
+    return copy(from, to, modeSource)
+  end
+  env.call("cnr_color", 1, '{"hex":"#0fa"}')
+  local first, mine = readFileAt(path), decodeJson(sentTo(env, "cnr_myColor", 1))
+  local savedArchive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    if to == path then
+      for _, line in ipairs(env.logs) do
+        local name = line:match("kept a copy of colour data as (.+)")
+        if name then savedArchive = readFileAt(env.dir .. "data/" .. name) end
+      end
+    end
+    return copy(from, to, modeSource)
+  end
+  env.call("cnr_color", 1, '{"hex":"#0fa"}')
+  local retried = decodeJson(readFileAt(path))
+  env.cleanup()
+  assertEq(first, broken)
+  assertEq(mine.error, "Could not save colors.json")
+  assertEq(mine.hex, nil)
+  assertEq(savedArchive, broken)
+  assertEq(retried["name:Reinder"], "#00ffaa")
+end)
+
 test("a bad colour answers with the error and the old colour", function()
   local env = boot()
   env.call("cnr_color", 1, '{"hex":"#ff0000"}')
@@ -2299,8 +2366,8 @@ end)
 test("station discovery preserves the original when the corrupt backup fails", function()
   local bytes = '{"stations":false}'
   local env, path = bootWithStations(bytes)
-  local copy = FS.Copy
-  FS.Copy = function(from, to)
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to)
     if to:find(".corrupt-", 1, true) then return false, "backup denied" end
     return copy(from, to)
   end
@@ -2318,7 +2385,7 @@ test("station discovery leaves a competing backup and the original in place", fu
   local bytes = '{"stations":false}'
   local env, path = bootWithStations(bytes)
   local backup = path .. ".corrupt-1700000000"
-  local rename, copy = FS.Rename, FS.Copy
+  local rename, copy = FS.Rename, env.stationHost.copyExclusive
   local function competingCopy(op, from, to)
     if to == backup then
       local f = assert(io.open(to, "wb"))
@@ -2328,7 +2395,7 @@ test("station discovery leaves a competing backup and the original in place", fu
     return op(from, to)
   end
   FS.Rename = function(from, to) return competingCopy(rename, from, to) end
-  FS.Copy = function(from, to) return competingCopy(copy, from, to) end
+  env.stationHost.copyExclusive = function(from, to) return competingCopy(copy, from, to) end
   env.stationReply(1, stationReport)
   local primary, competing = readFileAt(path), readFileAt(backup)
   env.cleanup()
@@ -2339,7 +2406,9 @@ end)
 test("station discovery checks the archived bytes before replacement", function()
   local bytes = '{"stations":false}'
   local env, path = bootWithStations(bytes)
-  FS.Copy = function(_, to)
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    if not to:find(".corrupt-", 1, true) then return copy(from, to, modeSource) end
     local f = assert(io.open(to, "wb"))
     assert(f:write("different bytes"))
     assert(f:close())
@@ -2353,11 +2422,11 @@ end)
 
 test("station discovery keeps a primary changed during backup", function()
   local env, path = bootWithStations('{"stations":false}')
-  local copy = FS.Copy
+  local copy = env.stationHost.copyExclusive
   local edited = '{"stations":[{"x":4,"y":5,"z":6}]}'
-  FS.Copy = function(from, to)
+  env.stationHost.copyExclusive = function(from, to)
     local ok, err = copy(from, to)
-    if ok then
+    if ok and to:find(".corrupt-", 1, true) then
       local f = assert(io.open(from, "wb"))
       assert(f:write(edited))
       assert(f:close())
@@ -2387,11 +2456,6 @@ local function fileMode(path)
   return mode
 end
 
-local function copyWithMode(from, to)
-  if FS.Exists(to) then return false, "File exists" end
-  return os.execute(("cp -pn -- %q %q"):format(from, to))
-end
-
 for _, mode in ipairs({ "644", "660", "600", false }) do
   linuxTest("station discovery preserves file access, mode=" .. tostring(mode), function()
     local env = boot()
@@ -2407,7 +2471,6 @@ for _, mode in ipairs({ "644", "660", "600", false }) do
       expectedMode = fileMode(reference)
     end
     env.reload()
-    FS.Copy = copyWithMode
     env.stationReply(1, stationReport)
     local saved = decodeJson(assert(readFileAt(path)))
     local savedMode = fileMode(path)
@@ -2419,7 +2482,6 @@ end
 
 linuxTest("the replacement inherits the mode of the file actually displaced", function()
   local env, path = bootWithStations('{"stations":[]}')
-  FS.Copy = copyWithMode
   local rename = env.stationHost.moveExclusive
   env.stationHost.moveExclusive = function(from, to)
     if from == path then
@@ -2441,17 +2503,17 @@ end)
 test("a failed staging copy leaves the original available for another save", function()
   local env, path = bootWithStations('{"stations":[]}')
   local store = require("arcade.store")
-  local copy = FS.Copy
-  FS.Copy = function(from, to)
-    if from == path .. ".station-save-original" and to ~= path then
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    if modeSource == path .. ".station-save-original" and to ~= path then
       writeStationFixture(to, "partial")
-      return false, "copy failed"
+      return false, "copy failed", true
     end
-    return copy(from, to)
+    return copy(from, to, modeSource)
   end
   local original = assert(store.read(path))
   local saved = store.write(path, stationReport, original)
-  FS.Copy = copy
+  env.stationHost.copyExclusive = copy
   local remaining = store.read(path)
   local retried, err = store.write(path, stationReport, original)
   env.cleanup()
@@ -2835,17 +2897,65 @@ test("an outstanding request on a previous map cannot populate the new map", fun
   assertEq(current[1].r, 12)
 end)
 
+test("Map add leaves a directory that claims the staging filename empty", function()
+  local original = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  local env, path = bootWithStations(original)
+  local staged = path .. ".station-save"
+  local exists, copy = FS.Exists, FS.Copy
+  local injected = false
+  FS.Exists = function(name)
+    local found = exists(name)
+    if name == staged and not found and not injected then
+      assert(os.execute(("mkdir %q"):format(staged)))
+      injected = true
+    end
+    return found
+  end
+  FS.Copy = function(from, to)
+    if to == staged and injected then return copy(from, to .. "/" .. from:match("[^/]+$")) end
+    return copy(from, to)
+  end
+  env.positions[1] = 100
+  env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
+  local files = FS.ListFiles(staged)
+  local directory = os.execute(("test -d %q"):format(staged))
+  local saved, refused = readFileAt(path), env.replyHas("Could not save")
+  env.cleanup()
+  assert(injected and directory)
+  assertEq(#files, 0)
+  assertEq(saved, original)
+  assert(refused)
+end)
+
+test("Map add leaves a host file that claims the private publication filename intact", function()
+  local original = '{"stations":[{"x":4,"y":5,"z":6}]}'
+  local env, path = bootWithStations(original)
+  local candidate = path .. ".station-save-publish/stations"
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    if to == candidate then writeStationFixture(candidate, "host file") end
+    return copy(from, to, modeSource)
+  end
+  env.positions[1] = 100
+  env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
+  local kept, primary, refused = readFileAt(candidate), readFileAt(path), env.replyHas("Could not save")
+  env.cleanup()
+  assertEq(kept, "host file")
+  assertEq(primary, original)
+  assert(refused)
+end)
+
 test("partial initial staging is reported as unverified immediately and after restart", function()
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
   local staged = path .. ".station-save"
-  local copy = FS.Copy
-  FS.Copy = function(from, to)
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
     if to == staged then
       writeStationFixture(to, "partial")
       return false, "interrupted initial copy"
     end
-    return copy(from, to)
+    return copy(from, to, modeSource)
   end
   env.stationReply(1, stationReport)
   local immediate = env.logHas("unverified")
@@ -2868,7 +2978,7 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
       env = boot()
       path = env.dir .. "data/stations/west_coast_usa.json"
     end
-    local remove, rename, copy = FS.Remove, env.stationHost.moveExclusive, FS.Copy
+    local remove, rename, copy = FS.Remove, env.stationHost.moveExclusive, env.stationHost.copyExclusive
     local edited = '\000 host edit\r\n'
     local injected = false
     local function replacePrimary()
@@ -2884,9 +2994,9 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
       if from == path then replacePrimary() end
       return rename(from, to)
     end
-    FS.Copy = function(from, to)
+    env.stationHost.copyExclusive = function(from, to, modeSource)
       if not primary and to == path then replacePrimary() end
-      return copy(from, to)
+      return copy(from, to, modeSource)
     end
     env.stationReply(1, stationReport)
     local saved = readFileAt(path)
@@ -2902,10 +3012,10 @@ test("station discovery keeps both versions when a host wins during publication"
   local original = '{"stations":[]}'
   local env, path = bootWithStations(original)
   local edited = '{host publication edit'
-  local copy, rename = FS.Copy, FS.Rename
-  FS.Copy = function(from, to)
+  local copy, rename = env.stationHost.copyExclusive, FS.Rename
+  env.stationHost.copyExclusive = function(from, to, modeSource)
     if to == path then replaceStationFixture(path, edited) end
-    return copy(from, to)
+    return copy(from, to, modeSource)
   end
   FS.Rename = function(from, to)
     if to == path then replaceStationFixture(path, edited) end
@@ -2925,9 +3035,9 @@ test("station discovery keeps a host edit made immediately after publication", f
   local original = '{"stations":[]}'
   local env, path = bootWithStations(original)
   local edited = '{host edit after copy'
-  local copy = FS.Copy
-  FS.Copy = function(from, to)
-    local ok, err = copy(from, to)
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
+    local ok, err = copy(from, to, modeSource)
     if to == path and ok then replaceStationFixture(path, edited) end
     return ok, err
   end
@@ -2942,14 +3052,14 @@ test("partial first station publication retains the complete staged data", funct
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
   local staged = path .. ".station-save"
-  local copy, intended = FS.Copy
-  FS.Copy = function(from, to)
+  local copy, intended = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
     if to == path then
       intended = assert(readFileAt(from))
       writeStationFixture(to, intended:sub(1, 8))
       return false, "file too large"
     end
-    return copy(from, to)
+    return copy(from, to, modeSource)
   end
   env.stationReply(1, stationReport)
   local kept = readFileAt(staged)
@@ -5571,11 +5681,11 @@ test("an unsaved evolving setup keeps the build and its step", function()
   env.cleanup()
 end)
 
-local function denyStationPublication(path)
-  local copy = FS.Copy
-  FS.Copy = function(from, to)
+local function denyStationPublication(env, path)
+  local copy = env.stationHost.copyExclusive
+  env.stationHost.copyExclusive = function(from, to, modeSource)
     if to == path and from ~= path .. ".station-save-original" then return false, "publication denied" end
-    return copy(from, to)
+    return copy(from, to, modeSource)
   end
 end
 
@@ -5586,7 +5696,7 @@ for _, op in ipairs({ "add", "remove" }) do
     env.positions[1] = 0
     if op == "remove" then env.call("cnr_panel", 1, '{"action":"station","op":"add"}') end
     local count, bytes = panelOf(env).stationCount, readFileAt(path)
-    denyStationPublication(path)
+    denyStationPublication(env, path)
     env.call("cnr_panel", 1, encode({ action = "station", op = op }))
     assertEq(decodeJson(env.lastSent("cnr_panelReply").data).text, "Could not save west_coast_usa.json")
     assertEq(env.logHas("could not save west_coast_usa.json: publication denied"), true)
@@ -5599,7 +5709,7 @@ end
 test("discovered stations stay usable for the session when their save fails", function()
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
-  denyStationPublication(path)
+  denyStationPublication(env, path)
   env.stationReply(1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3,"r":12}]}')
   env.call("cnr_panel", 1, '{"action":"stations"}')
   local stations = decodeJson(sentTo(env, "cnr_stationList", 1)).stations

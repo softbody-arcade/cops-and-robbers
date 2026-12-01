@@ -48,13 +48,21 @@ function host.checkAccess(path, source, staged)
   return true
 end
 
-local renameHelper = (debug.getinfo(1, "S").source:match("^@?(.*[/\\])") or "./") .. "renameStation.py"
+local helperDir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])") or "./"
 
 function host.moveExclusive(from, to)
   if package.config:sub(1, 1) == "\\" then return os.rename(from, to) end
-  local moved, _, code = os.execute("python3 -I " .. shellPath(renameHelper) .. " " .. shellPath(from) .. " " .. shellPath(to))
+  local moved, _, code = os.execute("python3 -I " .. shellPath(helperDir .. "renameStation.py") .. " " .. shellPath(from) .. " " .. shellPath(to))
   if moved then return true end
   return nil, "could not move " .. from .. " to " .. to .. " without replacing it", code
+end
+
+function host.copyExclusive(source, destination, modeSource)
+  if modeSource == nil then modeSource = source end
+  local copied, why, code = os.execute("python3 -I " .. shellPath(helperDir .. "copyExclusive.py")
+    .. " " .. shellPath(source) .. " " .. shellPath(destination) .. " " .. shellPath(modeSource or ""))
+  if copied then return true end
+  return nil, "could not copy to " .. destination, why == "exit" and code == 3
 end
 
 function host.claimDirectory(path)
