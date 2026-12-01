@@ -82,8 +82,10 @@ function traceRun(scenario)
       return table.unpack(values, 1, values.n)
     end
     scenario.steps(env)
-    local versionToken = "%f[%w.]" .. literalPattern(CNR_VERSION) .. "%f[^%w.]"
-    return render(env.stream):gsub(literalPattern(env.dir), "<dir>"):gsub(versionToken, "<version>")
+    local versionToken = "%f[%w.]" .. literalPattern(CNR_VERSION)
+    return render(env.stream):gsub(literalPattern(env.dir), "<dir>")
+      :gsub(versionToken .. "%f[^%w.]", "<version>")
+      :gsub(versionToken .. "%.%f[%s%z]", "<version>.")
   end, debug.traceback)
 
   clearModules()

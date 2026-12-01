@@ -5,6 +5,7 @@ function cars.new(roster, messages, traffic)
   local c = {}
   local entries = roster:perPlayer("roundCarEntries", "late")
   local publishing = false
+  local nextInstance = 0
   local lastSignature
 
   local function entryFor(pid)
@@ -51,6 +52,10 @@ function cars.new(roster, messages, traffic)
     if self:confirmed(pid) then return entries[pid].vid end
   end
 
+  function c:instance(pid)
+    return entries[pid] and entries[pid].instance
+  end
+
   function c:vidFor(pid)
     local vid = self:activeVid(pid)
     if vid or self:confirmed(pid) or traffic:openCount(pid) then return vid end
@@ -62,6 +67,10 @@ function cars.new(roster, messages, traffic)
   function c:setActive(pid, vid)
     local entry = entryFor(pid)
     local replaced = entry.confirmed == true and entry.vid ~= vid
+    if replaced and vid ~= nil then
+      nextInstance = nextInstance + 1
+      entry.instance = nextInstance
+    end
     entry.vid = vid
     return replaced
   end
@@ -166,18 +175,25 @@ function cars.new(roster, messages, traffic)
 
   function c:publish(pid)
     if not publishing then return end
-    local keys = {}
+    local keys, instances = {}, {}
     for owner, entry in pairs(entries) do
       if entry.participant and entry.confirmed and entry.vid then
-        keys[#keys + 1] = owner .. "-" .. entry.vid
+        local key = owner .. "-" .. entry.vid
+        keys[#keys + 1] = key
+        instances[key] = entry.instance
       end
     end
     table.sort(keys)
-    if pid then return messages.send(pid, "cnr_roundCars", { keys = keys }) end
-    local signature = table.concat(keys, ",")
+    local payload = { keys = keys, instances = next(instances) and instances }
+    if pid then return messages.send(pid, "cnr_roundCars", payload) end
+    local registrations = {}
+    for i, key in ipairs(keys) do
+      registrations[i] = instances[key] and key .. ":" .. instances[key] or key
+    end
+    local signature = table.concat(registrations, ",")
     if signature == lastSignature then return end
     lastSignature = signature
-    messages.send(-1, "cnr_roundCars", { keys = keys })
+    messages.send(-1, "cnr_roundCars", payload)
   end
 
   function c:clearPublished()

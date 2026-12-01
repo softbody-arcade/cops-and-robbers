@@ -686,6 +686,20 @@ do
   end
   game.quatFromDir = function(d, upVector) up = upVector return {x = d.x, y = d.y, z = d.z, w = 1} end
   game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot, via = "safe"} end}
+  local rotationStub = {__mul = function(_, rot) return rot end}
+  game.quat = function()
+    return setmetatable({inversed = function(self) return self end}, rotationStub)
+  end
+  playerCar.getRefNodeId = function() return 7 end
+  playerCar.getClusterRotationSlow = function(_, node) assert(node == 7) return {} end
+  playerCar.setClusterPosRelRot = function(_, node, x, y, z)
+    assert(node == 7)
+    playerCar.pos = game.vec3(x, y, z)
+    teleports[#teleports + 1] = {via = "cluster"}
+  end
+  playerCar.applyClusterVelocityScaleAdd = function(_, node, scale, x, y, z)
+    assert(node == 7 and scale == 0 and x == 0 and y == 0 and z == 0)
+  end
   local entered
   game.be = {getPlayerVehicle = function() return playerCar end, getObjectByID = function(_, id) return cars[id] end,
     enterVehicle = function(_, index, car) entered = car end}
@@ -1023,6 +1037,58 @@ do
   assert(steps.chooseNightDistance(100, 150, 100) == nil, "edge equality has no gap")
   assert(steps.chooseNightDistance(100, 150, 90) == nil, "lit range below dark range has no gap")
 
+  do
+    local nc, events = newCtx(), {}
+    local order = {"go", "AI released", "freeze AI", "place at dark spot, lamps off", "measure night ranges", "place the cop", "settle at dark spot"}
+    for i = 2, #order do
+      assert(before("#12 night sight dark", order[i - 1], order[i]), order[i] .. " follows " .. order[i - 1])
+    end
+    local savedExtensions, savedAdd, savedTrigger = game.extensions, game.AddEventHandler, game.TriggerServerEvent
+    game.extensions = {isExtensionLoaded = function() return true end}
+    game.AddEventHandler, game.TriggerServerEvent = true, true
+    nc.listen = function(event, fn) events[event] = fn end
+    nc.send = function() end
+    start("preflight / connected and idle", nc)
+    game.extensions, game.AddEventHandler, game.TriggerServerEvent = savedExtensions, savedAdd, savedTrigger
+    local originalList, originalPlayer = aiList, game.be.getPlayerVehicle
+    local extra = fakeCar(303, 60, 70, 80)
+    copCar.pos = game.vec3(40, 50, 60)
+    aiList = {{obj = copCar, role = "cop", reported = false}, {obj = extra, role = "cop", reported = false}}
+    game.be.getPlayerVehicle = function() return nil end
+    nc.state.panel = {phase = "ready", can = {go = true}}
+    nc.send = function(_, payload)
+      assert(payload.text == "go")
+      local pre = nc.notes[#nc.notes] or ""
+      assert(pre:find("before GO", 1, true) and pre:find("runner unavailable", 1, true)
+        and pre:find("cop 202 at (40.0,50.0,60.0)", 1, true) and pre:find("cop 303 at (60.0,70.0,80.0)", 1, true),
+        "record all available candidates before sending GO")
+      aiList, game.be.getPlayerVehicle = {}, originalPlayer
+      playerCar.pos = game.vec3(11, 22, 33)
+      events.cnr_release({})
+      local post = nc.notes[#nc.notes] or ""
+      assert(post:find("on cnr_release", 1, true) and post:find("runner 1 at (11.0,22.0,33.0)", 1, true)
+        and post:find("cop unavailable", 1, true), "release snapshots both roles immediately, even before AI readiness")
+    end
+    assert(start("#12 night sight dark / go", nc).poll(nc))
+    local count = #nc.notes
+    events.cnr_release({})
+    assert(#nc.notes == count, "only sample the first release for this GO")
+    nc.state.panel.phase = "running"
+    local ready = start("#12 night sight dark / AI released", nc)
+    assert(not ready.poll(nc), "observation does not bypass readiness")
+    aiList = originalList
+    assert(ready.poll(nc))
+    playerCar.pos = game.vec3(12, 23, 34)
+    local oldPenalty = fakeAi.penalty
+    fakeAi.penalty = function()
+      local row = nc.notes[#nc.notes] or ""
+      assert(row:find("AI ready, before freeze", 1, true) and row:find("runner 1 at (12.0,23.0,34.0)", 1, true)
+        and row:find("cop 202 at (40.0,50.0,60.0)", 1, true), "sample the ready vehicles before freezing the cop")
+    end
+    start("#12 night sight dark / freeze AI", nc)
+    fakeAi.penalty = oldPenalty
+    assert(nc.state.frozenAI[copCar.getID()] == "cop", "freeze follows the release and readiness samples")
+  end
   local function nightCtx()
     local nc = newCtx()
     nc.state.frozenAI = {}
@@ -1065,7 +1131,9 @@ do
   assert(releasedReading.poll(c) and #playerCar.commands == 0, "practice setup does not overwrite the original reading")
   assert(before("#12 night sight dark", "place at dark spot, lamps off", "measure night ranges"),
     "the runner is placed right after release, before the slow measurement, so the game keeps the move")
+  playerCar.pos, copCar.pos = game.vec3(10, 20, 30), game.vec3(40, 50, 60)
   start("#12 night sight dark / place at dark spot, lamps off", c)
+  assert(teleports[#teleports].via == "cluster", "dark-road placement must preserve runner physics across frames")
   local dk = spots.nightDark
   assert(near(playerCar.pos.x, dk.x) and near(playerCar.pos.y, dk.y), "runner placed at the dark spot first")
   start("#12 night sight dark / measure night ranges", c)
@@ -1080,6 +1148,51 @@ do
   assert(near(copCar.pos.x, dk.x + dk.dx / dn * 125), "cop stands along the heading")
   assert(near(teleports[#teleports].rot.x, -dk.dx / dn) and near(teleports[#teleports].rot.y, -dk.dy / dn), "cop faces the runner")
   assert(playerCar.commands[1] == "electrics.setLightsState(0)", "lamps off in the dark")
+  do
+    local function snapshot(stage, runner, cop)
+      for _, row in ipairs(c.notes) do
+        if row:find(stage, 1, true) and row:find(runner, 1, true) and row:find(cop, 1, true) then return row end
+      end
+      error("missing positions of both cars at " .. stage)
+    end
+    local runnerStart, copStart = "runner 1 at (10.0,20.0,30.0)", "cop 202 at (40.0,50.0,60.0)"
+    local runnerRoad, copRoad = "runner 1 at (-305.4,173.8,90.8)", "cop 202 at (-396.7,88.5,90.8)"
+    snapshot("after freeze, before runner placement", runnerStart, copStart)
+    snapshot("after runner placement", runnerRoad, copStart)
+    snapshot("before cop placement", runnerRoad, copStart)
+    snapshot("after cop placement", runnerRoad, copRoad)
+    local settleCtx = newCtx()
+    settleCtx.state.night, settleCtx.state.placed, settleCtx.state.placedTargets = c.state.night, c.state.placed, c.state.placedTargets
+    settleCtx.note = c.note
+    local darkSettle = start("#12 night sight dark / settle at dark spot", settleCtx)
+    assert(not darkSettle.poll(settleCtx))
+    local held = playerCar.pos
+    playerCar.pos, settleCtx.t = game.vec3(held.x + 5.1, held.y, held.z), 1
+    local ok, err = pcall(darkSettle.poll, settleCtx)
+    assert(not ok and tostring(err):find("placement did not hold", 1, true), "5.1 m drift fails the dark leg")
+    local row = snapshot("at settle", "runner 1 at (-300.3,173.8,90.8)", copRoad)
+    assert(row:find("target (-305.4,173.8,90.8) off 5.1 m", 1, true)
+      and row:find("target (-396.7,88.5,90.8) off 0.0 m", 1, true), "compare both cars before reporting the failure")
+    playerCar.pos = held
+    local tc = newCtx()
+    tc.state.night, tc.state.placed, tc.state.placedTargets = c.state.night, c.state.placed, c.state.placedTargets
+    tc.state.round = true
+    local timeoutStep = start("#12 night sight dark / settle at dark spot", tc)
+    cars[202], tc.t = nil, timeoutStep.timeout
+    assert(not timeoutStep.poll(tc), "a missing cop cannot settle")
+    local stopped
+    tc.send = function(_, payload)
+      if payload.text == "stop" then
+        stopped = true
+        local row = tc.notes[#tc.notes] or ""
+        assert(row:find("at settle timeout", 1, true) and row:find(runnerRoad, 1, true)
+          and row:find("cop 202 at missing", 1, true), "record both cars before timeout cleanup stops the round")
+      end
+    end
+    timeoutStep.onTimeout(tc)
+    assert(stopped and not tc.state.round and tc.state.failedStep == timeoutStep.name, "timeout still cleans up and fails the leg")
+    cars[202] = copCar
+  end
   c.state.sightRows = {}
   local off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.t = 4

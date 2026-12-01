@@ -1,3 +1,19 @@
+ifneq ($(origin SHA),undefined)
+override export SHA := $(value SHA)
+endif
+ifneq ($(origin PLAYTEST),undefined)
+override export PLAYTEST := $(value PLAYTEST)
+endif
+ifneq ($(origin ARCADE_BASE),undefined)
+override export ARCADE_BASE := $(value ARCADE_BASE)
+endif
+ifneq ($(origin BEAMNG_USER),undefined)
+override export BEAMNG_USER := $(value BEAMNG_USER)
+endif
+ifneq ($(origin PLAYTEST_KEEP),undefined)
+override export PLAYTEST_KEEP := $(value PLAYTEST_KEEP)
+endif
+
 LUA := $(shell command -v lua5.3 2>/dev/null || command -v lua)
 SERVER := .testserver
 ARCHIVE_EPOCH := 315532800
@@ -32,6 +48,7 @@ vuecheck:
 	cd tools/vuecheck && $(if $(CI),npm ci,npm install) --silent --no-audit --no-fund && node check.mjs ../../client/ui
 	cd tools/vuecheck && node --experimental-vm-modules hud-settings.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules panel-tabs.test.mjs
+	node --test tools/vuecheck/icons.test.mjs
 
 package: clean
 	mkdir -p dist/Client dist/Server dist/release dist/stage
@@ -71,12 +88,6 @@ version:
 	./scripts/version.sh "$$RELEASE_VERSION"
 
 .PHONY: start start-test stop server-log game game-stop playtest clients-stop
-ifneq ($(origin SHA),undefined)
-start start-test: export SHA := $(value SHA)
-endif
-start start-test: export PLAYTEST := $(value PLAYTEST)
-start start-test: export ARCADE_BASE := $(value ARCADE_BASE)
-start start-test: export BEAMNG_USER := $(value BEAMNG_USER)
 start start-test stop:
 	./scripts/server $@
 
@@ -84,13 +95,49 @@ server-log:
 	./scripts/server log
 
 NEED_BASE = [ -n "$$ARCADE_BASE" ] || { echo '$@ requires ARCADE_BASE pointing to a trusted arcade-base checkout.' >&2; exit 1; }
-SERVER_PORT = port=$$(sed -n 's/^[[:space:]]*Port[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*$$/\1/p' .testserver/ServerConfig.toml 2>/dev/null | head -n 1); [ -n "$$port" ] || { echo '$@ could not read Port from .testserver/ServerConfig.toml; run make start-test first.' >&2; exit 1; }
+define SERVER_PORT
+port=$$(awk '\
+  function unsupported_quotes(line, i, character, quote) { \
+    for (i = 1; i <= length(line); i++) { \
+      character = substr(line, i, 1); \
+      if (quote != "") { \
+        if (quote == "\"" && character == "\\") i++; \
+        else if (character == quote) quote = ""; \
+      } else if (character == "#") { \
+        break; \
+      } else if (character == "\"" || character == "\047") { \
+        if (substr(line, i, 3) == character character character) return 1; \
+        quote = character; \
+      } \
+    } \
+    return quote != ""; \
+  } \
+  /^[[:space:]]*(#|$$)/ { next } \
+  unsupported_quotes($$0) { unsupported = 1; next } \
+  /^[[:space:]]*\[/ { \
+    if ($$0 !~ /^[[:space:]]*\[[[:space:]]*[[:alnum:]_.-]+[[:space:]]*\][[:space:]]*(#.*)?$$/) { unsupported = 1; next } \
+    section = $$0; sub(/^[[:space:]]*\[[[:space:]]*/, "", section); sub(/[[:space:]]*\].*$$/, "", section); \
+    if (section ~ /^General(\.|$$)/) has_general = 1; \
+    next; \
+  } \
+  section == "" && /^[[:space:]]*(General|"General"|\047General\047)[[:space:]]*[.=]/ { unsupported = 1; next } \
+  (section == "" || section == "General") && /^[[:space:]]*(Port|"Port"|\047Port\047)[[:space:]]*[.=]/ { \
+    count[section]++; \
+    if ($$0 ~ /^[[:space:]]*Port[[:space:]]*=[[:space:]]*[1-9][0-9]*[[:space:]]*(#.*)?$$/) { \
+      value = $$0; sub(/^[^=]*=[[:space:]]*/, "", value); sub(/[[:space:]#].*$$/, "", value); \
+      if (value + 0 <= 65535) ports[section] = value; \
+    } \
+  } \
+  END { \
+    section = has_general ? "General" : ""; \
+    if (unsupported || count[section] != 1 || !(section in ports)) exit 1; \
+    print ports[section]; \
+  }' .testserver/ServerConfig.toml 2>/dev/null) || { \
+  echo '$@ requires a plain decimal Port (1–65535) in [General], or at the top level if [General] is absent, in .testserver/ServerConfig.toml. Use simple table headers and single-line strings.' >&2; exit 1; \
+}
+endef
 
-game playtest game-stop clients-stop: override export ARCADE_BASE := $(value ARCADE_BASE)
 playtest: override export SUITE := $(value SUITE)
-ifneq ($(origin SHA),undefined)
-playtest: override export SHA := $(value SHA)
-endif
 
 game:
 	@$(NEED_BASE); \

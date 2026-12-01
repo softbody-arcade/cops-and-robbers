@@ -272,6 +272,7 @@ function M.new(ctx)
     end
     self.pendingAISetup = nil
     self.aiSpawnsLeft = payload.aiOnly and #payload.ai or 0
+    payload.instanceFloor = self.connectionSerial[pid]
     send(pid, "cnr_setupAI", payload)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
   end
@@ -1316,7 +1317,7 @@ function M.new(ctx)
       if not car or car.instance ~= d.instance then return end
       local owned = cars:vehicles(pid)
       if owned[car.vid] then current:aiSightReport(now(), pid, d.aiId, d.seen) end
-    elseif cars:confirmedVid(pid) then
+    elseif cars:confirmedVid(pid) and d.runnerInstance == cars:instance(current.runnerId) then
       current:sightReport(now(), pid, d.seen)
     end
   end
