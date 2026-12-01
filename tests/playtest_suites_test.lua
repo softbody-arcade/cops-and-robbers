@@ -742,6 +742,51 @@ do
   step("#12 daylight sight / freeze AI").enter(gridCtx)
   assert(#teleports == before + 1 and teleports[#teleports].obj == runnerCar, "the old freeze step still runs on another level")
   steps.cleanup(gridCtx)
+  do
+    local savedProbe, savedDecode = game.cnrCopSightProbe, game.jsonDecode
+    game._G, game.log = game, function() end
+    game.extensions = {isExtensionLoaded = function() return game.cnrCopSightProbe ~= nil end, load = function() end}
+    local observations = {
+      lit = {range = 180, street = 1, lamps = false},
+      dark = {range = 100, street = 0, lamps = false},
+      low = {range = 150, street = 0, lamps = true},
+    }
+    game.jsonDecode = function(data) return observations[data] end
+    for _, scenario in ipairs({"available", "partial", "silent", "trace failed", "missing"}) do
+      local rc = newCtx()
+      local toast
+      rc.toast = function(message) toast = message end
+      game.cnrCopSightProbe = scenario ~= "missing" and {trace = function()
+        if scenario == "trace failed" then error("probe incompatible") end
+      end} or nil
+      start("#12 night sight / record night sight lines", rc)
+      start("#12 night sight / sample night ranges", rc)
+      fakeGame.sendServer("cnr_sight", {aiId = 2, seen = true})
+      game.log("I", "cnrCopSightProbe", "observation invalid")
+      if scenario == "available" or scenario == "partial" then
+        game.log("I", "cnrCopSightProbe", "observation dark")
+      end
+      if scenario == "available" then
+        game.log("I", "cnrCopSightProbe", "observation lit")
+        game.log("I", "cnrCopSightProbe", "observation low")
+      end
+      start("#12 night sight / show captured lines", rc)
+      local question = step("#12 night sight / night ranges").question
+      assert(rc.state.sightRows[1] == "cnr_sight cop 2: runner in sight" and #rc.state.sightRows == 1, "range rows do not replace transitions")
+      if scenario == "available" then
+        for _, reading in ipairs({"100 m", "150 m", "180 m"}) do
+          assert(question:find(reading, 1, true) and toast:find(reading, 1, true), "show the measured range in the prompt and toast: " .. reading)
+        end
+      else
+        assert(question:find("unavailable", 1, true) and question:find("Skip", 1, true), "incomplete readings are reported honestly")
+        if scenario == "partial" then assert(question:find("100 m", 1, true), "show the partial reading") end
+      end
+      steps.cleanup(rc, true)
+    end
+    game.cnrCopSightProbe, game.jsonDecode = savedProbe, savedDecode
+    game.extensions, game.log = nil, nil
+    sentToServer = {}
+  end
   teleports = {}
   level = "/levels/west_coast_usa/info.json"
 
@@ -926,7 +971,23 @@ do
     playerCar.commands, copCar.commands = {}, {}
     return nc
   end
+  local function saveLamps(group, ctx, initial, beforePractice)
+    local stepName = group .. " / save headlights" .. (beforePractice and " before practice" or "")
+    local reading = start(stepName, ctx)
+    assert(not reading.poll(ctx), "wait for a fresh vehicle reading")
+    local command = table.remove(playerCar.commands)
+    local vehicleEnv = {
+      electrics = {values = {lights_state = initial}},
+      obj = {queueGameEngineLua = function(_, reply) assert(load(reply, nil, "t", game))() end},
+    }
+    assert(load(command, nil, "t", vehicleEnv))()
+    assert(reading.poll(ctx), "the vehicle replied with its lamp setting")
+  end
+
   c = nightCtx()
+  saveLamps("#12 night sight dark", c, 2, true)
+  local releasedReading = start("#12 night sight dark / save headlights", c)
+  assert(releasedReading.poll(c) and #playerCar.commands == 0, "practice setup does not overwrite the original reading")
   assert(before("#12 night sight dark", "place at dark spot, lamps off", "measure night ranges"),
     "the runner is placed right after release, before the slow measurement, so the game keeps the move")
   start("#12 night sight dark / place at dark spot, lamps off", c)
@@ -974,6 +1035,10 @@ do
   assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == false, "no sight within five seconds fails")
   start("#12 night sight dark / lamps off", c)
   assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off at the end of the dark round")
+  c.state.panel.phase = "idle"
+  assert(start("#12 night sight dark / back to idle after stop", c).poll(c), "complete the dark round")
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(2)", "restore the original high beams")
+  saveLamps("#12 night sight lit", c, 1)
   assert(step("#12 night sight lit / pick the cop").active(c), "the lit round runs when a distance exists")
   start("#12 night sight lit / pick the cop", c)
   assert(c.state.night.copId == 2 and c.state.night.copVehicleId == 202, "the lit round picks the cop again")
@@ -1005,6 +1070,19 @@ do
   c.t = c.t + 1
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == nil and c.skips["lit, lamps off: cop in sight"],
     "a cop that never lost sight makes the lit check a skip, not a pass")
+
+  litStep.onTimeout(c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(1)", "timeout restores the original low beams")
+  local count = #playerCar.commands
+  steps.cleanup(c)
+  assert(#playerCar.commands == count, "cleanup does not restore again")
+
+  c = nightCtx()
+  saveLamps("#12 night sight dark", c, 0)
+  start("#12 night sight dark / place at dark spot, lamps off", c)
+  start("#12 night sight dark / lamps on in the dark", c)
+  steps.cleanup(c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "stopping with low beams on restores the original off state")
 
   c = nightCtx()
   lampBonus = 0
@@ -1095,6 +1173,7 @@ do
     for _, name in ipairs(wanted[suite]) do assert(set[name], suite .. " is missing " .. name) end
   end
 
+  game._G = nil
   for key, value in pairs(savedGame) do game[key] = value end
   game.getMissionFilename = nil
   for _, key in ipairs({"require", "be", "spawn", "castRayStatic", "quatFromDir", "getMissionFilename", "arcade", "core_vehicles", "core_trailerRespawn"}) do

@@ -72,6 +72,21 @@ local function cleanup(ctx, continuing)
     local car = be:getObjectByID(id)
     if car then car:queueLuaCommand('input.event("throttle", 0, 2)') end
   end)
+  undo("nightHeadlightReader", function(reader)
+    if _G.cnrNightHeadlightReading == reader.callback then
+      _G.cnrNightHeadlightReading = reader.previous
+    end
+  end)
+  undo("nightHeadlights", function(saved)
+    for id, entry in pairs(saved) do
+      local car = be:getObjectByID(id)
+      if entry.lights ~= nil and car == entry.car then
+        car:queueLuaCommand("electrics.setLightsState(" .. entry.lights .. ")")
+      end
+      saved[id] = nil
+    end
+  end)
+  s.nightRanges = nil
   undo("originalLog", function(fn) _G.log = fn end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
@@ -270,6 +285,24 @@ local function checkPose(ctx, name, car, saved)
     string.format("%s (expected %s), %.3f m, %.2f degrees", current.model, saved.model, distance, angle))
 end
 
+local function receiveNightRange(ranges, message)
+  local json = type(message) == "string" and message:match("^observation%s+(.+)$")
+  if not json then return end
+  local ok, row = pcall(jsonDecode, json)
+  if not ok or type(row) ~= "table" or type(row.lamps) ~= "boolean"
+      or type(row.street) ~= "number" or not (row.street >= 0 and row.street < math.huge)
+      or type(row.range) ~= "number"
+      or not (row.range >= 0 and row.range < math.huge) then return end
+  if row.street > 0 and row.lamps then return end
+  local key = row.street > 0 and "lit" or (row.lamps and "lamps" or "dark")
+  local sample = ranges[key]
+  if sample then
+    sample.min, sample.max = math.min(sample.min, row.range), math.max(sample.max, row.range)
+  else
+    ranges[key] = {min = row.range, max = row.range}
+  end
+end
+
 local function captureSight(ctx)
   local s = ctx.state
   s.originalLog = _G.log
@@ -278,7 +311,9 @@ local function captureSight(ctx)
   s.sightTime, s.lastRangeAt, s.sightRows = ctx.t, nil, {}
   _G.log = function(level, tag, message, ...)
     original(level, tag, message, ...)
-    if tag == "cnrCopSightProbe" and (not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2) then
+    if tag ~= "cnrCopSightProbe" then return end
+    if s.nightRanges then receiveNightRange(s.nightRanges, message) end
+    if not s.lastRangeAt or s.sightTime - s.lastRangeAt >= 2 then
       s.lastRangeAt = s.sightTime
       note(tag .. " " .. tostring(message))
     end
@@ -304,7 +339,8 @@ local function captureSight(ctx)
   s.hasSightProbe = cnrCopSightProbe ~= nil
   if s.hasSightProbe then
     s.probeLoaded = not alreadyLoaded
-    cnrCopSightProbe.trace()
+    local ok, err = pcall(cnrCopSightProbe.trace)
+    if not ok then ctx.note("Optional cnrCopSightProbe could not trace: " .. tostring(err)) end
   else
     ctx.note("Optional cnrCopSightProbe unavailable. Recording cnr_sight transitions.")
   end
@@ -1305,7 +1341,38 @@ return function(helpers, areas)
   areas_.night = function()
     group = "#12 night sight"
     settings({weather = "clear", timeOfDay = "night", sightMaxMeters = SIGHT_MAX, dayLength = "off", helicopter = false, weatherChanges = false})
+    local function saveHeadlights(label)
+      poll(label, 5, "Reading your vehicle's current headlight state before changing it.", function(ctx)
+        local car = be:getPlayerVehicle(0)
+        if not car then return true end
+        local saved = ctx.state.nightHeadlights and ctx.state.nightHeadlights[car:getID()]
+        return saved and saved.car == car and saved.lights ~= nil
+      end, function(ctx)
+        local car = be:getPlayerVehicle(0)
+        if not car then return end
+        local s, id = ctx.state, car:getID()
+        s.nightHeadlights = s.nightHeadlights or {}
+        local saved = s.nightHeadlights[id]
+        if saved and saved.car == car then return end
+        saved = {car = car}
+        s.nightHeadlights[id] = saved
+        local token = tostring(saved)
+        local previous, reader = _G.cnrNightHeadlightReading, s.nightHeadlightReader
+        if reader and previous == reader.callback then previous = reader.previous end
+        local function receive(reply, lights)
+          if reply ~= token then return end
+          if lights == 0 or lights == 1 or lights == 2 then saved.lights = lights end
+        end
+        s.nightHeadlightReader = {callback = receive, previous = previous}
+        _G.cnrNightHeadlightReading = receive
+        car:queueLuaCommand(string.format(
+          "local lights = electrics.values.lights_state " ..
+            "if lights == 0 or lights == 1 or lights == 2 then obj:queueGameEngineLua(%q .. lights .. ') end') end",
+          string.format("if cnrNightHeadlightReading then cnrNightHeadlightReading(%q, ", token)))
+      end)
+    end
     local function nightRound(fn)
+      saveHeadlights("save headlights before practice")
       practice("runner", false)
       run("record night sight lines", "Starting the night sight recording before GO, so every sight change is captured.", captureSight)
       go()
@@ -1316,30 +1383,41 @@ return function(helpers, areas)
         assert(#cops > 0, "AI cops missing")
         freezeAI(ctx, cops)
       end)
+      saveHeadlights("save headlights")
       fn()
       run("unfreeze AI", "Returning the AI cops to normal control.", unfreezeAI)
       finishRound("stop")
     end
     when(noSpots, function()
       nightRound(function()
-          ask("sample night ranges", "Cross from a working streetlight into darkness and toggle low beam. Press Pass when you have driven both sections.", "Drive through streetlight and darkness with low beam toggled, then press Pass within five minutes.")
-          local nightPrompt = helpers.ask(group .. " / night ranges",
-            "Compare the night ranges in the toast and playtest notes. Did the range shrink outside the streetlight and grow with low beam on?", 300)
-          run("show captured lines", "Showing the recorded night sight lines.", function(ctx)
-            local rows = ctx.state.sightRows
-            local text = "Night sight before comparison: " .. (#rows > 0 and table.concat(rows, "\n") or "no sight or probe lines received")
-            ctx.note(text)
-            local shown = {}
-            for i = math.max(1, #rows - 9), #rows do shown[#shown + 1] = rows[i] end
-            ctx.toast("Night sight, last " .. #shown .. " of " .. #rows .. " lines (all in the playtest notes): "
-              .. (#shown > 0 and table.concat(shown, "\n") or "none"), 30)
-            if not ctx.state.hasSightProbe then
-              nightPrompt.question = "The optional cnrCopSightProbe is missing. Review the sight transitions in the toast or playtest notes and press Skip if you cannot compare numeric ranges."
-            end
-          end)
-          nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
-          add(nightPrompt, true)
-          end)
+        local sample = helpers.ask(group .. " / sample night ranges",
+          "Sample with lamps off under a streetlight, then in darkness with lamps off and with low beams on. Press Pass after sampling all three.", 300)
+        sample.description = "Drive through the lit and dark areas with the requested lamp states, then press Pass within five minutes."
+        sample.enter = function(ctx) ctx.state.nightRanges = {} end
+        add(sample, true)
+        local unavailable = "Press Skip when numeric readings are unavailable."
+        local nightPrompt = helpers.ask(group .. " / night ranges", unavailable, 300)
+        run("show captured lines", "Showing the recorded night sight ranges.", function(ctx)
+          local s = ctx.state
+          local ranges = s.nightRanges or {}
+          s.nightRanges = nil
+          local function fmt(key)
+            local range = ranges[key]
+            if not range then return "unavailable" end
+            if range.min == range.max then return string.format("%.0f m", range.min) end
+            return string.format("%.0f–%.0f m", range.min, range.max)
+          end
+          local summary = string.format("Streetlight, lamps off: %s. Dark, lamps off: %s. Dark, lamps on: %s.",
+            fmt("lit"), fmt("dark"), fmt("lamps"))
+          if not s.hasSightProbe then summary = "Optional cnrCopSightProbe missing. " .. summary end
+          nightPrompt.question = summary .. "\n" .. (ranges.lit and ranges.dark and ranges.lamps
+            and "Did the range shrink outside the streetlight and grow with low beam on?" or unavailable)
+          ctx.note(nightPrompt.question)
+          ctx.toast(nightPrompt.question, 30)
+        end)
+        nightPrompt.description = "Compare the recorded night sight ranges and answer within five minutes, or skip if ranges are unavailable."
+        add(nightPrompt, true)
+      end)
     end)
     local function pickCop(ctx)
       for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
@@ -1353,8 +1431,11 @@ return function(helpers, areas)
       placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = spot},
         {obj = assert(be:getObjectByID(night.copVehicleId), "AI cop missing"), spot = spot, ahead = night.distance, reversed = not copFacesAway}})
     end
-    local function lamps(on)
-      assert(be:getPlayerVehicle(0), "player vehicle missing"):queueLuaCommand("electrics.setLightsState(" .. (on and 1 or 0) .. ")")
+    local function lamps(ctx, on)
+      local car = assert(be:getPlayerVehicle(0), "player vehicle missing")
+      local saved = ctx.state.nightHeadlights and ctx.state.nightHeadlights[car:getID()]
+      assert(saved and saved.car == car and saved.lights ~= nil, "headlight state was not saved for this vehicle")
+      car:queueLuaCommand("electrics.setLightsState(" .. (on and 1 or 0) .. ")")
     end
     local function watch(label, description, expectSeen, name)
       poll(label, 8, description, function(ctx)
@@ -1375,7 +1456,7 @@ return function(helpers, areas)
       nightRound(function()
         run("place at dark spot, lamps off", "Placing you in the dark with your lamps off, right after release so the game keeps the move.", function(ctx)
           placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = currentSpots().nightDark}})
-          lamps(false)
+          lamps(ctx, false)
         end)
         run("measure night ranges", "Computing how far a cop sees in the dark and under a streetlight, and choosing a cop distance.", function(ctx)
           local s, spots = ctx.state, currentSpots()
@@ -1419,9 +1500,9 @@ return function(helpers, areas)
           settle("settle at dark spot")
           waitSightOut("wait until the cop lost sight", nightCop)
           watch("dark, lamps off: cop must not see", "Watching for five seconds that the cop does not see you in the dark with your lamps off.", false, "dark, lamps off: cop out of sight")
-          run("lamps on in the dark", "Switching your lamps on.", function() lamps(true) end)
+          run("lamps on in the dark", "Switching your lamps on.", function(ctx) lamps(ctx, true) end)
           watch("dark, lamps on: cop must see", "Waiting up to five seconds for the cop to see you with your lamps on.", true, "dark, lamps on: cop in sight")
-          run("lamps off", "Switching your lamps off again.", function() lamps(false) end)
+          run("lamps off", "Switching your lamps off again.", function(ctx) lamps(ctx, false) end)
         end)
       end)
     end)
@@ -1434,7 +1515,7 @@ return function(helpers, areas)
         end)
         run("place at lit spot, lamps off", "Placing you under the street lamp with your lamps off and the frozen cop facing away from you, right after release.", function(ctx)
           placeNight(ctx, "nightLit", true)
-          lamps(false)
+          lamps(ctx, false)
         end)
         settle("settle at lit spot")
         waitSightOut("wait until the cop lost sight", nightCop)
