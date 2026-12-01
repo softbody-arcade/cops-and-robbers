@@ -1363,7 +1363,8 @@ return function(helpers, release)
     local switching = settings.getValue("trafficEnableSwitching") == true
     local c = g.c3a
     if switching and not c.spawnAttempted then
-      if g.c1.endAt and ctx.t - g.c1.endAt < LATE_TRAFFIC_CLEANUP_SECONDS then return end
+      local previousEnd = g.c1.endAt or g.c1.registrationClosed
+      if previousEnd and ctx.t - previousEnd < LATE_TRAFFIC_CLEANUP_SECONDS then return end
       c.spawnAttempted = true
       local ok, result = false, "gameplay_traffic.spawnTraffic is unavailable"
       if type(gt) == "table" and type(gt.spawnTraffic) == "function" then

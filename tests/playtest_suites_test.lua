@@ -1756,12 +1756,23 @@ do
   assert(#ctx.checks == 0, "entering lobby traffic only establishes the practice precondition")
 end
 
-do
+for _, earlyEnd in ipairs({true, false}) do
   local world = gapWorld(nil)
   local suite, ctx = newRun(world)
   local step = gapStep(suite, "check 3a / switch into a traffic car")
   world.seat, world.switching, world.lobbySpawnId = 10, true, 50
-  ctx.state.gap.c1.endAt = 60
+  if earlyEnd then
+    ctx.state.panel = {phase = "idle"}
+    local practice = gapStep(suite, "check 1 / practice as runner")
+    practice.enter(ctx)
+    practice.poll(ctx)
+    ctx.t = 60
+    ctx.emit("cnr_roundEnd", {})
+    gapStep(suite, "check 1 / end round").enter(ctx)
+    assert(ctx.state.gap.c1.endAt == nil and ctx.state.gap.c1.registrationClosed == 60)
+  else
+    ctx.state.gap.c1.endAt = 60
+  end
   step.enter(ctx)
   ctx.t = 65
   assert(not step.poll(ctx) and not world.spawns and #ctx.inputs == 0,
