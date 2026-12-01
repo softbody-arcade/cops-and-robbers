@@ -35,6 +35,60 @@ inside `Resources/Server/CopsAndRobbers/`.
 
 For a five-second lightning test, choose **Night** and **Thunderstorm** in the Sky settings. Under **More settings → Sky**, turn **Weather changes** off and set **Minimum strike interval** and **Maximum strike interval** to **5 s**. Turn **Lightning flashes** on in your player settings, then start a round and press **GO**. The first strike comes five seconds after the runner countdown starts, with another every five seconds. Watch the flashes outdoors. Thunder takes longer to arrive from distant strikes.
 
+## Editing gas stations
+
+Use the Map tab to add or remove a station while BeamMP is running. To edit
+`data/stations/<map>.json` in place, stop the server first, save and close the
+file in your editor, then restart the server to load your changes. Discovery
+and panel saves can replace the file while the server is running.
+
+On Windows, discovery uses Windows PowerShell to generate the request ID.
+If PowerShell is unavailable, the server cannot request stations, even for
+the current session. Station saves also use PowerShell and its built-in C# compiler.
+The server creates a new file beside the map file and checks its owner, group
+and access rules against the displaced file before writing any bytes. If they
+differ, or the original is encrypted, read-only or a reparse point, it skips
+the save. A competing primary keeps its name during publication and rollback.
+BeamMP's copy uses the C++ filesystem library. On MSVC the underlying
+Windows call omits the original security descriptor.
+[BeamMP implementation](https://github.com/BeamMP/BeamMP-Server/blob/v3.9.3/src/LuaAPI.cpp#L558-L566)
+· [MSVC implementation](https://github.com/microsoft/STL/blob/main/stl/src/filesystem.cpp)
+· [Microsoft CopyFile2 documentation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfile2).
+
+On Linux, install GNU coreutils, `getfacl` from the `acl` package, and Python 3
+with `ctypes`. Station saves use Linux `renameat2` with `RENAME_NOREPLACE` to
+move the original and restore it during rollback. The C library and station
+filesystem must support that operation. Give
+BeamMP permission to create and remove a temporary directory beside the map
+file. The server checks the station file before moving it. If it is a symbolic
+link or has an extended POSIX ACL, special mode bits, or ownership that a new
+file would change, the server leaves it in place.
+It also skips saves in directories with a default ACL or when it cannot read
+the access information. You can maintain those station files while BeamMP is
+stopped.
+
+Automatic discovery needs a client that echoes the server's discovery request
+ID. Update the client ZIP along with the server plugin. An older client can
+still play, and its untagged station report leaves the map file untouched.
+
+If discovery replaces malformed station data, it saves the original bytes
+beside the map file as `<map>.json.corrupt-<timestamp>`. If the log reports
+an interrupted station save, stop the server before inspecting the files it
+names. Keep a copy of each version. During a replacement,
+`<map>.json.station-save-original` holds the displaced file. Compare it, if
+present, with the map file and `<map>.json.station-save`. The latter can be
+partial if the initial staging copy was interrupted. After a restart, verify
+its JSON and station list before using it. Restore the version you want before
+clearing the recovery files and restarting.
+
+Player colour saves in `data/colors.json` use the same host tools and file
+protection checks. When a player saves a colour and the file is malformed,
+the log names the byte-for-byte backup beside it. If the file changes during
+the save, the player receives an error. Check the server log before retrying.
+If it reports a `pending file save`, stop the server, keep copies of the files
+named in the diagnostic, and restore the intended `colors.json` before clearing
+the recovery files. The player can retry after the server restarts.
+
 ## Traffic
 
 Traffic is off by default ([settings](CONFIG.md)). Set `trafficPerPlayer` above zero to spawn that many AI cars around each player during a round.

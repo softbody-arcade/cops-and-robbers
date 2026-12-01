@@ -6,6 +6,8 @@ ARCHIVE_EPOCH := 315532800
 
 test:
 	$(LUA) tests/run.lua tests/test_*.lua
+	for file in tests/test_*.lua; do set -- "$$file" "$$@"; done; \
+		$(LUA) tests/run.lua "$$@"
 	$(LUA) tests/playtest_suites_test.lua
 	python3 -I tests/privacy_check_test.py
 	bash tests/board_test.sh

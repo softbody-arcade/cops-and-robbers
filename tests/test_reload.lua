@@ -129,7 +129,7 @@ test("a malformed station list on disk leaves the plugin ready to discover stati
   env.reload()
   env.call("onPlayerJoin", 1)
   assertEq(env.lastSent("cnr_requestStations").pid, 1)
-  env.call("cnr_stations", 1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3}]}')
+  env.stationReply(1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3}]}')
   env.call("cnr_panel", 1, '{"action":"stations"}')
   assertEq(decodeJson(env.lastSent("cnr_stationList").data).stations[1].x, 1)
   env.cleanup()

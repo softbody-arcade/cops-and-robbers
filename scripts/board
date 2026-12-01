@@ -9,6 +9,7 @@ usage() {
   echo 'Usage: board list [--all] [lane] | waiting [--all] | show N | new TYPE [PRIORITY [EFFORT]] TITLE [--body-file F] | triage N TYPE PRIORITY [EFFORT] | effort N High|Medium|Low | priority N Urgent|High|Medium|Low | start N design|build | move N LANE [--staged SHA] | result N pass|fail|defer [--checks-file F] | release [vX.Y.Z] [--dry-run] | check | parent N PARENT | unparent N | milestone N x.y.z|none | block|unblock N --by M | decide N --file F | labels'
   echo 'Quote multiword titles. Triage moves Inbox cards to Backlog and updates fields in place in other lanes except Done. Omitted effort keeps its value or defaults to Medium.'
   echo 'Start work from Next with start. Move from Design to Build after plan approval or from Review or Playtest to Build for rework. To rework merged work in Accepted, reopen the issue: the board returns it to Inbox for triage.'
+  echo 'Park an open Backlog, Next, Design, Build or Review card with move N blocked --file QUESTION. After the decision, use move N PREVIOUS-LANE to restore it.'
   echo 'Stage or re-stage a work card with move N playtest --staged SHA using the full local commit SHA of its linked open PR.'
   echo 'Move an In-game check from Inbox, Backlog or Next to Playtest after setting priority. Move it from Playtest to Backlog to defer testing.'
   echo 'Closed issues enter Accepted. Only release can move eligible cards to Done. Board refuses move N done. Release archives closed Done cards after 14 days without updates. Use --dry-run to preview changes.'
@@ -50,7 +51,7 @@ kind() {
 priority() { [[ $1 =~ ^(Urgent|High|Medium|Low)$ ]] || bad "Invalid priority: $1"; }
 effort() { [[ $1 =~ ^(High|Medium|Low)$ ]] || bad "Invalid effort: $1"; }
 file() { [[ -f $1 && -r $1 ]] || bad "Cannot read $1"; }
-lanes=(Inbox Backlog Next Design Build Review Playtest Accepted Done)
+lanes=(Inbox Backlog Next Design Build Review Playtest Blocked Accepted Done)
 lane_name() {
   local x
   for x in "${lanes[@]}"; do
@@ -203,6 +204,73 @@ comment_once() {
     "$1" comment "$target" --body "$body"
   fi
 }
+parking_history() {
+  gh api graphql --paginate -f owner="${repo%/*}" -f name="${repo#*/}" -F issue="$n" \
+    -f query='query parkingHistory($owner:String!,$name:String!,$issue:Int!,$endCursor:String){
+      repository(owner:$owner,name:$name){issue(number:$issue){
+        timelineItems(first:100,after:$endCursor,itemTypes:[PROJECT_V2_ITEM_STATUS_CHANGED_EVENT,ADDED_TO_PROJECT_V2_EVENT,REMOVED_FROM_PROJECT_V2_EVENT]){
+          pageInfo{hasNextPage endCursor} nodes{
+            ... on ProjectV2ItemStatusChangedEvent{id previousStatus status project{url}}
+            ... on AddedToProjectV2Event{id project{url}}
+            ... on RemovedFromProjectV2Event{id project{url}}
+          }}}}}' |
+    jq -sr --arg org "$owner" --arg num "$project_number" '
+      [.[] | .data.repository.issue.timelineItems.nodes[] |
+       select((.project.url // "" | ascii_downcase) as $url |
+         (["https://github.com/orgs/","https://github.com/users/"] |
+          any(.[]; . + ($org|ascii_downcase) + "/projects/" + $num == $url)))] |
+      last | [(.id // "-"),(.status // "-"),(.previousStatus // "-")] | join("|")'
+}
+parking_snapshot() {
+  load
+  [[ $lane != - ]] || refuse "Issue #$n has no board status"
+  history=$(parking_history)
+  IFS='|' read -r event status previous <<< "$history"
+  [[ $state == OPEN ]] || refuse 'Cannot move a closed card through Blocked'
+  [[ -z $assigned || $assigned == - || ,$assigned, == *,"$me",* ]] || refuse "Already assigned to $assigned"
+  [[ $status == "$lane" || $status == - ]] || refuse 'Board state changed; reconcile before retrying'
+}
+blocked_move() {
+  local dest=$1 history event status previous me question marker recorded snapshot original=$lane
+  me=$(gh api user --jq .login)
+  parking_snapshot
+  [[ $lane == "$original" ]] || refuse 'Board state changed; reconcile before retrying'
+  snapshot="$lane|$history|$assigned|$blockers|$type|$field|$size"
+  if [[ $lane == Blocked ]]; then
+    if [[ $dest == Blocked ]]; then
+      [[ $# == 1 || ( $# == 3 && $2 == --file ) ]] || bad 'Expected blocked [--file QUESTION]'
+      echo 'Already Blocked; existing question retained'
+      return
+    fi
+    [[ $# == 1 ]] || bad 'Expected just the return lane'
+    if [[ $dest != Inbox ]]; then
+      [[ $previous =~ ^(Backlog|Next|Design|Build|Review)$ && $status == Blocked ]] ||
+        refuse 'Cannot verify the previous lane; return to Inbox for triage'
+      [[ $dest == "$previous" ]] || refuse "Return to the recorded lane ($previous)"
+      classified
+      [[ $dest == Backlog || $blockers == 0 ]] || refuse 'Issue is blocked'
+      if [[ $dest == Next ]]; then ready; fi
+    fi
+  else
+    [[ $lane =~ ^(Backlog|Next|Design|Build|Review)$ ]] || refuse 'Cannot park this lane'
+    [[ $event != - && $status == "$lane" ]] || refuse 'Cannot verify the current lane event'
+    classified
+    [[ $# == 3 && $2 == --file ]] || bad 'Expected blocked --file QUESTION'
+    file "$3"
+    question=$(<"$3")
+    [[ $question =~ [^[:space:]] ]] || bad 'Empty question'
+    marker="<!-- board-source: $event -->"
+    recorded=$(owned_entries "repos/$repo/issues/$n/comments" |
+      jq -sr --arg marker "$marker" 'any(.[]; .body | endswith("\n\n" + $marker))')
+    if [[ $recorded == false ]]; then
+      issue comment "$n" --body "Blocked from $lane"$'\n\n'"$question"$'\n\n'"$marker"
+    fi
+  fi
+  parking_snapshot
+  [[ "$lane|$history|$assigned|$blockers|$type|$field|$size" == "$snapshot" ]] ||
+    refuse 'Board state changed; reconcile before retrying'
+  edit_field Status "$dest"
+}
 find_created() {
   owned_entries "repos/$repo/issues?state=all&per_page=100" |
     jq -r --arg type "$2" --arg marker "$1" '
@@ -319,13 +387,13 @@ case $cmd in
       if [[ $lane == Next && $blockers != 0 ]]; then problem "#$num blocked in Next"; fi
       continue
     fi
-    [[ $cmd != waiting || ( $state == OPEN && ( $lane == Playtest || ,$labels, == *,needs-decision,* ) ) ]] || continue
+    [[ $cmd != waiting || ( $state == OPEN && ( $lane == Playtest || $lane == Blocked || ,$labels, == *,needs-decision,* ) ) ]] || continue
     [[ -z $filter || $filter == "$lane" ]] || continue
     marker=
     [[ $blockers == 0 ]] || marker=' [blocked]'
     if [[ $cmd == waiting && ,$labels, == *,needs-decision,* ]]; then marker+=' [needs-decision]'; fi
     if [[ $cmd == waiting && $lane == Playtest ]]; then marker+=' [awaiting playtest]'; fi
-    case $lane in Inbox|Backlog|Next|Design|Build|Review|Playtest|Accepted|Done) ;; *) lane=Other;; esac
+    case $lane in Inbox|Backlog|Next|Design|Build|Review|Playtest|Blocked|Accepted|Done) ;; *) lane=Other;; esac
     groups[$lane]+="$game#$num $caption | $type | $field | $size | $milestone | ${assigned:--} | ${prs:--}$marker"$'\n'
   done <<< "$rows"
   if [[ $cmd == check ]]; then
@@ -364,6 +432,12 @@ LABELS
   ;;
  parent|unparent|milestone|show|effort|priority|decide|block|unblock|triage|move|start|result)
   n=${1:-}; issue_id "$n" >/dev/null; shift
+  if [[ $cmd != show ]]; then
+    lock_dir=${XDG_STATE_HOME:-$HOME/.local/state}/softbody-arcade/board-locks/$repo
+    mkdir -p -m 700 "$lock_dir"
+    exec 9>"$lock_dir/$n"
+    flock -n 9 || refuse "Another agent is moving #$n"
+  fi
   case $cmd in
    show)
     (($# == 0)) || bad 'Unexpected arguments'
@@ -443,8 +517,14 @@ LABELS
       issue edit "$n" --add-assignee "$me"; edit_field Status "${1^}"
       ;;
      move)
-      [[ $# == 1 || ( $# == 3 && $2 == --staged ) ]] || bad 'Expected lane [--staged SHA]'
+      (($# >= 1)) || bad 'Expected lane'
       dest=$(lane_name "$1")
+      if [[ $dest == Blocked || $lane == Blocked ]]; then
+        shift
+        blocked_move "$dest" "$@"
+        exit 0
+      fi
+      [[ $# == 1 || ( $# == 3 && $2 == --staged ) ]] || bad 'Expected lane [--staged SHA]'
       [[ $dest != Done ]] || refuse 'Use board release to move Accepted cards to Done'
       if [[ $lane == Accepted && $dest == Build ]]; then
         [[ $state != OPEN ]] || refuse "#$n is already open: move it to Inbox with board move $n inbox, then triage it again"

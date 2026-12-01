@@ -14,7 +14,7 @@ call cnr_panel
 0.000 1 cnr_panelReply {"text":"Automatic next round: on"}
 ret
 call cnr_panel
-0.000 2 cnr_requestStations {"map":"west_coast_usa"}
+0.000 2 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 0.000 2 cnr_pickVehicle {"excludedModels":{},"includeMods":false}
 ret
 call cnr_vehiclePicked
