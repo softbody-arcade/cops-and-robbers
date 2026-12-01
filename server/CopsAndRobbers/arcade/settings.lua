@@ -314,22 +314,15 @@ local function publishArchive(stage, prefix, index)
   end
 end
 
-local function createStageDirectory(path)
-  if package.config:sub(1, 1) == "\\" then
-    return windowsPathCommand(path, 'try { $fs = New-Object -ComObject Scripting.FileSystemObject -ErrorAction Stop; '
-      .. '$null = $fs.CreateFolder($path); exit 0 } catch { exit 1 }') == true
-  end
-  return os.execute("mkdir -m 700 " .. posixPath(path) .. " 2>/dev/null") == true
-end
-
 local function archiveStage(path)
   local stagePrefix = path .. ".corrupt-staging"
   local stage, stageIndex = stagePrefix, "1"
   while true do
     if not FS.Exists(stage) then
+      if package.config:sub(1, 1) == "\\" then return stage end
       local directory = stage .. ".d"
-      local ok, created = pcall(createStageDirectory, directory)
-      if ok and created then return directory .. "/copy", directory end
+      local ok, created = pcall(os.execute, "mkdir -m 700 " .. posixPath(directory) .. " 2>/dev/null")
+      if ok and created == true then return directory .. "/copy", directory end
       if not FS.Exists(directory) then return stage end
     end
     stageIndex = nextArchiveIndex(stageIndex)
@@ -340,8 +333,16 @@ end
 local function copyIntoNewStage(path, stage)
   if package.config:sub(1, 1) == "\\" then
     return windowsPathCommand(stage, "$ErrorActionPreference = 'Stop'; "
-      .. 'try { $src = [IO.File]::OpenRead(' .. windowsPathExpression(path) .. '); '
+      .. 'try { $source = [IO.Path]::GetFullPath(' .. windowsPathExpression(path) .. '); '
+      .. '$src = [IO.File]::OpenRead($source); '
       .. '$dst = [IO.File]::Open($path, [IO.FileMode]::CreateNew) } catch { exit 1 }; '
+      .. 'try { $attrs = [IO.File]::GetAttributes($source); '
+      .. "if ($attrs -ne 'Normal' -and $attrs -ne 'Archive') { exit 74 }; "
+      .. '$streams = @(Get-Item -LiteralPath $source -Stream *); '
+      .. "if ($streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA') { exit 74 }; "
+      .. "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'; "
+      .. 'if ($src.GetAccessControl().GetSecurityDescriptorSddlForm($sections) -cne '
+      .. '$dst.GetAccessControl().GetSecurityDescriptorSddlForm($sections)) { exit 74 } } catch { exit 74 }; '
       .. 'try { $src.CopyTo($dst); $dst.Dispose() } catch { exit 73 }; exit 0')
   end
   local script = [[
@@ -360,16 +361,20 @@ with open(sys.argv[1], "rb") as src:
 end
 
 local function copyStage(path, stage, directory)
-  if directory then
+  local windows = package.config:sub(1, 1) == "\\"
+  if windows or directory then
     local copied, kind, code = copyIntoNewStage(path, stage)
     if copied == true then return true, true end
     if kind == "exit" and code == 73 then return false, true, "could not write the staged config bytes" end
-    if kind ~= "exit" or (code ~= 126 and code ~= 127) then
+    if windows and kind == "exit" and code == 74 then return false, true, "could not preserve source file protections" end
+    if windows or kind ~= "exit" or (code ~= 126 and code ~= 127) then
       return false, false, "could not acquire the staging file"
     end
   end
   local copied, err = FS.Copy(path, stage)
-  return copied, false, err
+  if not copied then return false, false, err end
+  if not FS.IsFile(stage) then return false, false, "staged copy is not a regular file" end
+  return true, true
 end
 
 local function saveArchive(path, bytes, prefix, index)
@@ -380,11 +385,10 @@ local function saveArchive(path, bytes, prefix, index)
     copied, removeStage, copyErr = copyStage(path, stage, directory)
     if not copied then return nil, copyErr end
     if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
-    removeStage = true
     return publishArchive(stage, prefix, index)
   end
   local ok, dest, err = pcall(copyAndPublish)
-  if removeStage then os.remove(stage) end
+  if removeStage and not (ok and dest and package.config:sub(1, 1) == "\\") then os.remove(stage) end
   if directory then FS.Remove(directory) end
   if not ok then return nil, dest end
   return dest, err

@@ -371,6 +371,46 @@ test("a successful copy with different bytes removes its stage", function()
   end)
 end)
 
+for _, code in ipairs({ 126, 127 }) do
+  test("a successful fallback copy rejected after helper exit " .. code .. " is removed", function()
+    withSettings("{broken", function(service, path, backup, logs)
+      local copy = FS.Copy
+      local stage
+      FS.Copy = function(src, dst)
+        stage = dst
+        assert(store.write(src, "{changed"))
+        local copied, err = copy(src, dst)
+        assert(store.write(src, "{broken"))
+        return copied, err
+      end
+      sameValues(loadWithStageCommand(service, function() return nil, "exit", code end), defaults)
+      assertEq(store.read(path), "{broken")
+      assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
+      assertEq(FS.Exists(backup), false)
+      assert(stage)
+      assertEq(FS.Exists(stage), false)
+      assertEq(FS.Exists(path .. ".corrupt-staging.d"), false)
+    end)
+  end)
+end
+
+test("a successful fallback copy into a competing directory leaves the directory alone", function()
+  withSettings("{broken", function(service, path, backup)
+    local competing
+    FS.Copy = function(src, dst)
+      competing = dst
+      FS.CreateDirectory(dst)
+      assert(store.write(dst .. "/game.json", assert(store.read(src))))
+      assert(os.rename(dst .. "/game.json", path .. ".host"))
+      return true
+    end
+    sameValues(loadWithStageCommand(service, unavailableCommand), defaults)
+    assertEq(store.read(path .. ".host"), "{broken")
+    assertEq(FS.Exists(competing), true)
+    assertEq(FS.Exists(backup), false)
+  end)
+end)
+
 test("a competing staging directory survives a failed copy", function()
   withSettings("{broken", function(service, path, backup)
     local competing = path .. ".corrupt-staging.d"
@@ -516,10 +556,13 @@ for _, failure in ipairs({ "missing", "throwing" }) do
         if failure == "throwing" then unavailable = function() error("inspection unavailable") end end
         if platform == "Windows" then
           package.config = "\\"
-          os.execute = unavailable
-          FS.Copy = function(src, dst)
-            assert(FS.Exists(dst) == false)
-            return store.write(dst, assert(store.read(src)))
+          os.execute = function(command)
+            if command:find("[IO.FileMode]::CreateNew", 1, true) then
+              local stage = path .. ".corrupt-staging"
+              assertEq(FS.Exists(stage), false)
+              return store.write(stage, assert(store.read(path)))
+            end
+            if unavailable then return unavailable() end
           end
         else
           io.popen = unavailable
@@ -535,6 +578,86 @@ for _, failure in ipairs({ "missing", "throwing" }) do
       end)
     end)
   end
+end
+
+test("Windows declines a new archive when its protections cannot be checked", function()
+  withSettings("{broken", function(service, path, backup)
+    local execute, config = os.execute, package.config
+    package.config = "\\"
+    os.execute = unavailableCommand
+    FS.Copy = function(src, dst) return store.write(dst, assert(store.read(src))) end
+    local ok, live = pcall(service.load, service)
+    package.config, os.execute = config, execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(FS.Exists(backup), false)
+  end)
+end)
+
+test("Windows discards the empty stage after a source protection check rejects it", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local execute, config = os.execute, package.config
+    package.config = "\\"
+    os.execute = function()
+      assert(io.open(stage, "wb")):close()
+      return nil, "exit", 74
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute, package.config = execute, config
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(FS.Exists(stage), false)
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: could not preserve source file protections")
+  end)
+end)
+
+if package.config:sub(1, 1) == "\\" then
+  test("native Windows reload archives ordinary settings and writes no protected config bytes", function()
+    local temp = assert(io.popen('powershell -NoProfile -Command "[IO.Path]::GetTempFileName()"'))
+    local path = assert(temp:read("*l")):gsub("\r$", "")
+    assert(temp:close())
+    local archive, stage = path .. ".corrupt-20261128-101500", path .. ".corrupt-staging"
+    local fs, util, date, remove = FS, Util, os.date, os.remove
+    local rejected = {}
+    FS = { Exists = function(name) return store.read(name) ~= nil end, ListFiles = function() return {} end }
+    Util = { JsonDecode = function() error("invalid config") end }
+    os.date = function() return "20261128-101500" end
+    os.remove = function(name)
+      if name == stage then rejected[#rejected + 1] = assert(store.read(stage)) end
+      return remove(name)
+    end
+    local ok, err = pcall(function()
+      local file = assert(io.open(path, "wb"))
+      assert(file:write("{broken"))
+      assert(file:close())
+      local service = settings.new(path, decl, function() end)
+      sameValues(service:load(), defaults)
+      assertEq(store.read(archive), "{broken")
+      assert(remove(archive))
+
+      assert(os.execute('attrib +R "' .. path .. '"'))
+      sameValues(service:load(), defaults)
+      assertEq(store.read(archive), nil)
+      assertEq(rejected[1], "")
+      assert(os.execute('attrib -R "' .. path .. '"'))
+
+      assert(os.execute('icacls "' .. path .. '" /inheritance:r /grant:r "%USERDOMAIN%\\%USERNAME%:(F)" >nul'))
+      sameValues(service:load(), defaults)
+      assertEq(store.read(path), "{broken")
+      assertEq(store.read(archive), nil)
+      assertEq(rejected[2], "")
+    end)
+    FS, Util, os.date, os.remove = fs, util, date, remove
+    os.execute('attrib -R "' .. path .. '"')
+    remove(path)
+    remove(archive)
+    remove(stage)
+    assert(ok, err)
+  end)
 end
 
 test("copy failure logs the error and loads defaults", function()
