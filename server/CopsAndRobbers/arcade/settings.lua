@@ -314,13 +314,13 @@ local function saveArchive(path, bytes, prefix, index)
     stageIndex = nextArchiveIndex(stageIndex)
     stage = stagePrefix .. "-" .. stageIndex
   end
+  if store.read(path) ~= bytes then return nil, "config changed before archival" end
   local copied, copyErr = FS.Copy(path, stage)
   if not copied then return nil, copyErr end
   if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
 
-  local ok, dest, err = pcall(publishArchive, stage, prefix, index)
-  os.remove(stage)
-  if not ok then return nil, dest end
+  local dest, err = publishArchive(stage, prefix, index)
+  if dest and package.config:sub(1, 1) ~= "\\" then os.remove(stage) end
   return dest, err
 end
 

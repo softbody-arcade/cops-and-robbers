@@ -18,8 +18,13 @@ Run `make doctor` to check these prerequisites and your contributor setup.
 On macOS, `make test` exercises the station request and save logic with host
 fixtures. The Linux ACL and file-mode checks run on Linux.
 
-On Windows, run `lua tests/run.lua tests/test_station_windows.lua` on NTFS
-with Windows PowerShell available to check station access and rollback.
+On Windows, run `lua tests/run.lua tests/test_station_windows.lua tests/test_settings_windows.lua`
+on NTFS with Windows PowerShell available to check station access, rollback and config archive publication.
+
+The config loader leaves rejected staging entries in place because `FS.Copy` returns no file handle.
+The existing POSIX link and Windows rename both resolve the staging pathname again after byte verification.
+A concurrent replacement can therefore change which file is published. POSIX also resolves that name
+again to remove the stage after a successful link. Native ownership checks are tracked in [#160](https://github.com/softbody-arcade/cops-and-robbers/issues/160).
 
 ## The base submodule
 

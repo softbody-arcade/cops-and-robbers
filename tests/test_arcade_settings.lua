@@ -319,6 +319,25 @@ test("a gap in same-second archives keeps their numeric order", function()
   end)
 end)
 
+test("settings changed before the copy leave no rejected stage", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local exists = FS.Exists
+    FS.Exists = function(name)
+      if name == stage then assert(store.write(path, "{changed")) end
+      return exists(name)
+    end
+    sameValues(service:load(), defaults)
+    FS.Exists = exists
+    assertEq(store.read(path), "{changed")
+    assertEq(exists(stage), false)
+    assertEq(exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: config changed before archival")
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{changed")
+  end)
+end)
+
 test("an interrupted snapshot cannot become a reusable archive after restart", function()
   withSettings("{partial extra", function(service, path, backup, logs)
     local copy = FS.Copy
@@ -334,12 +353,48 @@ test("an interrupted snapshot cannot become a reusable archive after restart", f
     assertEq(logs[1], warning .. "could not keep a copy: interrupted")
     assertEq(FS.Exists(backup), false)
     assert(interrupted and interrupted ~= backup)
+    assertEq(store.read(interrupted), "{partial")
 
     assert(store.write(path, "{partial"))
     local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
     sameValues(restarted:load(), defaults)
     assertEq(store.read(backup), "{partial")
     assertEq(logs[2], kept)
+  end)
+end)
+
+test("a copy whose bytes differ from the config stays staged", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    FS.Copy = function(_, dst) return store.write(dst, "{other") end
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(store.read(stage), "{other")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
+  end)
+end)
+
+test("a failed publication leaves a replacement at the staging pathname", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local execute = os.execute
+    os.execute = function(command)
+      if command:match("^link ") then
+        assert(os.rename(stage, stage .. ".previous"))
+        assert(store.write(stage, "{competing"))
+        return nil, "exit", 1
+      end
+      return execute(command)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(store.read(stage), "{competing")
+    assertEq(store.read(stage .. ".previous"), "{broken")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: could not publish the staged archive without overwriting")
   end)
 end)
 
