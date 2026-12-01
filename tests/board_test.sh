@@ -10,7 +10,7 @@ git init -qb develop
 git add scripts
 git -c commit.gpgsign=false -c user.name=Tester -c user.email=tester@users.noreply.github.com commit -qm fixture
 git -c commit.gpgsign=false -c user.name=Tester -c user.email=tester@users.noreply.github.com commit --allow-empty -qm head
-export LOG="$tmp/log" PATH="$tmp:$PATH" LANE=Next ASSIGNED=- BLOCKERS=0
+export XDG_STATE_HOME="$tmp/state" LOG="$tmp/log" PATH="$tmp:$PATH" LANE=Next ASSIGNED=- BLOCKERS=0
 cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -67,6 +67,12 @@ case "$*" in
       api_response "${@:3}"
     ;;
   'api repos/'*'/releases/tags/'*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  'api graphql '*parkingHistory*)
+    new=$LANE
+    if [[ -v SHIFT_LANE && -e $LOG.shift ]]; then new=$SHIFT_LANE; fi
+    touch "$LOG.shift"
+    jq -n --arg status "$new" --arg previous "${ORIGIN:-Build}" '{data:{repository:{issue:{timelineItems:{nodes:[{id:("event-"+$status), status:$status,previousStatus:$previous,project:{url:"https://github.com/orgs/softbody-arcade/projects/9"}}]}}}}}'
+    ;;
   'api graphql '*projectV2*)
     status=$LANE
     if grep -q 'issue create --title Deferred' "$LOG"; then status=Inbox; fi
@@ -142,6 +148,7 @@ chmod +x "$tmp/gh" "$tmp/sleep"
 expect() {
   local code=$1 pattern=$2 rc=0
   shift 2
+  rm -f "$LOG.shift"
   : > "$LOG"
   scripts/board "$@" >"$tmp/out" 2>&1 || rc=$?
   if [[ $rc != "$code" ]] || ( [[ -n $pattern ]] && ! grep -Fq -- "$pattern" "$tmp/out" ); then
@@ -217,6 +224,37 @@ ASSIGNED=peer,someone guard 'Already assigned to peer,someone' start 1 build
 LANE=Next guard 'Use start to leave Next for active work' move 1 review
 LANE=Backlog guard 'Move ready work to Next first' move 1 review
 LANE=Inbox guard 'Use triage to leave Inbox' move 1 next
+printf 'Which color?\n' > "$tmp/question"
+note=$'Blocked from Build\n\nWhich color?\n\n<!-- board-source: event-Build -->'
+LANE=Blocked expect 0 'Blocked' list blocked
+LANE=Blocked expect 0 'Blocked' waiting
+LANE=Build expect 0 '' move 1 blocked --file "$tmp/question"
+wrote 'issue comment 1 --body Blocked from Build'
+wrote '--field Status --value Blocked'
+LANE=Build EXISTING_COMMENT="$note" expect 0 '' move 1 blocked --file "$tmp/question"
+! wrote 'issue comment' || exit 1
+printf 'Should we use blue or green?\n' > "$tmp/question"
+LANE=Build EXISTING_COMMENT="$note" expect 0 '' move 1 blocked --file "$tmp/question"
+if wrote 'issue comment'; then echo 'Duplicated question on reworded retry' >&2; exit 1; fi
+wrote '--field Status --value Blocked'
+LANE=Blocked expect 0 '' move 1 blocked
+! wrote 'project item-edit' || exit 1
+LANE=Blocked BLOCKERS=1 ORIGIN=Next guard 'Issue is blocked' move 1 next
+LANE=Blocked BLOCKERS=1 guard 'Issue is blocked' move 1 build
+LANE=Blocked expect 0 '' move 1 build
+wrote '--field Status --value Build'
+LANE=Blocked ORIGIN=Backlog EXISTING_COMMENT="$note" guard 'Return to the recorded lane (Backlog)' move 1 build
+LANE=Build ASSIGNED=peer guard 'Already assigned to peer' move 1 blocked --file "$tmp/question"
+LANE=Blocked ASSIGNED=peer guard 'Already assigned to peer' move 1 inbox
+(
+  exec 8>"$XDG_STATE_HOME/softbody-arcade/board-locks/softbody-arcade/cops-and-robbers/1"
+  flock -n 8
+  LANE=Build guard 'Another agent is moving #1' move 1 blocked --file "$tmp/question"
+)
+LANE=Blocked ORIGIN=- expect 0 '' move 1 inbox
+LANE=Blocked SHIFT_LANE=Review guard 'Board state changed; reconcile before retrying' move 1 build
+LANE=Playtest guard 'Cannot park this lane' move 1 blocked --file "$tmp/question"
+STATE=CLOSED guard 'Cannot move a closed card through Blocked' move 1 blocked --file "$tmp/question"
 TAGS=needs-decision expect 0 '[needs-decision]' waiting --all
 LANE=Playtest expect 0 '[awaiting playtest]' waiting
 STATE=CLOSED LANE=Playtest TAGS=needs-decision expect 0 '' waiting

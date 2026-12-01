@@ -79,7 +79,14 @@ case $tool in
                 fi ;;
             *) exit 2 ;;
         esac ;;
+    python3)
+        if [[ $1 == -I ]]; then
+            [[ ${STATION_RENAME_AVAILABLE:-yes} == yes ]]
+        else
+            echo 'Python 3.13.1'
+        fi ;;
     lua5.3) echo "${LUA53_REPORT-Lua 5.3.6}" ;;
+    ln|mkdir|stat|cp|chmod|readlink) echo "$tool (GNU coreutils) 9.5" ;;
     luajit) echo 'LuaJIT 2.1.1736781742' ;;
     jq) echo 'jq-1.8.2' ;;
     unzip) echo 'UnZip 6.00 of 20 April 2009, by Debian. Original by Info-ZIP.' ;;
@@ -91,7 +98,7 @@ case $tool in
 esac
 STUB
 chmod +x "$bin/tool"
-for tool in bash git lua5.3 lua luajit python3 node npm zip unzip rsync tar jq gh ssh-keygen gzip sha256sum; do
+for tool in bash git lua5.3 lua luajit python3 node npm zip unzip rsync tar jq gh ssh-keygen gzip sha256sum getfacl setfacl ln mkdir stat cp chmod readlink; do
     ln -s tool "$bin/$tool"
 done
 
@@ -101,7 +108,7 @@ fail() {
 }
 
 run_doctor() {
-    local expected=$1 status=0 lua=lua5.3
+    local expected=$1 status=0 lua=lua5.3 tool
     shift
     : > "$bin/calls"
     : > "$bin/pwds"
@@ -116,6 +123,12 @@ run_doctor() {
             'python3 --version' 'node --version' 'npm --version' 'zip -v'
         [[ ! -e $bin/gzip ]] || printf '%s\n' 'gzip --version'
         [[ ! -e $bin/sha256sum ]] || printf '%s\n' 'sha256sum --version'
+        if [[ $OSTYPE == linux* ]]; then
+            printf '%s\n' 'python3 -I -c from ctypes import CDLL; CDLL(None).renameat2'
+            for tool in getfacl setfacl ln mkdir stat cp chmod readlink; do
+                [[ ! -e $bin/$tool ]] || printf '%s --version\n' "$tool"
+            done
+        fi
         printf '%s\n' 'unzip -v' 'rsync --version' 'tar --version'
         if [[ -e $bin/jq ]]; then
             printf '%s\n' 'jq --version'
@@ -298,10 +311,26 @@ for email in '@users.noreply.github.com' "${valid_email}.example.invalid" "prefi
     assert_private "$email"
 done
 
+if [[ $OSTYPE == linux* ]]; then
+    run_doctor 1 STATION_RENAME_AVAILABLE=no
+    expect_line 'missing station rename.*renameat2.*'
+fi
+
 rm "$bin/gzip" "$bin/sha256sum"
 run_doctor 1
 expect_line 'missing gzip.*pacman -S gzip.*apt install gzip.*brew install gzip.*'
 expect_line 'missing sha256sum.*pacman -S coreutils.*apt install coreutils.*brew install coreutils.*'
+
+if [[ $OSTYPE == linux* ]]; then
+    rm "$bin/getfacl" "$bin/setfacl" "$bin/ln" "$bin/mkdir" "$bin/stat" "$bin/cp" "$bin/chmod" "$bin/readlink"
+    run_doctor 1
+    for tool in getfacl setfacl; do
+        expect_line "missing $tool.*acl.*"
+    done
+    for tool in ln mkdir stat cp chmod readlink; do
+        expect_line "missing $tool.*coreutils.*"
+    done
+fi
 
 rm "$bin/lua5.3" "$bin/jq" "$bin/ssh-keygen"
 run_doctor 1

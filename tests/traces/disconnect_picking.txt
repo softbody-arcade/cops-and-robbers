@@ -12,10 +12,10 @@ call onPlayerJoin
 0.000 3 cnr_myColor {}
 0.000 3 cnr_rules {"carMode":"random","catchHoldSeconds":7,"catchMaxSpeedKmh":3,"catchRadiusMeters":10,"copResetMinDistanceMeters":1000,"crashPenaltySeconds":10,"crashSpeedLossKmh":50,"headStartSeconds":7,"helicopter":true,"helicopterArrivalSeconds":60,"helicopterRefuelSeconds":90,"helicopterUpSeconds":120,"resetWaitSeconds":7,"roundTimeLimitSeconds":1800,"runnerCountdownSeconds":3,"sightMaxMeters":400,"sirensAllowed":true,"trafficPerPlayer":0,"trafficRunnerOnly":false,"weatherChanges":true}
 0.000 3 cnr_lobby {"active":false,"online":3}
-0.000 3 cnr_requestStations {"map":"west_coast_usa"}
+0.000 3 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 ret
 call cnr_panel
-0.000 2 cnr_requestStations {"map":"west_coast_usa"}
+0.000 2 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 0.000 2 cnr_pickVehicle {"excludedModels":{},"includeMods":false}
 ret
 call onPlayerDisconnect
@@ -27,7 +27,7 @@ call onPlayerJoin
 0.000 1 cnr_myColor {}
 0.000 1 cnr_rules {"carMode":"random","catchHoldSeconds":7,"catchMaxSpeedKmh":3,"catchRadiusMeters":10,"copResetMinDistanceMeters":1000,"crashPenaltySeconds":10,"crashSpeedLossKmh":50,"headStartSeconds":7,"helicopter":true,"helicopterArrivalSeconds":60,"helicopterRefuelSeconds":90,"helicopterUpSeconds":120,"resetWaitSeconds":7,"roundTimeLimitSeconds":1800,"runnerCountdownSeconds":3,"sightMaxMeters":400,"sirensAllowed":true,"trafficPerPlayer":0,"trafficRunnerOnly":false,"weatherChanges":true}
 0.000 1 cnr_lobby {"active":false,"online":3}
-0.000 1 cnr_requestStations {"map":"west_coast_usa"}
+0.000 1 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 ret
 call cnr_panel
 0.000 2 cnr_pickVehicle {"excludedModels":{},"includeMods":false}
@@ -41,7 +41,7 @@ call onPlayerJoin
 0.000 2 cnr_myColor {}
 0.000 2 cnr_rules {"carMode":"random","catchHoldSeconds":7,"catchMaxSpeedKmh":3,"catchRadiusMeters":10,"copResetMinDistanceMeters":1000,"crashPenaltySeconds":10,"crashSpeedLossKmh":50,"headStartSeconds":7,"helicopter":true,"helicopterArrivalSeconds":60,"helicopterRefuelSeconds":90,"helicopterUpSeconds":120,"resetWaitSeconds":7,"roundTimeLimitSeconds":1800,"runnerCountdownSeconds":3,"sightMaxMeters":400,"sirensAllowed":true,"trafficPerPlayer":0,"trafficRunnerOnly":false,"weatherChanges":true}
 0.000 2 cnr_lobby {"active":false,"online":3}
-0.000 2 cnr_requestStations {"map":"west_coast_usa"}
+0.000 2 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 ret
 call cnr_panel
 0.000 2 cnr_pickVehicle {"excludedModels":{},"includeMods":false}

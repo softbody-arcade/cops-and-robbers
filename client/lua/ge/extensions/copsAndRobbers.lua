@@ -799,7 +799,9 @@ local function onAutoNext()
   hudfeed.cancelNext()
 end
 
-local function onRequestStations()
+local function onRequestStations(data)
+  local request = jsonDecode(data or "{}")
+  local requestId = type(request) == "table" and request.requestId or nil
   if not freeroam_facilities then extensions.load("freeroam_facilities") end
   if not freeroam_gasStations then extensions.load("freeroam_gasStations") end
   local stations = {}
@@ -811,7 +813,7 @@ local function onRequestStations()
       end
     end
   end
-  sendServer("cnr_stations", { map = getCurrentLevelIdentifier(), stations = stations })
+  sendServer("cnr_stations", { map = getCurrentLevelIdentifier(), stations = stations, requestId = requestId })
 end
 
 local function updatePendingPlacement(cars)
@@ -934,7 +936,8 @@ end
 
 local function humanSightTarget()
   if role == "runner" then return roundVehicle() end
-  return runnerObject(true)
+  local traffic = trafficService()
+  return runnerObject(true), traffic and traffic.roundCarInstance(runnerId)
 end
 
 local function closestRoad(p)

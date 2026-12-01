@@ -156,13 +156,13 @@ local function withSettings(bytes, check)
   local path = env.dir .. "game.json"
   local logs = {}
   local service = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
-  local date, copy = os.date, store.copy
+  local date, copy = os.date, FS.Copy
   os.date = function(format)
     assertEq(format, "%Y%m%d-%H%M%S")
     return "20261128-101500"
   end
   local ok, err = pcall(check, service, path, env.dir .. copyName, logs)
-  os.date, store.copy = date, copy
+  os.date, FS.Copy = date, copy
   env.cleanup()
   assert(ok, err)
 end
@@ -188,7 +188,7 @@ test("broken settings keep their exact bytes and reuse the copy on reload", func
     sameValues(service:load(), defaults)
     assertEq(store.read(backup), bytes)
     assertEq(store.read(path), bytes)
-    store.copy = function() error("identical settings were copied twice") end
+    FS.Copy = function() error("identical settings were copied twice") end
     sameValues(service:load(), defaults)
     sameValues(logs, { kept, kept })
     assertEq(FS.Exists(backup .. "-2"), false)
@@ -209,12 +209,264 @@ test("distinct broken settings in the same second keep separate copies", functio
   end)
 end)
 
+test("settings reuse the newest numeric collision suffix and archive bytes that return", function()
+  withSettings("{newest", function(service, path, backup, logs)
+    local old = path .. ".corrupt-20261127-101500"
+    assert(store.write(old, "{older"))
+    assert(store.write(old .. "-9", "{older"))
+    assert(store.write(old .. "-10", "{newest"))
+    assert(store.write(old .. "-11.tmp", "{ignored"))
+    sameValues(service:load(), defaults)
+    sameValues(logs, { warning .. "kept a copy as game.json.corrupt-20261127-101500-10" })
+    assertEq(FS.Exists(backup), false)
+
+    assert(store.write(path, "{older"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{older")
+    assertEq(store.read(old .. "-10"), "{newest")
+    assertEq(logs[2], kept)
+
+    assert(store.write(path, "{newest"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{newest")
+    assertEq(store.read(backup), "{older")
+    assertEq(logs[3], kept .. "-2")
+  end)
+end)
+
+test("a failed archive listing still keeps a fresh copy without overwriting", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    assert(store.write(backup, "{previous"))
+    for i, list in ipairs({ function() error("listing denied") end, function() return nil end }) do
+      FS.ListFiles = list
+      sameValues(service:load(), defaults)
+      assertEq(logs[#logs], kept .. "-" .. (i + 1))
+      assertEq(store.read(backup .. "-" .. (i + 1)), "{broken")
+      assertEq(store.read(path), "{broken")
+      assertEq(store.read(backup), "{previous")
+    end
+  end)
+end)
+
+test("a corrupt archive pointing to the primary cannot stand in for a backup", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    assert(os.execute("ln -s '" .. path .. "' '" .. backup .. "'"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[#logs], kept .. "-2")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    local primary = assert(io.open(path, "wb"))
+    assert(primary:write("{}"))
+    assert(primary:close())
+    assertEq(store.read(backup), "{}")
+    assertEq(store.read(backup .. "-2"), "{broken")
+  end)
+end)
+
+test("an archive symlink to a different file cannot stand in for a backup", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local other = path .. ".other"
+    assert(store.write(other, "{broken"))
+    assert(os.execute("ln -s '" .. other .. "' '" .. backup .. "'"))
+    sameValues(service:load(), defaults)
+    assertEq(logs[#logs], kept .. "-2")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assert(store.write(other, "{}"))
+    assertEq(store.read(backup), "{}")
+    assertEq(store.read(backup .. "-2"), "{broken")
+  end)
+end)
+
+test("an archive written during clock rollback remains newest after restart", function()
+  withSettings("{new", function(service, path, backup, logs)
+    local future = path .. ".corrupt-20261129-101500"
+    local expected = warning .. "kept a copy as game.json.corrupt-20261129-101500-2"
+    assert(store.write(future, "{previous"))
+    sameValues(service:load(), defaults)
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    sameValues(restarted:load(), defaults)
+    sameValues(logs, { expected, expected, expected })
+    assertEq(FS.Exists(backup), false)
+    assertEq(FS.Exists(future .. "-3"), false)
+    assertEq(store.read(future .. "-2"), "{new")
+    assertEq(store.read(future), "{previous")
+  end)
+end)
+
+test("same-second archive allocation carries arbitrarily large decimal suffixes", function()
+  withSettings("{new", function(service, path, backup, logs)
+    local previous = "-" .. string.rep("9", 30)
+    local nextSuffix = "-1" .. string.rep("0", 30)
+    assert(store.write(backup .. previous, "{previous"))
+    sameValues(service:load(), defaults)
+    sameValues(service:load(), defaults)
+    sameValues(logs, { kept .. nextSuffix, kept .. nextSuffix })
+    assertEq(store.read(backup .. previous), "{previous")
+    assertEq(store.read(backup .. nextSuffix), "{new")
+    assertEq(store.read(path), "{new")
+  end)
+end)
+
+test("a gap in same-second archives keeps their numeric order", function()
+  withSettings("{new", function(service, path, backup, logs)
+    assert(store.write(backup .. "-2", "{previous"))
+    sameValues(service:load(), defaults)
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{previous")
+    assertEq(store.read(backup .. "-3"), "{new")
+    sameValues(logs, { kept .. "-3", kept .. "-3" })
+  end)
+end)
+
+test("settings changed before the copy leave no rejected stage", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local exists = FS.Exists
+    FS.Exists = function(name)
+      if name == stage then assert(store.write(path, "{changed")) end
+      return exists(name)
+    end
+    sameValues(service:load(), defaults)
+    FS.Exists = exists
+    assertEq(store.read(path), "{changed")
+    assertEq(exists(stage), false)
+    assertEq(exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: config changed before archival")
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{changed")
+  end)
+end)
+
+test("an interrupted snapshot cannot become a reusable archive after restart", function()
+  withSettings("{partial extra", function(service, path, backup, logs)
+    local copy = FS.Copy
+    local interrupted
+    FS.Copy = function(_, dst)
+      interrupted = dst
+      assert(store.write(dst, "{partial"))
+      return false, "interrupted"
+    end
+    sameValues(service:load(), defaults)
+    FS.Copy = copy
+    assertEq(store.read(path), "{partial extra")
+    assertEq(logs[1], warning .. "could not keep a copy: interrupted")
+    assertEq(FS.Exists(backup), false)
+    assert(interrupted and interrupted ~= backup)
+    assertEq(store.read(interrupted), "{partial")
+
+    assert(store.write(path, "{partial"))
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    assertEq(store.read(backup), "{partial")
+    assertEq(logs[2], kept)
+  end)
+end)
+
+test("a copy whose bytes differ from the config stays staged", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    FS.Copy = function(_, dst) return store.write(dst, "{other") end
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(store.read(stage), "{other")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: staged copy does not contain the config bytes")
+  end)
+end)
+
+test("a failed publication leaves a replacement at the staging pathname", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local stage = path .. ".corrupt-staging"
+    local execute = os.execute
+    os.execute = function(command)
+      if command:match("^link ") then
+        assert(os.rename(stage, stage .. ".previous"))
+        assert(store.write(stage, "{competing"))
+        return nil, "exit", 1
+      end
+      return execute(command)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(store.read(stage), "{competing")
+    assertEq(store.read(stage .. ".previous"), "{broken")
+    assertEq(FS.Exists(backup), false)
+    assertEq(logs[1], warning .. "could not keep a copy: could not publish the staged archive without overwriting")
+  end)
+end)
+
+test("publishing an archive preserves a competing destination and tries a new suffix", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local execute, rename = os.execute, FS.Rename
+    local raced = false
+    local function compete()
+      if raced then return end
+      raced = true
+      local competing = assert(io.open(backup, "wb"))
+      assert(competing:write("{competing"))
+      assert(competing:close())
+    end
+    os.execute = function(command)
+      if command:match("^link ") then compete() end
+      return execute(command)
+    end
+    FS.Rename = function(src, dst)
+      if dst == backup then compete() end
+      return rename(src, dst)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute, FS.Rename = execute, rename
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(raced, true)
+    assertEq(store.read(backup), "{competing")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[1], kept .. "-2")
+  end)
+end)
+
+for _, failure in ipairs({ "missing", "throwing" }) do
+  for _, platform in ipairs({ "POSIX", "Windows" }) do
+    test(platform .. " " .. failure .. " independence checks still allow a new archive", function()
+      withSettings("{broken", function(service, path, backup, logs)
+        assert(store.write(backup, "{broken"))
+        FS.ListFiles = function() return { copyName } end
+        local popen, execute, config = io.popen, os.execute, package.config
+        local unavailable
+        if failure == "throwing" then unavailable = function() error("inspection unavailable") end end
+        if platform == "Windows" then
+          package.config = "\\"
+          os.execute = unavailable
+          FS.Copy = function(src, dst)
+            assert(FS.Exists(dst) == false)
+            return store.write(dst, assert(store.read(src)))
+          end
+        else
+          io.popen = unavailable
+        end
+        local ok, live = pcall(service.load, service)
+        io.popen, os.execute, package.config = popen, execute, config
+        assert(ok, live)
+        sameValues(live, defaults)
+        assertEq(store.read(backup), "{broken")
+        assertEq(store.read(backup .. "-2"), "{broken")
+        assertEq(store.read(path), "{broken")
+        assertEq(logs[1], kept .. "-2")
+      end)
+    end)
+  end
+end
+
 test("copy failure logs the error and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
     local called = false
-    store.copy = function(src, dst)
+    FS.Copy = function(src, dst)
       assertEq(src, path)
-      assertEq(dst, backup)
+      assert(dst ~= backup)
       assertEq(FS.Exists(dst), false)
       called = true
       return nil, "denied"
@@ -228,7 +480,7 @@ end)
 
 test("a copy failure without an error message still loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
-    store.copy = function() return nil end
+    FS.Copy = function() return nil end
     sameValues(service:load(), defaults)
     sameValues(logs, { warning .. "could not keep a copy: nil" })
   end)
@@ -253,6 +505,136 @@ test("missing and valid settings load without making a copy", function()
     sameValues(logs, {})
   end)
 end)
+
+local savedSettingsBytes = '{"headStartSeconds":3,"weather":"rain"}\n'
+
+test("settings load restores an interrupted save and later edits preserve its values", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    sameValues(select(3, service:load()), { headStartSeconds = 3, weather = "rain" })
+    assertEq(store.read(path), savedSettingsBytes)
+    assertEq(FS.Exists(backup), false)
+    assert(logs[1] and logs[1]:find("restored", 1, true) and logs[1]:find(backup, 1, true))
+    assert(service:set("headStartSeconds", "9"))
+    sameValues(store.decode(path), { headStartSeconds = 9, weather = "rain" })
+  end)
+end)
+
+test("settings load keeps a primary published during recovery", function()
+  withSettings(nil, function(service, path)
+    local backup = path .. ".saving-backup"
+    local newer = '{"headStartSeconds":11}'
+    assert(store.write(backup, savedSettingsBytes))
+    local function competingSave()
+      local file = assert(io.open(path, "wb"))
+      assert(file:write(newer))
+      assert(file:close())
+    end
+    local rename, copy = os.rename, FS.Copy
+    os.rename = function(from, to)
+      if from == backup and to == path then competingSave() end
+      return rename(from, to)
+    end
+    FS.Copy = function(from, to)
+      if from == backup and to == path then competingSave() end
+      return copy(from, to)
+    end
+    local ok, live = pcall(service.load, service)
+    os.rename, FS.Copy = rename, copy
+    assert(ok, live)
+    assertEq(store.read(path), newer)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(live.headStartSeconds, 11)
+  end)
+end)
+
+for _, operation in ipairs({ "Exists", "IsFile" }) do
+  test("settings recovery handles an exception from " .. operation, function()
+    withSettings(nil, function(service, path, _, logs)
+      local backup = path .. ".saving-backup"
+      assert(store.write(backup, savedSettingsBytes))
+      local original = FS[operation]
+      FS[operation] = function(name)
+        if name == backup then error("inspection failed") end
+        return original(name)
+      end
+      local ok, live = pcall(service.load, service)
+      FS[operation] = original
+      assert(ok, live)
+      sameValues(live, defaults)
+      assertEq(store.read(backup), savedSettingsBytes)
+      assert(logs[1]:find(backup, 1, true) and logs[1]:find("inspection failed", 1, true))
+    end)
+  end)
+end
+
+test("settings restart after a partial recovery copy keeps the intact backup", function()
+  withSettings("{", function(service, path, corruptCopy)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(store.read(corruptCopy), "{")
+  end)
+end)
+
+test("settings load leaves a directory at the backup path", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    FS.CreateDirectory(backup)
+    assert(store.write(backup .. "/sentinel", "keep"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "/sentinel"), "keep")
+    assertEq(FS.Exists(path), false)
+    assert(logs[1] and logs[1]:find(backup, 1, true))
+    assertEq(table.concat(logs):find("restored", 1, true), nil)
+  end)
+end)
+
+test("settings load reports a failed restore and keeps the backup bytes", function()
+  withSettings(nil, function(service, path, _, logs)
+    local backup = path .. ".saving-backup"
+    assert(store.write(backup, savedSettingsBytes))
+    local copy = FS.Copy
+    FS.Copy = function(from, to)
+      if from == backup and to == path then return nil, "restore denied" end
+      return copy(from, to)
+    end
+    local ok, live = pcall(service.load, service)
+    FS.Copy = copy
+    assert(ok, live)
+    sameValues(live, defaults)
+    assert(logs[1] and logs[1]:find("restore denied", 1, true) and logs[1]:find(backup, 1, true))
+    assertEq(FS.Exists(path), false)
+    assertEq(store.read(backup), savedSettingsBytes)
+    assertEq(service:set("headStartSeconds", "9"), nil)
+    assertEq(store.read(backup), savedSettingsBytes)
+  end)
+end)
+
+for _, primary in ipairs({ "valid", "malformed", "unreadable" }) do
+  test("settings load gives a " .. primary .. " primary precedence over its backup", function()
+    local bytes = primary == "malformed" and "{broken" or '{"headStartSeconds":11}'
+    withSettings(bytes, function(service, path, corruptCopy, logs)
+      local backup = path .. ".saving-backup"
+      assert(store.write(backup, savedSettingsBytes))
+      local open = io.open
+      io.open = function(name, mode)
+        if primary == "unreadable" and name == path then return nil, "read denied", 13 end
+        return open(name, mode)
+      end
+      local ok, live = pcall(service.load, service)
+      io.open = open
+      assert(ok, live)
+      assertEq(live.headStartSeconds, primary == "valid" and 11 or defaults.headStartSeconds)
+      assertEq(store.read(path), bytes)
+      assertEq(store.read(backup), savedSettingsBytes)
+      assertEq(FS.Exists(corruptCopy), primary == "malformed")
+      assertEq(#logs, primary == "valid" and 0 or 1)
+    end)
+  end)
+end
 
 test("saving a raw edit preserves unknowns and drops retired entries", function()
   local env = serverBoot.boot({ config = serverBoot.encode(raw) })

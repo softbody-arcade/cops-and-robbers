@@ -22,6 +22,22 @@ export REC="$rec"
 cd "$work"
 here=$(pwd)
 mk() { make -s -f "$root/Makefile" "$@"; }
+mkdir scripts
+cat > scripts/server <<'STUB'
+#!/bin/bash
+printf '%s\n' "$1" "$SHA" "$PLAYTEST" "$ARCADE_BASE" "$BEAMNG_USER" "$PLAYTEST_KEEP" > "$REC/start"
+STUB
+chmod +x scripts/server
+literal='path with spaces/$(flavor MAKE)'
+warning_marker='path with spaces/$(CNR142_LITERAL_STAGE_WARNING)'
+for target in start start-test; do
+  mk "$target" SHA="$literal" PLAYTEST="$literal" ARCADE_BASE="$literal" BEAMNG_USER="$literal" PLAYTEST_KEEP="$literal"
+  printf '%s\n' "$target" "$literal" "$literal" "$literal" "$literal" "$literal" | cmp - "$rec/start"
+  mk --warn-undefined-variables "$target" SHA="$warning_marker" PLAYTEST="$warning_marker" \
+    ARCADE_BASE="$warning_marker" BEAMNG_USER="$warning_marker" PLAYTEST_KEEP="$warning_marker" 2> "$tmp/warnings"
+  if grep 'CNR142_LITERAL_STAGE_WARNING' "$tmp/warnings"; then exit 1; fi
+  printf '%s\n' "$target" "$warning_marker" "$warning_marker" "$warning_marker" "$warning_marker" "$warning_marker" | cmp - "$rec/start"
+done
 fresh() { rm -f "$rec/args" "$rec/env"; }
 args() { mapfile -t got < "$rec/args"; }
 expect_equal() {
@@ -93,6 +109,49 @@ fresh
 ARCADE_BASE="$base" mk game
 args
 expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+printf '[Other]\nPort = 1234\n[ General ] # server\nPort = 30814 # test server\n[Later]\nPort = 1235\n' > .testserver/ServerConfig.toml
+fresh
+ARCADE_BASE="$base" mk game
+args
+expect_equal run game --checkout "$here" --server-port 30814 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+printf 'Port = 30814\n[Other]\nPort = 1234\n' > .testserver/ServerConfig.toml
+fresh
+ARCADE_BASE="$base" mk playtest SUITE=smoke
+check_suite_call smoke
+
+printf '[General]\nPort = 9999\n' > .testserver/ServerConfig.toml
+fresh
+ARCADE_BASE="$base" mk game
+args
+expect_equal run game --checkout "$here" --server-port 9999 --server-unit cnr-testserver --server-log .testserver/server-run.out
+
+cat > .testserver/ServerConfig.toml <<'TOML'
+[General] # """ and '''
+Description = 'a literal """'
+Name = "an escaped \" and a literal ''' after #"
+Port = 30814 # another """ and '''
+TOML
+fresh
+ARCADE_BASE="$base" mk playtest SUITE=smoke
+check_suite_call smoke
+
+for config in '[General]\nPort = "30814"' '[General]\nPort = 30_814' \
+  '[General]\nPort = 30814junk' '[General]\nPort = 65536' \
+  '[General]\nPort = 100000' '[General]\nPort = 30814\n"Port" = 1234' \
+  'Port = 30814\nGeneral.Port = 1234' \
+  '[Other]\nPort = 1234' '[Other]\nPort = 1234\n[General]' \
+  '[Other]\nName = """\n[General]\nPort = 1234\n"""'; do
+  printf '%b\n' "$config" > .testserver/ServerConfig.toml
+  fresh
+  if ARCADE_BASE="$base" mk playtest SUITE=smoke > "$tmp/out" 2>&1; then
+    printf 'unexpectedly accepted port config: %s\n' "$config" >&2
+    exit 1
+  fi
+  grep -q ServerConfig.toml "$tmp/out"
+  [[ ! -e $rec/args ]]
+done
 
 fresh
 ARCADE_BASE="$base" mk game-stop

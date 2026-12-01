@@ -6,7 +6,7 @@ Setting up a machine, testing, releasing and the code layout. How to contribute 
 
 For contributors:
 
-- `lua5.3`, `luajit` and `python3` for tests and Lua checks
+- `lua5.3`, `luajit` and `python3` for tests and Lua checks, plus GNU coreutils, `getfacl` and `setfacl` from `acl`, and Python `ctypes` with libc `renameat2` for the native Linux station tests
 - Node 22 with npm for UI checks
 - `zip`, `unzip`, `rsync`, `gzip`, `sha256sum` (GNU coreutils) and GNU tar for packaging
 - `git` 2.41 or newer (the privacy check uses `--attr-source`)
@@ -14,6 +14,17 @@ For contributors:
 - Bash 4.4+, `jq` and `gh` 2.106+ for `scripts/board` and its tests
 
 Run `make doctor` to check these prerequisites and your contributor setup.
+
+On macOS, `make test` exercises the station request and save logic with host
+fixtures. The Linux ACL and file-mode checks run on Linux.
+
+On Windows, run `lua tests/run.lua tests/test_station_windows.lua tests/test_settings_windows.lua`
+on NTFS with Windows PowerShell available to check station access, rollback and config archive publication.
+
+The config loader leaves rejected staging entries in place because `FS.Copy` returns no file handle.
+The existing POSIX link and Windows rename both resolve the staging pathname again after byte verification.
+A concurrent replacement can therefore change which file is published. POSIX also resolves that name
+again to remove the stage after a successful link. Native ownership checks are tracked in [#160](https://github.com/softbody-arcade/cops-and-robbers/issues/160).
 
 ## The base submodule
 
@@ -43,6 +54,10 @@ extension against stubbed game functions).
 `make start-test` fetches develop and installs it into `.testserver/`; use `make start-test SHA=<reviewed-sha>` with the full 40-character commit ID for a reviewed maintainer commit (or a `v*` release tag on `main`), from the maintainer's checkout of `develop`. Never stage a contributor's PR. The folders need a BeamMP server binary named `BeamMP-Server` and `ServerConfig.toml` with its auth key; on first start these are copied from the other folder if available. Installed game settings and leaderboard data are preserved. Only one server runs at a time. Use `make stop` to stop it and `make server-log` to follow its output.
 
 Set `PLAYTEST=1 ARCADE_BASE=<trusted-arcade-base-checkout>` on either start to install playtest tools. `BEAMNG_USER` overrides the default `~/.local/share/BeamNG/BeamNG.drive/current` user folder.
+
+With `PLAYTEST=1`, set `PLAYTEST_KEEP` to save the staged suites and their commit ID in an empty or missing directory. Its parent must be writable. Staging takes an exclusive `flock` on that parent and publishes the directory after the server starts, so you can reuse the path after a packaging or startup failure.
+
+For `make game` and `make playtest`, write the test server port as a plain decimal integer such as `Port = 30814` under `[General]` in `.testserver/ServerConfig.toml`. A top-level `Port` also works if there is no `[General]` table. Use unquoted table names and single-line strings.
 
 The version lives in four places (server `main.lua`, client `copsAndRobbers.lua`, `mod_info/.../info.json`, the
 `docs/FEATURES.md` heading); `tests/test_version.lua` checks they agree and the other tests read it from the server.

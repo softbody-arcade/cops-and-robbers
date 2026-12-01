@@ -147,7 +147,8 @@ end
 local function onRoundCars(data)
   if not game.attached() then return end
   local previous = traffic.roundCarOwners()
-  traffic.setRoundCars((jsonDecode(data) or {}).keys)
+  local snapshot = jsonDecode(data) or {}
+  traffic.setRoundCars(snapshot.keys, snapshot.instances)
   cars.roundCarsChanged()
   game.call("onRoundCars", previous)
 end

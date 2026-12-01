@@ -16,7 +16,7 @@ local function encode(v, canonical)
   return tostring(v)
 end
 
-function decodeJson(str)
+function decodeJson(str, kinds, beammpKeys)
   local pos = 1
   local function ws() pos = str:find("%S", pos) or #str + 1 end
   local value
@@ -38,6 +38,7 @@ function decodeJson(str)
     local c = str:sub(pos, pos)
     if c == "{" then
       local t = {}
+      if kinds then kinds[t] = "object" end
       pos = pos + 1; ws()
       if str:sub(pos, pos) == "}" then pos = pos + 1 return t end
       while true do
@@ -47,6 +48,7 @@ function decodeJson(str)
         ws()
         if str:sub(pos, pos) ~= ":" then error("bad json") end
         pos = pos + 1
+        if beammpKeys and k == "" then k = #t + 1 end
         t[k] = value()
         ws()
         local d = str:sub(pos, pos)
@@ -56,6 +58,7 @@ function decodeJson(str)
       end
     elseif c == "[" then
       local t = {}
+      if kinds then kinds[t] = "array" end
       pos = pos + 1; ws()
       if str:sub(pos, pos) == "]" then pos = pos + 1 return t end
       while true do
@@ -153,10 +156,49 @@ local function fakes(env, opts)
   }
   _G.Util = {
     JsonEncode = encode,
-    JsonDecode = function(s) return decodeJson(s) end,
+    JsonDecode = function(s) return decodeJson(s, nil, true) end,
+    JsonDiff = function(before, after)
+      assert(before == '{"stations":[]}')
+      local kinds = {}
+      local document = decodeJson(after, kinds)
+      if kinds[document] ~= "object" then return '[{"op":"replace","path":""}]' end
+      if document.stations == nil then return '[{"op":"remove","path":"/stations"}]' end
+      if kinds[document.stations] ~= "array" then return '[{"op":"replace","path":"/stations"}]' end
+      if #document.stations > 0 then return '[{"op":"add","path":"/stations/-"}]' end
+      return '[]'
+    end,
     JsonPrettify = function(s) return s end,
   }
   _G.FS = {
+    ListFiles = function(p)
+      local quoted = "'" .. p:gsub("'", "'\\''") .. "'"
+      local stream = assert(io.popen("find " .. quoted .. " -mindepth 1 -maxdepth 1 \\( -type f -o -type l \\) -print0"))
+      local names = stream:read("*a")
+      if not stream:close() then return nil end
+      local files = {}
+      for path in names:gmatch("([^%z]+)%z") do files[#files + 1] = path:match("[^/]+$") end
+      return files
+    end,
+    IsFile = function(p)
+      return os.execute("test -f '" .. p:gsub("'", "'\\''") .. "'") == true
+    end,
+    Copy = function(from, to)
+      local src = "'" .. from:gsub("'", "'\\''") .. "'"
+      local dst = "'" .. to:gsub("'", "'\\''") .. "'"
+      if os.execute("test " .. src .. " -ef " .. dst) then return false, "Invalid argument" end
+      if os.execute("test -e " .. dst .. " || test -L " .. dst) then return false, "File exists" end
+      local input, err = io.open(from, "rb")
+      if not input then return false, err end
+      local bytes, readErr = input:read("*a")
+      input:close()
+      if not bytes then return false, readErr end
+      local output, openErr = io.open(to, "wb")
+      if not output then return false, openErr end
+      local written, writeErr = output:write(bytes)
+      local closed, closeErr = output:close()
+      if not written or not closed then return false, writeErr or closeErr end
+      return true
+    end,
     CreateDirectory = function(p)
       recordOp("fs mkdir " .. p)
       os.execute("mkdir -p '" .. p .. "'")
@@ -185,6 +227,23 @@ local function fakes(env, opts)
     end,
   }
 
+  function env.stationReply(pid, text)
+    local function request()
+      for i = #env.sent, 1, -1 do
+        local sent = env.sent[i]
+        if sent.ev == "cnr_requestStations" and sent.pid == pid then return decodeJson(sent.data) end
+      end
+    end
+    local pending = request()
+    if not pending then
+      env.call("onPlayerJoin", pid)
+      pending = request()
+    end
+    local report = decodeJson(text)
+    report.requestId = pending and pending.requestId
+    return env.call("cnr_stations", pid, encode(report))
+  end
+
   function env.lastSent(ev)
     for i = #env.sent, 1, -1 do if env.sent[i].ev == ev then return env.sent[i] end end
   end
@@ -194,7 +253,7 @@ local function initialize(env, opts)
   os.execute("mkdir -p '" .. env.dir .. "'")
   for name, text in pairs(opts.files or {}) do
     os.execute("mkdir -p '" .. env.dir .. "data'")
-    local ef = assert(io.open(env.dir .. name, "w"))
+    local ef = assert(io.open(env.dir .. name, "wb"))
     ef:write(text)
     ef:close()
   end
@@ -272,15 +331,56 @@ local function initialize(env, opts)
   env.reload()
 end
 
+local function linuxHost()
+  if package.config:sub(1, 1) == "\\" then return false end
+  local stream = assert(io.popen("uname -s"))
+  local system = stream:read("*l")
+  assert(stream:close())
+  return system == "Linux"
+end
+
+local isLinux = linuxHost()
+local epoch = 0
+
+local function stationFixtures(env)
+  local host = require("arcade.stationHost")
+  local copy = host.copyExclusive
+  local requestEpoch, checkAccess, move, claim = host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory
+  env.stationHost = host
+  host.requestEpoch = function()
+    epoch = epoch + 1
+    return ("00000000-0000-4000-8000-%012x"):format(epoch)
+  end
+  if not isLinux and package.config:sub(1, 1) ~= "\\" then
+    host.checkAccess = function() return true end
+    host.moveExclusive = function(from, to)
+      local _, _, code = os.rename(to, to)
+      if code ~= 2 then return nil, "occupied recovery entry" end
+      return os.rename(from, to)
+    end
+    host.claimDirectory = function(path)
+      return os.execute("mkdir -m 700 '" .. path:gsub("'", "'\\''") .. "'")
+    end
+  end
+  return function()
+    host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory = requestEpoch, checkAccess, move, claim
+    host.copyExclusive = copy
+  end
+end
+
 local function boot(opts)
   opts = opts or {}
   local env = {}
   local tmp = os.tmpname(); os.remove(tmp)
   env.dir = tmp .. "_cnr/"
-  function env.cleanup() os.execute("rm -rf '" .. env.dir .. "'") end
+  local restore = stationFixtures(env)
+  function env.cleanup()
+    restore()
+    os.execute("rm -rf '" .. env.dir .. "'")
+  end
   local ok, err = pcall(initialize, env, opts)
   if not ok then env.cleanup(); error(err, 0) end
   return env
 end
 
-serverBoot = { boot = boot, fakes = fakes, encode = encode }
+serverBoot = { isLinux = isLinux, boot = boot, fakes = fakes, encode = encode }

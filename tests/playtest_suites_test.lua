@@ -169,6 +169,25 @@ for _, name in ipairs(suiteNames) do
 end
 assert(not next(onDisk), "suite file not covered by the shape checks: " .. tostring(next(onDisk)))
 
+local function validateClientDeclaration(spec, file)
+  local own, extra = 0, 0
+  for role, value in pairs(spec) do
+    assert(role:match("^[a-z][a-z0-9_]*$"), file .. ": invalid role name " .. role)
+    if type(value) == "string" then value = {kind = value} end
+    assert(type(value) == "table", file .. ": role " .. role .. " must be a kind or an object")
+    for key in pairs(value) do
+      assert(key == "kind" or key == "late" or key == "start", file .. ": role " .. role .. " has unknown field " .. key)
+    end
+    assert(value.kind == "own" or value.kind == "extra", file .. ": role " .. role .. " has invalid kind")
+    assert(value.late == nil or type(value.late) == "boolean", file .. ": role " .. role .. " has invalid late")
+    assert(value.start == nil or (type(value.start) == "string" and value.start:match("^[%a_][%w_]*$")),
+      file .. ": role " .. role .. " has invalid start")
+    if value.kind == "own" then own = own + 1 else extra = extra + 1 end
+  end
+  assert(own == 1, file .. " needs exactly one own role")
+  assert(extra <= 2, file .. " has more than two extra roles")
+end
+
 local declarations = io.popen('ls probes/playtest/suites')
 local declared = 0
 for file in declarations:lines() do
@@ -181,22 +200,7 @@ for file in declarations:lines() do
     local lua = io.open("probes/playtest/suites/" .. suite .. ".lua")
     assert(lua, file .. " has no suite next to it")
     lua:close()
-    local own, extra = 0, 0
-    for role, value in pairs(spec) do
-      assert(role:match("^[a-z][a-z0-9_]*$"), file .. ": invalid role name " .. role)
-      if type(value) == "string" then value = {kind = value} end
-      assert(type(value) == "table", file .. ": role " .. role .. " must be a kind or an object")
-      for key in pairs(value) do
-        assert(key == "kind" or key == "late" or key == "start", file .. ": role " .. role .. " has unknown field " .. key)
-      end
-      assert(value.kind == "own" or value.kind == "extra", file .. ": role " .. role .. " has invalid kind")
-      assert(value.late == nil or type(value.late) == "boolean", file .. ": role " .. role .. " has invalid late")
-      assert(value.start == nil or (type(value.start) == "string" and value.start:match("^[%a_][%w_]*$")),
-        file .. ": role " .. role .. " has invalid start")
-      if value.kind == "own" then own = own + 1 else extra = extra + 1 end
-    end
-    assert(own == 1, file .. " needs exactly one own role")
-    assert(extra <= 2, file .. " has more than two extra roles")
+    validateClientDeclaration(spec, file)
   end
 end
 declarations:close()
@@ -204,15 +208,7 @@ assert(declared > 0, "no client declarations found")
 for _, bad in ipairs({'{"a": "own", "b": "own"}', '{"A": "own"}', '{"a": {"kind": "own", "late": "yes"}}',
   '{"a": "own", "b": "extra", "c": "extra", "d": "extra"}', '{"a": {"kind": "guest"}}'}) do
   local ok = pcall(function()
-    local spec, own, extra = decodeJson(bad), 0, 0
-    for role, value in pairs(spec) do
-      assert(role:match("^[a-z][a-z0-9_]*$"))
-      if type(value) == "string" then value = {kind = value} end
-      assert(value.kind == "own" or value.kind == "extra")
-      assert(value.late == nil or type(value.late) == "boolean")
-      if value.kind == "own" then own = own + 1 else extra = extra + 1 end
-    end
-    assert(own == 1 and extra <= 2)
+    validateClientDeclaration(decodeJson(bad), "fixture")
   end)
   assert(not ok, "the declaration check must refuse " .. bad)
 end

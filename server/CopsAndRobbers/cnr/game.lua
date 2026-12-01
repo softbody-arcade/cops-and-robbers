@@ -1,3 +1,4 @@
+local stationHost = require("arcade.stationHost")
 local parseVehicleData = require("arcade.cycle").parseVehicleData
 local parseText = require("arcade.commands").parseText
 local colors = require("arcade.colors")
@@ -71,6 +72,8 @@ function M.new(ctx)
   local send, log = ctx.messages.send, ctx.messages.log
   local now = ctx.clock.now
   local gridClients = roster:perPlayer("gridClients", "early")
+  local stationSnapshot, discoveryEpoch
+  local discoverySerial = 0
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
@@ -81,14 +84,25 @@ function M.new(ctx)
   local board, leaderboardLocked
 
   function game:loadLeaderboard()
-    local decoded, corrupt, _, readErr, code = ctx.store.decode(leaderboardPath)
+    local decoded, corrupt, bytes, readErr, code = ctx.store.decode(leaderboardPath, log)
     leaderboardLocked = nil
     if readErr and code ~= 2 then
       leaderboardLocked = "the old file could not be read"
       log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
-    elseif corrupt or not leaderboard.validShape(decoded) then
-      local aside = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
-      local moved, err = FS.Rename(leaderboardPath, aside)
+    elseif corrupt or bytes == "" or not leaderboard.validShape(decoded) then
+      local prefix = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
+      local aside, index = prefix, 1
+      local ok, moved, err = pcall(function()
+        while FS.Exists(aside) do
+          index = index + 1
+          aside = prefix .. "-" .. index
+        end
+        local archived, archive = ctx.store.archiveSavingBackup(leaderboardPath, aside)
+        if not archived then return nil, archive end
+        if archive then log("kept the previous leaderboard backup at " .. archive) end
+        return FS.Rename(leaderboardPath, aside)
+      end)
+      if not ok then err, moved = moved, nil end
       if not moved then
         leaderboardLocked = "the old file could not be moved aside"
         log(string.format("leaderboard.json was unreadable but could not be moved to %s (%s): runs are not saved until the server restarts", aside, tostring(err)))
@@ -588,31 +602,111 @@ function M.new(ctx)
 
   local function stationsPath() return ctx.dataDir .. "stations/" .. game.mapName .. ".json" end
 
-  function game:loadStations()
-    local decoded = ctx.store.decode(stationsPath())
-    game.stations = {}
-    local stations = decoded and decoded.stations
-    for _, s in ipairs(type(stations) == "table" and stations or {}) do
+  local function readStationFile(path)
+    local ok, bytes, err, code = pcall(ctx.store.read, path)
+    if not ok then return nil, tostring(bytes) end
+    if code == 2 then return false end
+    return bytes, err
+  end
+
+  local function decodeStationList(bytes)
+    if bytes:find("\0", 1, true) then return nil end
+    local ok, decoded = pcall(Util.JsonDecode, bytes)
+    if not ok or type(decoded) ~= "table" or type(decoded.stations) ~= "table" then return nil end
+    local diffOk, changes = pcall(function()
+      return Util.JsonDecode(Util.JsonDiff('{"stations":[]}', bytes))
+    end)
+    if not diffOk or type(changes) ~= "table" then return nil end
+    for _, change in ipairs(changes) do
+      if change.path == "" or change.path == "/stations" then return nil end
+    end
+    return decoded.stations
+  end
+
+  local function backupBrokenStations(path, source, bytes)
+    local name, err = ctx.store.archiveCorrupt(path, source, bytes, ctx.clock.unixTime())
+    if not name then return nil, "could not back up station data: " .. tostring(err) end
+    log("kept a copy of station data as " .. name)
+    return true
+  end
+
+  local function stationPositions(list)
+    local stations = {}
+    for _, s in ipairs(list or {}) do
       local v = vec.toVec(s)
       if v then
         v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
+        stations[#stations + 1] = v
       end
     end
+    return stations
+  end
+
+  local function adoptStationFile(bytes)
+    stationSnapshot = { map = game.mapName, bytes = bytes }
+    game.stations = stationPositions(bytes and decodeStationList(bytes))
+  end
+
+  local function refreshStationFile(path, reload)
+    local bytes, err = readStationFile(path)
+    if bytes == nil then log("could not read station data for " .. game.mapName .. ": " .. tostring(err)) end
+    if reload or stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then adoptStationFile(bytes) end
+  end
+
+  function game:loadStations()
+    local path = stationsPath()
+    local inspected, pending = pcall(ctx.store.pendingConditional, path)
+    if not inspected then
+      log("could not check for a pending station save for " .. game.mapName .. ": " .. tostring(pending))
+    elseif pending then
+      log(pending)
+    end
+    refreshStationFile(path, true)
     log(string.format("%d gas stations loaded for %s", #game.stations, game.mapName))
   end
 
   function game:saveStations(updated)
-    local ok, err = saveJson(stationsPath(), { stations = updated })
-    if not ok then return nil, err end
+    local path = stationsPath()
+    local bytes, readErr = readStationFile(path)
+    if bytes == nil then return saveError(path, tostring(readErr)) end
+    if stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then
+      adoptStationFile(bytes)
+      return saveError(path, "station file changed since it was loaded")
+    end
+    local function failed(err)
+      local current = readStationFile(path)
+      if current and current ~= bytes and decodeStationList(current) then adoptStationFile(current) end
+      return saveError(path, err)
+    end
+    local archive
+    if bytes and not decodeStationList(bytes) then
+      archive = function(source) return backupBrokenStations(path, source, bytes) end
+    end
+    local content = '{"stations":[]}\n'
+    local called, ok, err = pcall(function()
+      if #updated > 0 then content = Util.JsonPrettify(Util.JsonEncode({ stations = updated })) end
+      return ctx.store.write(path, content, stationSnapshot.bytes, archive)
+    end)
+    if not called or not ok then return failed(tostring(err or ok)) end
+    stationSnapshot = { map = game.mapName, bytes = content }
     game.stations = updated
     return true
   end
 
   function game:requestStations(pid)
-    if #game.stations > 0 or stationsRequested[pid] then return end
-    stationsRequested[pid] = true
-    send(pid, "cnr_requestStations", { map = game.mapName })
+    local requested = stationsRequested[pid]
+    if #game.stations > 0 or (requested and requested.snapshot.map == game.mapName) then return end
+    refreshStationFile(stationsPath())
+    if #game.stations > 0 then return end
+    if not discoveryEpoch then
+      local ok, epoch, err = pcall(stationHost.requestEpoch)
+      if not ok or not epoch then return log("could not start station discovery: " .. tostring(err or epoch)) end
+      discoveryEpoch = epoch
+    end
+    discoverySerial = discoverySerial + 1
+    local id = discoveryEpoch .. "/" .. discoverySerial
+    stationsRequested[pid] = { snapshot = stationSnapshot, id = id }
+    send(pid, "cnr_requestStations", { map = game.mapName, requestId = id })
   end
 
   local function plannedRunner(players, peek)
@@ -1222,7 +1316,7 @@ function M.new(ctx)
       if not car or car.instance ~= d.instance then return end
       local owned = cars:vehicles(pid)
       if owned[car.vid] then current:aiSightReport(now(), pid, d.aiId, d.seen) end
-    elseif cars:confirmedVid(pid) then
+    elseif cars:confirmedVid(pid) and d.runnerInstance == cars:instance(current.runnerId) then
       current:sightReport(now(), pid, d.seen)
     end
   end
@@ -1237,17 +1331,15 @@ function M.new(ctx)
     local decoded = decodePacket(data)
     if not decoded or decoded.map ~= game.mapName or #game.stations > 0 then return end
     if type(decoded.stations) ~= "table" then return end
-    for _, s in ipairs(decoded.stations) do
-      local v = vec.toVec(s)
-      if v then
-        v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
-      end
-    end
-    if #game.stations > 0 then
-      game:saveStations(game.stations)
-      log(string.format("%d gas stations detected for %s", #game.stations, game.mapName))
-    end
+    local requested = stationsRequested[pid]
+    if not requested or decoded.requestId ~= requested.id or requested.snapshot ~= stationSnapshot then return end
+    local detected = stationPositions(decoded.stations)
+    if #detected == 0 then return end
+    local baseline = stationSnapshot
+    local saved = game:saveStations(detected)
+    if not saved and stationSnapshot ~= baseline then return end
+    game.stations = detected
+    log(string.format("%d gas stations detected for %s", #detected, game.mapName))
   end
 
   function game:clientEvent(name, pid, data)

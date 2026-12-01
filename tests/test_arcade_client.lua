@@ -1,5 +1,18 @@
 dofile("tests/client_trace.lua")
 
+test("station discovery echoes the request id and works with an older server", function()
+  local env = bootClient()
+  _G.freeroam_facilities = { getFacilitiesByType = function() return {} end }
+  _G.freeroam_gasStations = {}
+  for _, id in ipairs({ "request-for-this-map", false }) do
+    env.fire("cnr_requestStations", { map = "west_coast_usa", requestId = id or nil })
+    local reply = env.sent[#env.sent]
+    assertEq(reply.ev, "cnr_stations")
+    assertEq(reply.data.requestId, id or nil)
+    assertEq(reply.data.map, "west_coast_usa")
+  end
+end)
+
 test("arcade loads the game and marks it manual", function()
   local env = bootClient()
   assertEq(extensions.isExtensionLoaded("arcade"), true)
