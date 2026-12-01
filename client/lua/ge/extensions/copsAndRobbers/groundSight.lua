@@ -12,7 +12,7 @@ local HUMAN = "human"
 local maximum, human, aiCops, aiRunner
 local observers = {}
 local lastSample = -math.huge
-local lastTarget
+local lastTarget, lastRunnerInstance
 
 function M.configure(meters, humanCop, roster)
   human, aiCops, aiRunner = humanCop, false, false
@@ -21,7 +21,7 @@ function M.configure(meters, humanCop, roster)
     if slot.role == "runner" then aiRunner = true end
   end
   maximum = meters and meters > 0 and meters < math.huge and (human or aiCops) and meters or nil
-  observers, lastTarget, lastSample = {}, nil, -math.huge
+  observers, lastTarget, lastRunnerInstance, lastSample = {}, nil, nil, -math.huge
   if maximum then streetLights.beginMissionIndex() end
 end
 
@@ -38,7 +38,7 @@ function M.leaveMission()
   conditions.reset()
 end
 
-local function observe(id, instance, clock, seen, distance)
+local function observe(id, instance, clock, seen, distance, runnerInstance)
   local state = observers[id]
   if not state or state.instance ~= instance then
     state = sight.new()
@@ -48,7 +48,11 @@ local function observe(id, instance, clock, seen, distance)
   local changed = state.seen ~= seen
   if sight.step(state, clock, seen) then
     local report = { seen = seen }
-    if id ~= HUMAN then report.aiId, report.instance = id, instance end
+    if id == HUMAN then
+      report.runnerInstance = runnerInstance
+    else
+      report.aiId, report.instance = id, instance
+    end
     game.sendServer("cnr_sight", report)
     if changed and log then
       log("I", "cnr_sight", string.format("cop %s: runner %s (%s m)", tostring(id),
@@ -63,7 +67,7 @@ function M.update(clock, running, roundVehicle, humanRunner)
   if not running or clock - lastSample < INTERVAL then return end
   lastSample = clock
 
-  local cars, runner, targetId = {}
+  local cars, runner, targetId, runnerInstance = {}
   if human then cars[HUMAN] = { obj = roundVehicle() } end
   if aiCops or aiRunner then
     for _, car in ipairs(ai.objects()) do
@@ -77,12 +81,12 @@ function M.update(clock, running, roundVehicle, humanRunner)
     end
   end
   if not aiRunner then
-    runner = humanRunner()
+    runner, runnerInstance = humanRunner()
     targetId = runner and runner:getID()
   end
-  if targetId ~= lastTarget then
+  if targetId ~= lastTarget or runnerInstance ~= lastRunnerInstance then
     for _, state in pairs(observers) do state.seen = nil end
-    lastTarget = targetId
+    lastTarget, lastRunnerInstance = targetId, runnerInstance
   end
 
   local target = sight.position(runner)
@@ -104,7 +108,7 @@ function M.update(clock, running, roundVehicle, humanRunner)
         day, lamps, street, fog, precipitation)
       seen = sight.visible(origin, target, runnerHeading, range, castRayStatic)
     end
-    observe(id, car.instance, clock, seen, distance)
+    observe(id, car.instance, clock, seen, distance, runnerInstance)
   end
   for id, state in pairs(observers) do
     if not cars[id] then

@@ -141,13 +141,13 @@ function M.objects()
   return trafficCars()
 end
 
-function M.setRoundCars(keys)
+function M.setRoundCars(keys, instances)
   roundCars, ownerCar = {}, {}
   lastTags = -math.huge
   for _, key in ipairs(type(keys) == "table" and keys or {}) do
     local owner = type(key) == "string" and key:match("^(%d+)%-")
     if owner then
-      roundCars[key] = true
+      roundCars[key] = type(instances) == "table" and instances[key] or true
       ownerCar[owner] = key
     end
   end
@@ -157,6 +157,11 @@ end
 function M.roundCar(pid)
   if pid == nil then return nil end
   return ownerCar[tostring(pid)]
+end
+
+function M.roundCarInstance(pid)
+  local instance = roundCars[M.roundCar(pid)]
+  if type(instance) == "number" then return instance end
 end
 
 function M.roundCarOwners()

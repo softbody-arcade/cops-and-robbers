@@ -976,7 +976,7 @@ end
 
 local function humanSightTarget()
   if role == "runner" then return roundVehicle() end
-  return runnerObject(true)
+  return runnerObject(true), traffic.roundCarInstance(runnerId)
 end
 
 local function closestRoad(p)
@@ -1207,7 +1207,8 @@ local function onExtensionLoaded()
   registerEvent("cnr_roundCars", function(data)
     local pid = MPConfig and MPConfig.getPlayerServerID()
     local previousOwn, previousRunner = traffic.roundCar(pid), traffic.roundCar(runnerId)
-    traffic.setRoundCars((jsonDecode(data) or {}).keys)
+    local snapshot = jsonDecode(data) or {}
+    traffic.setRoundCars(snapshot.keys, snapshot.instances)
     local own = traffic.roundCar(pid)
     if previousRunner ~= traffic.roundCar(runnerId) then
       groundSight.replaced("runner")
