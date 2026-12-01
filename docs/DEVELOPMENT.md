@@ -6,7 +6,7 @@ Setting up a machine, testing, releasing and the code layout. How to contribute 
 
 For contributors:
 
-- `lua5.3`, `luajit` and `python3` for tests and Lua checks
+- `lua5.3`, `luajit` and `python3` for tests and Lua checks, plus GNU coreutils, `getfacl` and `setfacl` from `acl`, and Python `ctypes` with libc `renameat2` for the native Linux station tests
 - Node 22 with npm for UI checks
 - `zip`, `unzip`, `rsync`, `gzip`, `sha256sum` (GNU coreutils) and GNU tar for packaging
 - `git` 2.41 or newer (the privacy check uses `--attr-source`)
@@ -14,6 +14,12 @@ For contributors:
 - Bash 4.4+, `jq` and `gh` 2.106+ for `scripts/board` and its tests
 
 Run `make doctor` to check these prerequisites and your contributor setup.
+
+On macOS, `make test` exercises the station request and save logic with host
+fixtures. The Linux ACL and file-mode checks run on Linux.
+
+On Windows, run `lua tests/run.lua tests/test_station_windows.lua` on NTFS
+with Windows PowerShell available to check station access and rollback.
 
 ## The base submodule
 

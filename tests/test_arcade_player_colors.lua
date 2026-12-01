@@ -1,4 +1,5 @@
 local playerColors = require("arcade.playerColors")
+local stationHost = require("arcade.stationHost")
 local roster = require("arcade.roster")
 local messages = require("arcade.messages")
 dofile("tests/server_boot.lua")
@@ -73,10 +74,10 @@ for _, method in ipairs({ "set", "clear" }) do
   test("a failed " .. method .. " reports the error and keeps the saved colour", function()
     local c = loadColors(method .. "-failed.json")
     assert(c:set(1, "#ff0000"))
-    local rename = FS.Rename
-    FS.Rename = function() return false, "denied" end
+    local move = stationHost.moveExclusive
+    stationHost.moveExclusive = function() return false, "denied" end
     local called, ok, err = pcall(c[method], c, 1, "#00ff00")
-    FS.Rename = rename
+    stationHost.moveExclusive = move
     assert(called, ok)
     assertEq(ok, false)
     assertEq(err, "Could not save " .. method .. "-failed.json")

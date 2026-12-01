@@ -11,7 +11,7 @@ call cnr_board
 0.000 1 cnr_boardState {"cops":{},"filter":"west_coast_usa","map":"west_coast_usa","maps":{},"mode":"all","players":{},"rounds":{},"runners":{},"traffic":"all"}
 ret
 call cnr_panel
-0.000 2 cnr_requestStations {"map":"west_coast_usa"}
+0.000 2 cnr_requestStations {"map":"west_coast_usa","requestId":"<request>"}
 0.000 2 cnr_pickVehicle {"excludedModels":{},"includeMods":false}
 ret
 call cnr_vehiclePicked

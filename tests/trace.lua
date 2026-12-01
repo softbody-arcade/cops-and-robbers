@@ -1,6 +1,7 @@
 local function payload(entry)
   local ok, value = pcall(decodeJson, entry.data)
   if not ok then return "raw:" .. tostring(entry.data) end
+  if entry.ev == "cnr_requestStations" and type(value.requestId) == "string" then value.requestId = "<request>" end
   return serverBoot.encode(value, true)
 end
 
