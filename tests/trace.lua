@@ -85,7 +85,7 @@ function traceRun(scenario)
     local versionToken = "%f[%w.]" .. literalPattern(CNR_VERSION)
     return render(env.stream):gsub(literalPattern(env.dir), "<dir>")
       :gsub(versionToken .. "%f[^%w.]", "<version>")
-      :gsub(versionToken .. "%.%f[^%w.]", "<version>.")
+      :gsub(versionToken .. "%.%f[%s%z]", "<version>.")
   end, debug.traceback)
 
   clearModules()

@@ -31,6 +31,7 @@ test("trace runs replace only standalone version tokens", function()
     env.events.probe = "traceProbe"
     function traceProbe()
       MP.TriggerClientEvent(1, "cnr_probe", encode({ v = CNR_VERSION, name = "x" .. CNR_VERSION }))
+      print("Filter " .. CNR_VERSION .. ".*")
       print("." .. CNR_VERSION, CNR_VERSION .. ".1", CNR_VERSION .. "x", "Version " .. CNR_VERSION .. ".")
     end
     env.call("probe")
@@ -38,6 +39,7 @@ test("trace runs replace only standalone version tokens", function()
   local expected = '0.000 1 cnr_probe {"name":"x' .. CNR_VERSION .. '","v":"<version>"}'
   assert(trace:find(expected .. "\n", 1, true), expected)
   assert(trace:find("Version <version>.\n", 1, true), trace)
+  assert(trace:find("Filter " .. CNR_VERSION .. ".*\n", 1, true), trace)
   for _, token in ipairs({ "." .. CNR_VERSION, CNR_VERSION .. ".1", CNR_VERSION .. "x" }) do
     assert(trace:find(token, 1, true), token)
   end
