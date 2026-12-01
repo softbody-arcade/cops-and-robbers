@@ -213,7 +213,7 @@ function M.new(services, manifest)
     settings = ctx.settings, a = ctx.autoRounds, send = ctx.messages.send,
     isActive = function() return state == "round" end,
     startNext = function(caller) return y:startNext(caller) end,
-    reloadRound = function() ctx.settings:load() end,
+    reloadRound = function() return ctx.settings:load() end,
     pushRules = function() y:dispatch("rulesChanged") end,
   })
 

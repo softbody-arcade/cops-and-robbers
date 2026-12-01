@@ -112,6 +112,7 @@ end
 
 function M.merge(raw, decl)
   local cfg, warnings = {}, {}
+  local panelWarning
   raw = type(raw) == "table" and raw or {}
   for key, default in pairs(decl.DEFAULTS) do
     local v = raw[key]
@@ -126,6 +127,10 @@ function M.merge(raw, decl)
         else
           warning = string.format("%s has invalid value %s, using %s", key, tostring(v), tostring(default))
         end
+        if not panelWarning then
+          panelWarning = key .. " uses its default"
+          if type(default) ~= "table" then panelWarning = panelWarning .. " (" .. tostring(default) .. ")" end
+        end
         warnings[#warnings + 1] = warning
       end
     else
@@ -138,17 +143,19 @@ function M.merge(raw, decl)
   end
   table.sort(unknown)
   for _, key in ipairs(unknown) do
+    panelWarning = panelWarning or "An unknown setting was ignored"
     warnings[#warnings + 1] = string.format("unknown setting %s ignored", key)
   end
   for _, ranges in ipairs({ decl.RANGES or {}, decl.TIMING_RANGES }) do
     for minKey, maxKey in pairs(ranges) do
       if cfg[maxKey] < cfg[minKey] then
         warnings[#warnings + 1] = string.format("%s (%s) is below %s, using %s", maxKey, tostring(cfg[maxKey]), minKey, tostring(cfg[minKey]))
+        panelWarning = panelWarning or (maxKey .. " was raised to match " .. minKey)
         cfg[maxKey] = cfg[minKey]
       end
     end
   end
-  return cfg, warnings
+  return cfg, warnings, panelWarning
 end
 
 local function parseValue(default, text)
@@ -247,28 +254,115 @@ function M.applyValues(raw, values, decl)
   return updated, keys
 end
 
-local function keepBrokenFile(path, bytes)
-  local prefix = path .. ".corrupt-" .. os.date("%Y%m%d-%H%M%S")
-  local dest, index = prefix, 1
-  while FS.Exists(dest) do
-    if store.read(dest) == bytes then return dest end
-    index = index + 1
-    dest = prefix .. "-" .. index
+local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
+
+local function posixPath(path)
+  if path:sub(1, 1) ~= "/" then path = "./" .. path end
+  return "'" .. path:gsub("'", "'\\''") .. "'", path
+end
+
+local function isIndependentArchive(path)
+  if package.config:sub(1, 1) == "\\" then
+    local bytes = {}
+    for i = 1, #path do bytes[i] = path:byte(i) end
+    local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
+      .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
+      .. '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
+      .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
+      .. '-or $item.LinkType) { exit 1 }; exit 0""'
+    return os.execute(command) == true
   end
-  local ok, err = store.copy(path, dest)
-  if not ok then return nil, err end
-  return dest
+  local quoted, literal = posixPath(path)
+  local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
+  if not probe then return false end
+  local found = probe:read("*a")
+  return probe:close() and found == literal .. "\n"
+end
+
+local function nextArchiveIndex(index)
+  local head, nines = index:match("^(.-)(9*)$")
+  local digit = (tonumber(head:sub(-1)) or 0) + 1
+  return head:sub(1, -2) .. digit .. string.rep("0", #nines)
+end
+
+local function laterArchiveIndex(index, previous)
+  return #index > #previous or (#index == #previous and index > previous)
+end
+
+local function publishArchiveAt(stage, dest)
+  if package.config:sub(1, 1) == "\\" then
+    return os.rename(stage, dest)
+  end
+  return os.execute("link " .. posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null")
+end
+
+local function publishArchive(stage, prefix, index)
+  while true do
+    local dest = index == "1" and prefix or prefix .. "-" .. index
+    if not FS.Exists(dest) then
+      if publishArchiveAt(stage, dest) then return dest end
+      if not FS.Exists(dest) then return nil, "could not publish the staged archive without overwriting" end
+    end
+    index = nextArchiveIndex(index)
+  end
+end
+
+local function saveArchive(path, bytes, prefix, index)
+  local stagePrefix = path .. ".corrupt-staging"
+  local stage, stageIndex = stagePrefix, "1"
+  while FS.Exists(stage) do
+    stageIndex = nextArchiveIndex(stageIndex)
+    stage = stagePrefix .. "-" .. stageIndex
+  end
+  local copied, copyErr = FS.Copy(path, stage)
+  if not copied then return nil, copyErr end
+  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+
+  local ok, dest, err = pcall(publishArchive, stage, prefix, index)
+  os.remove(stage)
+  if not ok then return nil, dest end
+  return dest, err
+end
+
+local function keepBrokenFile(path, basename, bytes)
+  local directory = path:sub(1, #path - #basename)
+  local listed, names = pcall(FS.ListFiles, directory ~= "" and directory or ".")
+  if not listed or type(names) ~= "table" then names = {} end
+
+  local archivePrefix = basename .. ".corrupt-"
+  local newest, newestStamp, newestIndex
+  for _, name in ipairs(names) do
+    if name:sub(1, #archivePrefix) == archivePrefix then
+      local stamp, suffix = name:sub(#archivePrefix + 1):match("^(" .. archiveTimestamp .. ")(.*)$")
+      if stamp then
+        local index = suffix == "" and "1" or suffix:match("^%-([1-9]%d*)$")
+        if index and suffix ~= "-1" and (not newest or stamp > newestStamp
+          or (stamp == newestStamp and laterArchiveIndex(index, newestIndex))) then
+          newest, newestStamp, newestIndex = directory .. name, stamp, index
+        end
+      end
+    end
+  end
+
+  if newest then
+    local checked, independent = pcall(isIndependentArchive, newest)
+    if checked and independent and store.read(newest) == bytes then return newest end
+  end
+  local stamp = os.date("%Y%m%d-%H%M%S")
+  if newestStamp and newestStamp > stamp then stamp = newestStamp end
+  local index = stamp == newestStamp and nextArchiveIndex(newestIndex) or "1"
+  return saveArchive(path, bytes, directory .. archivePrefix .. stamp, index)
 end
 
 function M.new(path, decl, log)
   local s = {}
-  local live, warnings, raw
+  local live, warnings, raw, panelWarning
   local basename = path:match("[^/\\]+$")
   log = log or print
 
   local function use(values)
     raw = values
-    live, warnings = M.merge(raw, decl)
+    live, warnings, panelWarning = M.merge(raw, decl)
   end
 
   local function failed(err, reply)
@@ -278,20 +372,23 @@ function M.new(path, decl, log)
 
   function s:load()
     local values, corrupt, bytes, readErr, code = store.decode(path, log)
+    local fallback
     if readErr and code ~= 2 then
-      log(basename .. " could not be read, using defaults: " .. tostring(readErr))
+      fallback = basename .. " could not be read, using defaults"
+      log(fallback .. ": " .. tostring(readErr))
     elseif corrupt or bytes == "" then
-      local warning = basename .. " is not valid JSON, using defaults; "
-      local copy, err = keepBrokenFile(path, bytes)
-      if copy then
-        log(warning .. "kept a copy as " .. copy:match("[^/\\]+$"))
+      fallback = basename .. " is not valid JSON, using defaults"
+      local ok, copy, err = pcall(keepBrokenFile, path, basename, bytes)
+      if ok and copy then
+        log(fallback .. "; kept a copy as " .. copy:match("[^/\\]+$"))
       else
-        log(warning .. "could not keep a copy: " .. tostring(err))
+        if not ok then err = copy end
+        log(fallback .. "; could not keep a copy: " .. tostring(err))
       end
     end
     use(values or {})
     for _, w in ipairs(warnings) do log("config: " .. w) end
-    return live, warnings, raw
+    return live, warnings, raw, fallback, panelWarning
   end
 
   function s:effective()

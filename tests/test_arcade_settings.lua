@@ -154,29 +154,15 @@ local kept = warning .. "kept a copy as " .. copyName
 local function withSettings(bytes, check)
   local env = serverBoot.boot({ files = { ["game.json"] = bytes } })
   local path = env.dir .. "game.json"
-  function FS.IsFile(path)
-    return store.read(path) ~= nil
-  end
-  function FS.Copy(from, to)
-    local bytes, err = store.read(from)
-    if not bytes then return false, err end
-    if FS.Exists(to) then return false, "File exists" end
-    local file, openErr = io.open(to, "wb")
-    if not file then return false, openErr end
-    local written, writeErr = file:write(bytes)
-    local closed, closeErr = file:close()
-    if not written or not closed then return false, writeErr or closeErr end
-    return true
-  end
   local logs = {}
   local service = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
-  local date, copy = os.date, store.copy
+  local date, copy = os.date, FS.Copy
   os.date = function(format)
     assertEq(format, "%Y%m%d-%H%M%S")
     return "20261128-101500"
   end
   local ok, err = pcall(check, service, path, env.dir .. copyName, logs)
-  os.date, store.copy = date, copy
+  os.date, FS.Copy = date, copy
   env.cleanup()
   assert(ok, err)
 end
@@ -202,7 +188,7 @@ test("broken settings keep their exact bytes and reuse the copy on reload", func
     sameValues(service:load(), defaults)
     assertEq(store.read(backup), bytes)
     assertEq(store.read(path), bytes)
-    store.copy = function() error("identical settings were copied twice") end
+    FS.Copy = function() error("identical settings were copied twice") end
     sameValues(service:load(), defaults)
     sameValues(logs, { kept, kept })
     assertEq(FS.Exists(backup .. "-2"), false)
@@ -223,12 +209,209 @@ test("distinct broken settings in the same second keep separate copies", functio
   end)
 end)
 
+test("settings reuse the newest numeric collision suffix and archive bytes that return", function()
+  withSettings("{newest", function(service, path, backup, logs)
+    local old = path .. ".corrupt-20261127-101500"
+    assert(store.write(old, "{older"))
+    assert(store.write(old .. "-9", "{older"))
+    assert(store.write(old .. "-10", "{newest"))
+    assert(store.write(old .. "-11.tmp", "{ignored"))
+    sameValues(service:load(), defaults)
+    sameValues(logs, { warning .. "kept a copy as game.json.corrupt-20261127-101500-10" })
+    assertEq(FS.Exists(backup), false)
+
+    assert(store.write(path, "{older"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{older")
+    assertEq(store.read(old .. "-10"), "{newest")
+    assertEq(logs[2], kept)
+
+    assert(store.write(path, "{newest"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{newest")
+    assertEq(store.read(backup), "{older")
+    assertEq(logs[3], kept .. "-2")
+  end)
+end)
+
+test("a failed archive listing still keeps a fresh copy without overwriting", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    assert(store.write(backup, "{previous"))
+    for i, list in ipairs({ function() error("listing denied") end, function() return nil end }) do
+      FS.ListFiles = list
+      sameValues(service:load(), defaults)
+      assertEq(logs[#logs], kept .. "-" .. (i + 1))
+      assertEq(store.read(backup .. "-" .. (i + 1)), "{broken")
+      assertEq(store.read(path), "{broken")
+      assertEq(store.read(backup), "{previous")
+    end
+  end)
+end)
+
+test("a corrupt archive pointing to the primary cannot stand in for a backup", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    assert(os.execute("ln -s '" .. path .. "' '" .. backup .. "'"))
+    sameValues(service:load(), defaults)
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[#logs], kept .. "-2")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    local primary = assert(io.open(path, "wb"))
+    assert(primary:write("{}"))
+    assert(primary:close())
+    assertEq(store.read(backup), "{}")
+    assertEq(store.read(backup .. "-2"), "{broken")
+  end)
+end)
+
+test("an archive symlink to a different file cannot stand in for a backup", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local other = path .. ".other"
+    assert(store.write(other, "{broken"))
+    assert(os.execute("ln -s '" .. other .. "' '" .. backup .. "'"))
+    sameValues(service:load(), defaults)
+    assertEq(logs[#logs], kept .. "-2")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assert(store.write(other, "{}"))
+    assertEq(store.read(backup), "{}")
+    assertEq(store.read(backup .. "-2"), "{broken")
+  end)
+end)
+
+test("an archive written during clock rollback remains newest after restart", function()
+  withSettings("{new", function(service, path, backup, logs)
+    local future = path .. ".corrupt-20261129-101500"
+    local expected = warning .. "kept a copy as game.json.corrupt-20261129-101500-2"
+    assert(store.write(future, "{previous"))
+    sameValues(service:load(), defaults)
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    sameValues(restarted:load(), defaults)
+    sameValues(logs, { expected, expected, expected })
+    assertEq(FS.Exists(backup), false)
+    assertEq(FS.Exists(future .. "-3"), false)
+    assertEq(store.read(future .. "-2"), "{new")
+    assertEq(store.read(future), "{previous")
+  end)
+end)
+
+test("same-second archive allocation carries arbitrarily large decimal suffixes", function()
+  withSettings("{new", function(service, path, backup, logs)
+    local previous = "-" .. string.rep("9", 30)
+    local nextSuffix = "-1" .. string.rep("0", 30)
+    assert(store.write(backup .. previous, "{previous"))
+    sameValues(service:load(), defaults)
+    sameValues(service:load(), defaults)
+    sameValues(logs, { kept .. nextSuffix, kept .. nextSuffix })
+    assertEq(store.read(backup .. previous), "{previous")
+    assertEq(store.read(backup .. nextSuffix), "{new")
+    assertEq(store.read(path), "{new")
+  end)
+end)
+
+test("a gap in same-second archives keeps their numeric order", function()
+  withSettings("{new", function(service, path, backup, logs)
+    assert(store.write(backup .. "-2", "{previous"))
+    sameValues(service:load(), defaults)
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{previous")
+    assertEq(store.read(backup .. "-3"), "{new")
+    sameValues(logs, { kept .. "-3", kept .. "-3" })
+  end)
+end)
+
+test("an interrupted snapshot cannot become a reusable archive after restart", function()
+  withSettings("{partial extra", function(service, path, backup, logs)
+    local copy = FS.Copy
+    local interrupted
+    FS.Copy = function(_, dst)
+      interrupted = dst
+      assert(store.write(dst, "{partial"))
+      return false, "interrupted"
+    end
+    sameValues(service:load(), defaults)
+    FS.Copy = copy
+    assertEq(store.read(path), "{partial extra")
+    assertEq(logs[1], warning .. "could not keep a copy: interrupted")
+    assertEq(FS.Exists(backup), false)
+    assert(interrupted and interrupted ~= backup)
+
+    assert(store.write(path, "{partial"))
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    assertEq(store.read(backup), "{partial")
+    assertEq(logs[2], kept)
+  end)
+end)
+
+test("publishing an archive preserves a competing destination and tries a new suffix", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local execute, rename = os.execute, FS.Rename
+    local raced = false
+    local function compete()
+      if raced then return end
+      raced = true
+      local competing = assert(io.open(backup, "wb"))
+      assert(competing:write("{competing"))
+      assert(competing:close())
+    end
+    os.execute = function(command)
+      if command:match("^link ") then compete() end
+      return execute(command)
+    end
+    FS.Rename = function(src, dst)
+      if dst == backup then compete() end
+      return rename(src, dst)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute, FS.Rename = execute, rename
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(raced, true)
+    assertEq(store.read(backup), "{competing")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[1], kept .. "-2")
+  end)
+end)
+
+for _, failure in ipairs({ "missing", "throwing" }) do
+  for _, platform in ipairs({ "POSIX", "Windows" }) do
+    test(platform .. " " .. failure .. " independence checks still allow a new archive", function()
+      withSettings("{broken", function(service, path, backup, logs)
+        assert(store.write(backup, "{broken"))
+        FS.ListFiles = function() return { copyName } end
+        local popen, execute, config = io.popen, os.execute, package.config
+        local unavailable
+        if failure == "throwing" then unavailable = function() error("inspection unavailable") end end
+        if platform == "Windows" then
+          package.config = "\\"
+          os.execute = unavailable
+          FS.Copy = function(src, dst)
+            assert(FS.Exists(dst) == false)
+            return store.write(dst, assert(store.read(src)))
+          end
+        else
+          io.popen = unavailable
+        end
+        local ok, live = pcall(service.load, service)
+        io.popen, os.execute, package.config = popen, execute, config
+        assert(ok, live)
+        sameValues(live, defaults)
+        assertEq(store.read(backup), "{broken")
+        assertEq(store.read(backup .. "-2"), "{broken")
+        assertEq(store.read(path), "{broken")
+        assertEq(logs[1], kept .. "-2")
+      end)
+    end)
+  end
+end
+
 test("copy failure logs the error and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
     local called = false
-    store.copy = function(src, dst)
+    FS.Copy = function(src, dst)
       assertEq(src, path)
-      assertEq(dst, backup)
+      assert(dst ~= backup)
       assertEq(FS.Exists(dst), false)
       called = true
       return nil, "denied"
@@ -242,7 +425,7 @@ end)
 
 test("a copy failure without an error message still loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
-    store.copy = function() return nil end
+    FS.Copy = function() return nil end
     sameValues(service:load(), defaults)
     sameValues(logs, { warning .. "could not keep a copy: nil" })
   end)

@@ -32,6 +32,33 @@ test("server startup logs the name of the preserved corrupt config.json", functi
   assertEq(exists, true)
 end)
 
+test("server startup and panel reload reuse corrupt config backups across timestamps", function()
+  local date = os.date
+  local stamp = "20261128-101500"
+  local name = "config.json.corrupt-20261127-101500"
+  local bytes = '{"headStartSeconds": 3,}\r\n'
+  os.date = function(format, ...)
+    if format == "%Y%m%d-%H%M%S" then return stamp end
+    return date(format, ...)
+  end
+  local env
+  local ok, err = pcall(function()
+    env = boot({ config = bytes, files = { [name] = bytes } })
+    local expected = "config.json is not valid JSON, using defaults; kept a copy as " .. name
+    assertEq(env.logHas(expected), true)
+    assertEq(FS.Exists(env.dir .. "config.json.corrupt-" .. stamp), false)
+    env.logs = {}
+    stamp = "20261129-101500"
+    env.panel(1, "reload")
+    assertEq(env.logHas(expected), true)
+    assertEq(FS.Exists(env.dir .. "config.json.corrupt-" .. stamp), false)
+    assertEq(require("arcade.store").read(env.dir .. name), bytes)
+  end)
+  os.date = date
+  if env then env.cleanup() end
+  assert(ok, err)
+end)
+
 test("plugin load unlocks any client left in a round", function()
   local env = boot()
   local e = env.lastSent("cnr_roundEnd")
@@ -2895,6 +2922,85 @@ local function editConfig(env, json)
   assert(file:write(json))
   assert(file:close())
 end
+
+for _, failure in ipairs({
+  { name = "malformed JSON", contents = "{broken", reason = "is not valid JSON" },
+  { name = "empty JSON", contents = "", reason = "is not valid JSON" },
+  { name = "an unreadable file", reason = "could not be read" },
+}) do
+  test("reload warns and applies defaults for " .. failure.name, function()
+    local env = boot({ config = '{"headStartSeconds":3}' })
+    if failure.contents then
+      editConfig(env, failure.contents)
+    else
+      local path = env.dir .. "config.json"
+      assert(os.remove(path))
+      FS.CreateDirectory(path)
+    end
+    env.panel(1, "reload")
+    local reply = lastReply(env)
+    local rules = decodeJson(env.lastSent("cnr_rules").data)
+    local logged = env.logHas("config.json " .. failure.reason .. ", using defaults")
+    env.cleanup()
+    assertEq(reply.tone, "warn", reply.text)
+    assertEq(reply.text:find(failure.reason .. ", using defaults", 1, true) ~= nil, true)
+    assertEq(rules.headStartSeconds, 7)
+    assertEq(logged, true)
+  end)
+end
+
+test("reload warns about invalid settings and applies valid settings", function()
+  local env = boot({ config = '{"headStartSeconds":3,"trafficPerPlayer":2}' })
+  editConfig(env, '{"headStartSeconds":9,"trafficPerPlayer":-1,"typo":true}')
+  env.panel(1, "reload")
+  local reply = lastReply(env)
+  local rules = decodeJson(env.lastSent("cnr_rules").data)
+  local logged = env.logHas("config: trafficPerPlayer has invalid value -1")
+  env.cleanup()
+  assertEq(reply.tone, "warn", reply.text)
+  assertEq(reply.text, "Config applied with warnings. trafficPerPlayer uses its default (0). 1 more warning. See server log.")
+  assertEq(rules.headStartSeconds, 9)
+  assertEq(rules.trafficPerPlayer, 0)
+  assertEq(logged, true)
+end)
+
+test("reload bounds the host reply and keeps raw diagnostics in the server log", function()
+  local env = boot()
+  local fields = { '"trafficPerPlayer":{}' }
+  for i = 1, 40 do fields[#fields + 1] = '"obsolete' .. i .. '":true' end
+  editConfig(env, "{" .. table.concat(fields, ",") .. "}")
+  env.panel(1, "reload")
+  local reply = lastReply(env)
+  local logged = env.logHas("config: unknown setting obsolete40 ignored")
+  env.cleanup()
+  assertEq(reply.tone, "warn")
+  assertEq(reply.text, "Config applied with warnings. trafficPerPlayer uses its default (0). 40 more warnings. See server log.")
+  assertEq(logged, true)
+end)
+
+test("reload applies valid config with a plain confirmation", function()
+  local env = boot({ config = '{"headStartSeconds":3}' })
+  editConfig(env, '{"headStartSeconds":9}')
+  env.panel(1, "reload")
+  local reply = lastReply(env)
+  local rules = decodeJson(env.lastSent("cnr_rules").data)
+  env.cleanup()
+  assertEq(reply.text, "Config reloaded")
+  assertEq(reply.tone, nil)
+  assertEq(rules.headStartSeconds, 9)
+end)
+
+test("reload applies defaults with a plain confirmation when config is missing", function()
+  local env = boot({ config = '{"headStartSeconds":3}' })
+  assert(os.remove(env.dir .. "config.json"))
+  env.panel(1, "reload")
+  local reply = lastReply(env)
+  local rules = decodeJson(env.lastSent("cnr_rules").data)
+  env.cleanup()
+  assertEq(reply.text, "Config reloaded")
+  assertEq(reply.tone, nil)
+  assertEq(rules.headStartSeconds, 7)
+end)
 
 test("a disk edit survives a mid-round auto toggle and applies from the next round", function()
   local env = boot()
