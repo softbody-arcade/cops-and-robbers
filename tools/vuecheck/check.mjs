@@ -1,21 +1,16 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import * as sass from 'sass'
 
-const uiSrc = process.env.BNG_UI_SRC || join(homedir(), '.local/share/Steam/steamapps/common/BeamNG.drive/ui/ui-vue/src')
-const iconFile = join(uiSrc, 'assets/fonts/bngIcons/bngIcons.js')
+import { uiSrc, iconFile, inventoryFile, readLiveIconNames } from './beamng-icons.mjs'
 
-let icons = null
-if (existsSync(iconFile)) {
-  icons = new Set([...readFileSync(iconFile, 'utf8').matchAll(/^ {2}"?(\w+)"?: \{/gm)].map(m => m[1]))
-} else {
-  console.warn(`warning: ${iconFile} not found, skipping icon check`)
-}
+const icons = existsSync(iconFile)
+  ? readLiveIconNames()
+  : new Set(readFileSync(inventoryFile, 'utf8').trim().split(/\r?\n/))
 
 const errors = []
 const fail = (file, msg) => errors.push(`${file}: ${msg}`)
@@ -56,7 +51,6 @@ function iconNames(text) {
 }
 
 function checkIcons(file, descriptor) {
-  if (!icons) return
   const text = [descriptor.template, descriptor.scriptSetup, descriptor.script].map(b => b?.content || '').join('\n')
   for (const n of iconNames(text)) {
     if (!icons.has(n)) fail(file, `unknown icon "${n}"`)
