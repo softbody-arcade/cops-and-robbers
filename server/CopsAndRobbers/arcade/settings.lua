@@ -258,7 +258,7 @@ local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
 
 local function posixPath(path)
   if path:sub(1, 1) ~= "/" then path = "./" .. path end
-  return "'" .. path:gsub("'", "'\\''") .. "'", path
+  return "'" .. path:gsub("'", "'\\''") .. "'"
 end
 
 local function windowsPathExpression(path)
@@ -273,17 +273,34 @@ local function windowsPathCommand(path, script)
   return os.execute(command)
 end
 
-local function isIndependentArchive(path)
+local function isIndependentArchive(path, primary)
   if package.config:sub(1, 1) == "\\" then
     return windowsPathCommand(path, '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
       .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
       .. '-or $item.LinkType) { exit 1 }; exit 0') == true
   end
-  local quoted, literal = posixPath(path)
-  local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
+  local quoted = posixPath(path)
+  local probe = io.popen("! test " .. quoted .. " -ef " .. posixPath(primary) .. " && LC_ALL=C ls -ldn " .. quoted .. " 2>/dev/null")
   if not probe then return false end
-  local found = probe:read("*a")
-  return probe:close() and found == literal .. "\n"
+  local info = probe:read("*l") or ""
+  if not probe:close() then return false end
+  local links = info:match("^%-%S*%s+(%d+)%s")
+  if links == "1" then return true end
+  if links ~= "2" then return false end
+
+  local command = "set -- " .. posixPath(primary) .. " " .. quoted .. "\n" .. [[
+prefix="$1.corrupt-staging"
+for dir in "$prefix.d" "$prefix"-[1-9]*.d; do
+  test -d "$dir" && ! test -L "$dir" || continue
+  if test "$dir" != "$prefix.d"; then
+    index=${dir#"$prefix"-}
+    case "${index%.d}" in 1|*[!0-9]*) continue;; esac
+  fi
+  child="$dir/${1##*/}"
+  test -f "$child" && ! test -L "$child" && test "$child" -ef "$2" && exit 0
+done
+exit 1]]
+  return os.execute(command) == true
 end
 
 local function nextArchiveIndex(index)
@@ -296,11 +313,30 @@ local function laterArchiveIndex(index, previous)
   return #index > #previous or (#index == #previous and index > previous)
 end
 
+local noReplaceMove = [[python3 -I -c '
+import errno, os, sys
+try:
+    import ctypes
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+except (AttributeError, ImportError, OSError):
+    sys.exit(125)
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+result = rename(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys.argv[2]), RENAME_NOREPLACE)
+if result != 0:
+    unsupported = (errno.ENOSYS, errno.ENOTSUP, errno.EINVAL, errno.EPERM)
+    sys.exit(125 if ctypes.get_errno() in unsupported else 1)
+' ]]
+
 local function publishArchiveAt(stage, dest)
   if package.config:sub(1, 1) == "\\" then
     return os.rename(stage, dest)
   end
-  return os.execute("link " .. posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null")
+  local paths = posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null"
+  local moved, kind, code = os.execute(noReplaceMove .. paths)
+  if moved then return true end
+  if kind ~= "exit" or (code ~= 125 and code ~= 126 and code ~= 127) then return false end
+  return os.execute("link " .. paths)
 end
 
 local function publishArchive(stage, prefix, index)
@@ -314,7 +350,7 @@ local function publishArchive(stage, prefix, index)
   end
 end
 
-local function archiveStage(path)
+local function archiveStage(path, basename)
   local stagePrefix = path .. ".corrupt-staging"
   local stage, stageIndex = stagePrefix, "1"
   while true do
@@ -322,7 +358,7 @@ local function archiveStage(path)
       if package.config:sub(1, 1) == "\\" then return stage end
       local directory = stage .. ".d"
       local ok, created = pcall(os.execute, "mkdir -m 700 " .. posixPath(directory) .. " 2>/dev/null")
-      if ok and created == true then return directory .. "/copy", directory end
+      if ok and created == true then return directory .. "/" .. basename, directory end
       if not FS.Exists(directory) then return stage end
     end
     stageIndex = nextArchiveIndex(stageIndex)
@@ -368,27 +404,22 @@ local function checkPosixAccess(source, stage)
   return os.execute(command) == true
 end
 
-local function saveArchive(path, bytes, prefix, index)
+local function saveArchive(path, basename, bytes, prefix, index)
   if store.read(path) ~= bytes then return nil, "config changed before archival" end
   local windows = package.config:sub(1, 1) == "\\"
   if not windows and not checkPosixAccess(path) then return nil, "could not verify source file protections" end
-  local stage, directory = archiveStage(path)
+  local stage, directory = archiveStage(path, basename)
   if not windows and not directory then return nil, "could not acquire a private staging directory" end
   local copied, err
   if windows then
     copied, err = copyWindowsStage(path, stage)
   else
-    copied, err = FS.Copy(path, stage)
+    copied, err = FS.Copy(path, directory .. "/")
   end
   if not copied then return nil, err end
   if not windows and not checkPosixAccess(path, stage) then return nil, "could not preserve source file protections" end
   if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
-  local dest, publishErr = publishArchive(stage, prefix, index)
-  if dest and directory then
-    os.remove(stage)
-    os.remove(directory)
-  end
-  return dest, publishErr
+  return publishArchive(stage, prefix, index)
 end
 
 local function keepBrokenFile(path, basename, bytes)
@@ -412,13 +443,13 @@ local function keepBrokenFile(path, basename, bytes)
   end
 
   if newest then
-    local checked, independent = pcall(isIndependentArchive, newest)
+    local checked, independent = pcall(isIndependentArchive, newest, path)
     if checked and independent and store.read(newest) == bytes then return newest end
   end
   local stamp = os.date("%Y%m%d-%H%M%S")
   if newestStamp and newestStamp > stamp then stamp = newestStamp end
   local index = stamp == newestStamp and nextArchiveIndex(newestIndex) or "1"
-  return saveArchive(path, bytes, directory .. archivePrefix .. stamp, index)
+  return saveArchive(path, basename, bytes, directory .. archivePrefix .. stamp, index)
 end
 
 function M.new(path, decl, log)

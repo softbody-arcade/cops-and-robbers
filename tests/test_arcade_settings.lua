@@ -344,6 +344,10 @@ test("settings changed before staging leave no rejected copy", function()
   end)
 end)
 
+local function stagingFile(src, directory)
+  return directory:gsub("/$", "") .. "/" .. src:match("[^/]+$")
+end
+
 test("a regular file replacing a successful fallback copy survives rejection and reload", function()
   withSettings("{broken", function(service, path, backup, logs)
     local copy = FS.Copy
@@ -351,8 +355,8 @@ test("a regular file replacing a successful fallback copy survives rejection and
     FS.Copy = function(src, dst)
       assert(copy(src, dst))
       assert(store.write(path .. ".other", "{replacement"))
-      assert(os.rename(path .. ".other", dst))
-      replaced = dst
+      replaced = stagingFile(src, dst)
+      assert(os.rename(path .. ".other", replaced))
       return true
     end
     sameValues(service:load(), defaults)
@@ -375,9 +379,9 @@ test("partial and mismatched copies stay outside the archive list", function()
     withSettings("{broken", function(service, path, backup, logs)
       local copy = FS.Copy
       local stage
-      FS.Copy = function(_, dst)
-        stage = dst
-        assert(store.write(dst, "{part"))
+      FS.Copy = function(src, dst)
+        stage = stagingFile(src, dst)
+        assert(store.write(stage, "{part"))
         return copied, "short copy"
       end
       sameValues(service:load(), defaults)
@@ -410,10 +414,10 @@ test("a competing staging directory survives a failed copy", function()
       end
       return execute(command)
     end
-    FS.Copy = function(_, dst)
-      if FS.Exists(dst) then return false, "occupied" end
-      unconfirmed = dst
-      assert(store.write(dst, "{partial"))
+    FS.Copy = function(src, dst)
+      unconfirmed = stagingFile(src, dst)
+      if FS.Exists(unconfirmed) then return false, "occupied" end
+      assert(store.write(unconfirmed, "{partial"))
       return false, "interrupted"
     end
     local ok, live = pcall(service.load, service)
@@ -431,9 +435,9 @@ end)
 test("a competing child in a reserved staging directory survives a copy collision", function()
   withSettings("{partial extra", function(service, path, backup, logs)
     local copy = FS.Copy
-    local competing = path .. ".corrupt-staging.d/copy"
+    local competing = path .. ".corrupt-staging.d/game.json"
     FS.Copy = function(src, dst)
-      assertEq(dst, competing)
+      assertEq(stagingFile(src, dst), competing)
       assert(store.write(competing, "{partial"))
       return copy(src, dst)
     end
@@ -454,8 +458,8 @@ test("a failed acquisition leaves a competing file with matching bytes", functio
     local copy = FS.Copy
     local competing
     FS.Copy = function(src, dst)
-      competing = dst
-      assert(store.write(dst, "{broken"))
+      competing = stagingFile(src, dst)
+      assert(store.write(competing, "{broken"))
       return copy(src, dst)
     end
     sameValues(service:load(), defaults)
@@ -480,16 +484,145 @@ test("an interrupted snapshot cannot become a reusable archive after restart", f
   end)
 end)
 
+test("the filesystem double copies a file into a directory exactly once", function()
+  withSettings("{broken", function(_, path)
+    local directory = path .. ".workspace"
+    FS.CreateDirectory(directory)
+    local child = directory .. "/game.json"
+    assert(FS.Copy(path, directory))
+    assertEq(store.read(child), "{broken")
+    assert(store.write(child, "{other"))
+    local ok, err = FS.Copy(path, directory)
+    assertEq(ok, false)
+    assertEq(err, "File exists")
+    assertEq(store.read(child), "{other")
+    assert(os.remove(child))
+    FS.CreateDirectory(child)
+    ok, err = FS.Copy(path, directory)
+    assertEq(ok, false)
+    assert(err)
+    assertEq(FS.Exists(child .. "/game.json"), false)
+  end)
+end)
+
+local function intendedCopyTarget(src, dst)
+  if os.execute("test -d '" .. dst .. "'") then return stagingFile(src, dst) end
+  return dst
+end
+
+test("a directory appearing at the intended staging child stays untouched", function()
+  withSettings("{broken", function(service, path, backup)
+    local copy = FS.Copy
+    local child
+    FS.Copy = function(src, dst)
+      child = intendedCopyTarget(src, dst)
+      FS.CreateDirectory(child)
+      assert(store.write(child .. "/sentinel", "keep"))
+      return copy(src, dst)
+    end
+    sameValues(service:load(), defaults)
+    assertEq(store.read(child .. "/sentinel"), "keep")
+    assertEq(FS.Exists(child .. "/game.json"), false)
+    assertEq(store.read(backup), nil)
+    FS.Copy = copy
+    sameValues(service:load(), defaults)
+    assertEq(store.read(backup), "{broken")
+    assertEq(store.read(child .. "/sentinel"), "keep")
+    assertEq(FS.Exists(child .. "/game.json"), false)
+  end)
+end)
+
+test("losing the staging directory never turns its name into a config copy", function()
+  withSettings("{broken", function(service, path, backup)
+    local directory = path .. ".corrupt-staging.d"
+    local copy = FS.Copy
+    FS.Copy = function(src, dst)
+      assert(os.remove(directory))
+      return copy(src, dst)
+    end
+    sameValues(service:load(), defaults)
+    assertEq(FS.Exists(directory), false)
+    assertEq(store.read(backup), nil)
+    assertEq(store.read(path), "{broken")
+  end)
+end)
+
+for _, method in ipairs({ "preferred", "fallback" }) do
+  test("a replacement at the former stage name survives " .. method .. " publication and reload", function()
+    withSettings("{broken", function(service, path, backup, logs)
+      local execute, copy = os.execute, FS.Copy
+      local stage, replaced
+      FS.Copy = function(src, dst)
+        stage = intendedCopyTarget(src, dst)
+        return copy(src, dst)
+      end
+      os.execute = function(command)
+        if method == "fallback" and command:match("^python3 ") then return nil, "exit", 127 end
+        local ok, kind, code = execute(command)
+        if stage and not replaced and store.read(backup) == "{broken" then
+          local other = assert(io.open(path .. ".other", "wb"))
+          assert(other:write("{competing"))
+          assert(other:close())
+          assert(os.rename(path .. ".other", stage))
+          replaced = true
+        end
+        return ok, kind, code
+      end
+      local ok, live = pcall(service.load, service)
+      os.execute, FS.Copy = execute, copy
+      assert(ok, live)
+      sameValues(live, defaults)
+      assert(replaced)
+      assertEq(store.read(stage), "{competing")
+      local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+      sameValues(restarted:load(), defaults)
+      sameValues(logs, { kept, kept })
+      assertEq(store.read(stage), "{competing")
+      assertEq(store.read(backup), "{broken")
+      assertEq(FS.Exists(backup .. "-2"), false)
+    end)
+  end)
+end
+
+test("the hard-link fallback keeps its stage and reuses only that two-link archive", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local execute = os.execute
+    os.execute = function(command)
+      if command:match("^python3 ") then return nil, "exit", 127 end
+      return execute(command)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute = execute
+    assert(ok, live)
+    sameValues(live, defaults)
+    local stage = path .. ".corrupt-staging.d/game.json"
+    assertEq(store.read(stage), "{broken")
+    assert(os.execute("test '" .. stage .. "' -ef '" .. backup .. "'"))
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    assertEq(FS.Exists(backup .. "-2"), false)
+    sameValues(logs, { kept, kept })
+
+    local unrelated = path .. ".corrupt-staging-2notes.d"
+    FS.CreateDirectory(unrelated)
+    assert(os.rename(stage, unrelated .. "/game.json"))
+    sameValues(restarted:load(), defaults)
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assertEq(store.read(unrelated .. "/game.json"), "{broken")
+    assertEq(logs[3], kept .. "-2")
+  end)
+end)
+
 test("a replacement survives a failed publication after byte verification", function()
   withSettings("{broken", function(service, path, backup, logs)
     local execute, copy = os.execute, FS.Copy
     local stage
     FS.Copy = function(src, dst)
-      stage = dst
+      stage = stagingFile(src, dst)
       return copy(src, dst)
     end
     os.execute = function(command)
-      if command:match("^link ") then
+      if command:match("^link ") or command:match("^python3 ") then
         local other = assert(io.open(path .. ".other", "wb"))
         assert(other:write("{competing"))
         assert(other:close())
@@ -525,7 +658,7 @@ test("publishing an archive preserves a competing destination and tries a new su
       assert(competing:close())
     end
     os.execute = function(command)
-      if command:match("^link ") then compete() end
+      if command:match("^link ") or command:match("^python3 ") then compete() end
       return execute(command)
     end
     FS.Rename = function(src, dst)
@@ -670,7 +803,7 @@ test("copy failure logs the error and loads defaults", function()
     FS.Copy = function(src, dst)
       assertEq(src, path)
       assert(dst ~= backup)
-      assertEq(FS.Exists(dst), false)
+      assertEq(FS.Exists(stagingFile(src, dst)), false)
       called = true
       return nil, "denied"
     end
@@ -724,9 +857,9 @@ test("a copy with broader permissions stays inside the private staging directory
     assert(os.execute("chmod 600 '" .. path .. "'"))
     local copy, stage = FS.Copy
     FS.Copy = function(src, dst)
-      stage = dst
+      stage = stagingFile(src, dst)
       assert(copy(src, dst))
-      assert(os.execute("chmod 644 '" .. dst .. "'"))
+      assert(os.execute("chmod 644 '" .. stage .. "'"))
       return true
     end
     sameValues(service:load(), defaults)

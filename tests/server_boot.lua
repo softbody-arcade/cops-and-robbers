@@ -172,6 +172,11 @@ local function fakes(env, opts)
     Copy = function(from, to)
       local src = "'" .. from:gsub("'", "'\\''") .. "'"
       local dst = "'" .. to:gsub("'", "'\\''") .. "'"
+      if os.execute("test -f " .. src .. " && test -d " .. dst) then
+        to = to .. "/" .. from:match("[^/]+$")
+        dst = "'" .. to:gsub("'", "'\\''") .. "'"
+        if os.execute("test -d " .. dst) then return false, "Invalid argument" end
+      end
       if os.execute("test " .. src .. " -ef " .. dst) then return false, "Invalid argument" end
       if os.execute("test -e " .. dst .. " || test -L " .. dst) then return false, "File exists" end
       local input, err = io.open(from, "rb")
