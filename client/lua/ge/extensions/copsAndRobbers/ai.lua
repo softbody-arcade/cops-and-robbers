@@ -108,6 +108,9 @@ end
 
 function M.setup(d, center, heading)
   M.remove()
+  if type(d.instanceFloor) == "number" and d.instanceFloor % 1 == 0 then
+    lastInstance = math.max(lastInstance, d.instanceFloor)
+  end
   aiOnly = d.aiOnly == true
   if not center then
     local own = game.ownVehicle()

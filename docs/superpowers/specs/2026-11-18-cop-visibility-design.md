@@ -195,7 +195,7 @@ The server applies the existing 3D distance bound of host maximum + 50 m to each
 
 ### Replacing a Practice vehicle
 
-Assign each locally spawned AI vehicle a new, monotonically increasing instance number within the connection. Include it in the existing issuer-only vehicle registration and in every sight report for that cop. Reset report state at round boundaries and on replacement.
+Assign each locally spawned AI vehicle a new, monotonically increasing instance number within the connection. When the server sends `cnr_setupAI`, it includes the highest AI instance already accepted on the issuer's connection as the optional `instanceFloor`. The client issues instances above both this floor and its own last issued instance, including after a Lua reload. Include the instance in the existing issuer-only vehicle registration and in every sight report for that cop. Reset report state at round boundaries and on replacement.
 
 A repeated registration of the same live instance preserves its sight. Deletion by its owner, reassignment of the vehicle ID, slot remap and round teardown clear the affected slot's seen, lost-at and freshness entries. If a new car reuses the same vehicle ID a moment later, require a fresh report from the new instance. A delayed true report for the old instance cannot restore its sight or grace. Replacing the Practice AI **runner** invalidates all observers' sight of the old target. The server credits AI observations to the individual slot and the existing Practice exclusion keeps those rounds out of the production leaderboard.
 
