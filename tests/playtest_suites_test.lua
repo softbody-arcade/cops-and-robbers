@@ -1542,47 +1542,137 @@ assert(savedPrefs.route == "never", "cleanup restores the route preference")
 game.require, game.copsAndRobbers = originalRequire, originalGame
 
 do
-  local reload = steps[indexOf("#73 reload / reload arcade")]
-  local previousExtensions, previousHandlers, previousBe = game.extensions, game.AddEventHandler, game.be
+  local env = setmetatable({}, {__index = game})
+  env._G = env
+  local suite = loadSuite("cnr_reload", env)
+  local function step(label)
+    for _, item in ipairs(suite) do
+      if item.name == "#73 reload / " .. label then return item end
+    end
+    error("missing reload step " .. label)
+  end
+
+  local events, passed, sent, packets, restored = {}, {}, {}, {}, {}
+  local sitOutRestored
+  local active = {arcade = true, copsAndRobbers = true}
+  local sample, loads, hidden = {}, {}, true
+  local pid, server = 7, {}
+  env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return server end}
+  env.MPConfig = {getPlayerServerID = function() return pid end}
+  env.jsonEncode = function(value) return string.format("%q", value) end
+  env.jsonDecode = function() return sample end
+  env.require = function(name)
+    if name == "copsAndRobbers/playerSettings" then return settingsModule end
+    assert(name ~= "copsAndRobbers/hudfeed", "playtest must let server replies restore the HUD")
+    return require(name)
+  end
+  env.jsonReadFile = function() return {hudHidden = hidden} end
+  env.copsAndRobbers = {ui = function(msg)
+    if msg.action == "setting" then hidden = msg.value end
+    if msg.action == "color" then restored[#restored + 1] = msg.hex or false end
+    if msg.action == "sitOut" then sitOutRestored = msg.on end
+  end}
+  env.be = {executeJS = function(_, js)
+    assert(js:find(".hud-lobby", 1, true) and js:find("getComputedStyle", 1, true))
+    env.cnrReloadHudSample(tostring(env.state), env.state.hudSampleId, "sample")
+  end}
   local arcadeEvents = {cnr_sky = true, cnr_lightningPositions = true, cnr_lightningClock = true}
   local eventTriggers = setmetatable({}, {__index = function(_, event)
     return {{source = arcadeEvents[event] and "arcade" or "copsAndRobbers"}}
   end})
-  game.AddEventHandler = function(event) return eventTriggers[event] end
-  game.be = {getPlayerVehicle = function() return {} end}
-  game.require = function(name)
-    assert(name ~= "copsAndRobbers/hudfeed", "playtest must let server replies restore the HUD")
-    return require(name)
+  env.AddEventHandler = function(event) return eventTriggers[event] end
+  local function emit(event, data)
+    for _, fn in ipairs(events[event] or {}) do fn(data) end
   end
-  local listeners, passed, notes = {}, {}, {}
-  local loads = 0
-  game.extensions = {isExtensionLoaded = function() return true end, load = function(name)
-    assert(name == "arcade")
-    loads = loads + 1
-    if listeners.cnr_mode then listeners.cnr_mode({version = "test"}) end
-  end}
-  local reloadCtx = {
-    state = {unloaded = true}, t = 0,
-    listen = function(event, fn) listeners[event] = fn end,
+  env.extensions = {
+    isExtensionLoaded = function(name) return active[name] == true end,
+    unload = function(name)
+      active.copsAndRobbers = false
+      if name == "arcade" then active.arcade = false end
+    end,
+    load = function(name)
+      loads[#loads + 1] = name
+      active[name], active.copsAndRobbers = true, true
+      emit("cnr_mode", {version = "test"})
+    end,
+  }
+  local ctx = {
+    state = {panel = {phase = "idle"}}, t = 0,
+    listen = function(event, fn)
+      events[event] = events[event] or {}
+      table.insert(events[event], fn)
+    end,
+    send = function(event, packet)
+      sent[#sent + 1] = event
+      packets[#sent] = packet
+    end,
     check = function(name, ok) assert(ok, name) end,
     pass = function(name, detail) passed[name] = detail end,
     fail = function(_, why) error(why) end,
-    note = function(note) notes[#notes + 1] = note end,
+    note = function() end,
   }
-  reload.enter(reloadCtx)
-  assert(reload.timeout > 0 and reload.timeout <= 20, "HUD refresh must have a bounded wait")
-  assert(loads == 1 and not reloadCtx.state.unloaded, "reload both extensions once")
-  assert(not reload.poll(reloadCtx), "wait for fresh replies after loading")
-  listeners.cnr_myColor({})
-  listeners.cnr_rules({carMode = "random"})
-  listeners.cnr_lobby({online = 2})
-  assert(not reload.poll(reloadCtx), "wait for the station list too")
-  listeners.cnr_stationList({map = "west_coast_usa", stations = {}})
-  assert(reload.poll(reloadCtx) and passed["HUD state after reload"], "report success after all refresh replies")
-  reloadCtx.state.unloaded = true
-  steps.cleanup(reloadCtx, true)
-  assert(loads == 2 and not reloadCtx.state.unloaded and #notes == 0, "cleanup reloads arcade without a HUD workaround")
-  game.require, game.extensions, game.AddEventHandler, game.be = originalRequire, previousExtensions, previousHandlers, previousBe
+  env.state = ctx.state
+  local function tick(item, reading)
+    sample = reading
+    ctx.t = ctx.t + 0.3
+    return item.poll(ctx)
+  end
+
+  local save = step("save test colour")
+  save.enter(ctx)
+  assert(#sent == 1 and sent[1] == "cnr_hudReady" and not hidden, "read the baseline and show the HUD")
+  emit("cnr_myColor", {})
+  assert(not tick(save, {visible = true, colour = "#aaaaaa"}), "wait for the baseline colour")
+  assert(not tick(save, {visible = true, status = "You're sitting out", colour = ""}), "start saving the test colour")
+  assert(restored[1] == "#2fb36b" and ctx.state.reloadColorBackup.hex == nil, "preserve an absent colour")
+  emit("cnr_myColor", {hex = restored[1]})
+  assert(save.poll(ctx), "server confirmed the saved colour")
+
+  env.extensions.unload("arcade")
+  ctx.state.unloaded, ctx.state.panel.phase = "arcade", "running"
+  local colour = restored[1]
+  local visible = {visible = true, status = "Practice round: Host", online = "2 online", colour = colour}
+  local blank = {visible = false}
+  local function observe(name, check)
+    local reload = step("reload " .. name)
+    reload.enter(ctx)
+    assert(reload.timeout > 0 and reload.timeout <= 20, "HUD refresh must have a bounded wait")
+    local loadCount = #loads
+    assert(not tick(reload, visible) and #loads == loadCount, "wait for the old HUD to disappear")
+    emit("cnr_rules", {carMode = "random"})
+    assert(not tick(reload, blank) and loads[#loads] == name, "load exactly the requested extension")
+    emit("cnr_myColor", {hex = "#aaaaaa"})
+    emit("cnr_lobby", {online = 2, practice = "Host"})
+    emit("cnr_stationList", {map = "west_coast_usa", stations = {}})
+    assert(not tick(reload, visible), "fresh rules and the matching saved colour are required")
+    emit("cnr_rules", {carMode = "random"})
+    assert(not tick(reload, visible), "the replay must contain the saved colour")
+    emit("cnr_myColor", {hex = colour})
+    assert(not tick(reload, blank) and not passed[check], "server replies alone must not pass")
+    assert(not tick(reload, {visible = true, status = visible.status, online = visible.online, colour = ""}),
+      "an uncoloured DOM must not pass")
+    assert(tick(reload, visible) and passed[check], "pass only after rendering the refreshed practice lobby")
+  end
+  observe("arcade", "HUD state after reload")
+  observe("copsAndRobbers", "HUD state after direct game reload")
+  assert(#sent == 1 and #loads == 2, "reloads rely on the normal extension handshake")
+
+  local restore = step("restore saved colour")
+  restore.enter(ctx)
+  assert(restored[2] == false and not restore.poll(ctx), "request removal of the temporary colour")
+  emit("cnr_myColor", {})
+  assert(restore.poll(ctx) and not ctx.state.reloadColorBackup, "wait for the original colour to be confirmed")
+
+  ctx.state.reloadColorBackup = {hex = "#101010"}
+  ctx.state.unloaded = "copsAndRobbers"
+  env.extensions.unload("copsAndRobbers")
+  ctx.state.round, ctx.state.sittingOut, ctx.state.panelOpen = true, true, true
+  ctx.state.saved, ctx.state.changed = {weather = "clear"}, {weather = true}
+  suite.cleanup(ctx)
+  assert(loads[3] == "copsAndRobbers" and restored[3] == "#101010" and hidden and not env.cnrReloadHudSample,
+    "interruption reloads the direct target and restores the original colour and visibility")
+  assert(sitOutRestored and packets[2].text == "stop" and packets[3].values.weather == "clear" and packets[4].action == "close",
+    "interruption preserves the original sit-out state, stops the practice and restores the original host settings")
 end
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
