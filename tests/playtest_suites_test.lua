@@ -685,7 +685,7 @@ do
     return distance
   end
   game.quatFromDir = function(d, upVector) up = upVector return {x = d.x, y = d.y, z = d.z, w = 1} end
-  game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot, via = "safe"} end}
+  game.spawn = {safeTeleport = function(obj, pos, rot, _, _, _, _, resetVehicle) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot, via = "safe", resetVehicle = resetVehicle} end}
   local entered
   game.be = {getPlayerVehicle = function() return playerCar end, getObjectByID = function(_, id) return cars[id] end,
     enterVehicle = function(_, index, car) entered = car end}
@@ -983,6 +983,7 @@ do
     "the runner is placed right after release, before the slow measurement, so the game keeps the move")
   playerCar.pos, copCar.pos = game.vec3(10, 20, 30), game.vec3(40, 50, 60)
   start("#12 night sight dark / place at dark spot, lamps off", c)
+  assert(teleports[#teleports].resetVehicle == false, "dark-road placement must preserve runner physics across frames")
   local dk = spots.nightDark
   assert(near(playerCar.pos.x, dk.x) and near(playerCar.pos.y, dk.y), "runner placed at the dark spot first")
   start("#12 night sight dark / measure night ranges", c)

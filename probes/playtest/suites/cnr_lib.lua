@@ -377,7 +377,9 @@ local function placeCars(ctx, list)
     end
     local player = be:getPlayerVehicle(0)
     local isPlayer = player and player:getID() == item.obj:getID()
-    if spawn and spawn.safeTeleport and not isPlayer then
+    if item.preservePhysics then
+      spawn.safeTeleport(item.obj, pos, rotation, nil, nil, nil, nil, false)
+    elseif spawn and spawn.safeTeleport and not isPlayer then
       spawn.safeTeleport(item.obj, pos, rotation)
     else
       item.obj:setPositionRotation(pos.x, pos.y, pos.z, rotation.x, rotation.y, rotation.z, rotation.w)
@@ -1443,7 +1445,7 @@ return function(helpers, areas)
           end)
         end
         placeRunner(function(ctx)
-          placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = currentSpots().nightDark}})
+          placeCars(ctx, {{obj = assert(be:getPlayerVehicle(0), "player vehicle missing"), spot = currentSpots().nightDark, preservePhysics = true}})
           lamps(false)
         end)
         run("measure night ranges", "Computing how far a cop sees in the dark and under a streetlight, and choosing a cop distance.", function(ctx)
