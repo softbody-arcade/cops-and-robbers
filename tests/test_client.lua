@@ -6254,6 +6254,19 @@ test("runner registration changes between frames renew sight even with a reused 
   end
 end)
 
+test("a new instance of the same runner car renews the human sight report", function()
+  local env = bootClient()
+  copInChase(env)
+  for _, instance in ipairs({7, 8}) do
+    local cursor = #env.sent
+    env.fire("cnr_roundCars", {keys={"1-100", "2-0"}, instances={["2-0"]=instance, ["1-100"]=42}})
+    sample(env)
+    local report = reportsSince(env, cursor).human
+    assertEq(report and report.seen, true)
+    assertEq(report.runnerInstance, instance)
+  end
+end)
+
 test("attached driving views look down the side street from the assigned car", function()
   withCamera(function(free)
     local env, camera, rays = sightFixture()

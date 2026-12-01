@@ -5307,7 +5307,8 @@ test("replacing a human runner leaves all cops with the old target's last positi
     env.vehicles[1][1] = "replacement"
     env.vidPositions["1-1"] = {pos={200,0,0}, vel={0,0,0}}
     if change == "placement acknowledgement" then env.call("cnr_myVehicle", 1, '{"vid":1}') end
-    env.call("cnr_sight", 2, '{"seen":false}')
+    local runnerInstance = decodeJson(env.lastSent("cnr_roundCars").data).instances["1-1"]
+    env.call("cnr_sight", 2, encode({seen=false, runnerInstance=runnerInstance}))
     advanceSight(env, 4)
     for pid = 2, 3 do
       local last = decodeJson(sentTo(env, "cnr_lastSeen", pid))
@@ -5315,11 +5316,41 @@ test("replacing a human runner leaves all cops with the old target's last positi
       assertEq(last.pos.x, 0, change)
     end
     assertEq(runnerSpotted(env), false, change)
-    env.call("cnr_sight", 2, '{"seen":true}')
+    env.call("cnr_sight", 2, encode({seen=true, runnerInstance=runnerInstance}))
     advanceSight(env)
     assertEq(decodeJson(sentTo(env, "cnr_lastSeen", 2)).pos.x, 200)
     env.cleanup()
   end
+end)
+
+test("delayed human sight cannot spot a replacement using the same vehicle ID", function()
+  local env = boot({config='{"helicopter":false}'})
+  env.startRound()
+  env.positions[2] = 300
+  confirmDrivers(env, 2)
+  chase(env)
+  local function sightPacket()
+    local snapshot = decodeJson(env.lastSent("cnr_roundCars").data)
+    return encode({seen=true, runnerInstance=snapshot.instances and snapshot.instances["1-0"]})
+  end
+  local delayed = sightPacket()
+  for replacement = 1, 2 do
+    env.call("onVehicleDeleted", 1, 0)
+    env.vehicles[1][0] = nil
+    assertEq(env.call("onVehicleSpawn", 1, 0, spawnOf(1, 0, "pickup", "vehicles/pickup/base.pc")), 0)
+    env.vehicles[1][0] = "replacement"
+    env.call("cnr_myVehicle", 1, '{"vid":0}')
+    local fresh = sightPacket()
+    env.sent = {}
+    env.call("cnr_sight", 2, delayed)
+    advanceSight(env)
+    assertEq(runnerSpotted(env) == true, false, "delayed report for replacement " .. replacement)
+    env.call("cnr_sight", 2, fresh)
+    advanceSight(env)
+    assertEq(runnerSpotted(env), true, "fresh report for replacement " .. replacement)
+    delayed = fresh
+  end
+  env.cleanup()
 end)
 
 test("a cop replacement forgets only its own sight and duplicate acknowledgements preserve grace", function()
