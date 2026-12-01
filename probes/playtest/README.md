@@ -77,18 +77,18 @@ Remove the installed runner, app and suites with the same arcade-base checkout.
 
 ## Repaint and rebuild (#28)
 
-Run `cnr_28` on the idle test server as host with no scheduled round. The rebuild needs an existing evolving build. Both cases use separate Practice runner rounds. The suite waits for the server to publish the seated car's registration during prep, then saves a different nonempty colour or applies the existing build. It never presses GO. It restores the saved colour, host car mode and sit-out status and closes the panel subscription if it opened it. If another round takes over, the suite leaves that round alone and reports any host state it could not restore.
+Before staging `cnr_28`, reserve a dedicated test server and one BeamNG client for the whole run, including cleanup. The probe uses host commands that act on the current round, so this reservation must exclude every other source of round commands.
 
-From the maintainer's checkout of `develop`, use the full reviewed suite commit and a trusted arcade-base checkout.
-
-```sh
-make playtest SUITE=cnr_28 SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"
-```
-
-With the suite installed and the host connected, use this GE console line.
+1. Set `MaxPlayers = 1` on the dedicated test server and restrict the BeamMP port to loopback ingress for TCP and UDP. Stage the reviewed SHA with `make start-test SHA="$SHA"` from the maintainer's trusted checkout of `develop`. Use `ss -ltnup` to match both listeners to the test server process. If either is bound beyond loopback, verify an ingress rule covering both protocols and address families, or use an isolated namespace with no other peers. A private server listing alone does not restrict direct connections.
+2. Connect only the reserved host client to `127.0.0.1` on the confirmed test port. Check that the host panel lists only this host and is idle, with Automatic next round off and no pending countdown. Stop other automation and leave the panel, console and server controls alone for the duration. The rebuild needs an existing evolving build.
+3. Install the trusted runner and reviewed suites as described above. After verifying the staging conditions, replace `TEST_PORT` with the numeric port and run this one GE console line.
 
 ```lua
-extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_28")
+extensions.load("arcadePlaytest"); cnr28ExclusivePort = TEST_PORT; arcadePlaytest.run("cnr_28")
 ```
+
+The port confirmation is consumed once. The suite checks the loopback session, host-only roster and automatic-round state before making changes and rechecks them during the run. The ordinary `make playtest SUITE=cnr_28` entry supplies no staging confirmation. Keep the suite offline if exclusive control cannot be established.
+
+Both cases start separate Practice runner rounds. Each waits for the server to publish the seated car's registration during prep. The suite then saves a different nonempty colour or applies the existing build. It never presses GO. Normal completion restores the original colour, car mode and sit-out status after checking that the host is idle. After an interruption or loss of exclusive control, use the recovery notes in the suite report. Check which round is active before cancelling anything and restore the recorded values only while idle.
 
 For each case, match the host name and the BeamMP `vid` in the client report to `<host> placed the round car (vid <vid>)` in the captured server log. Use the UTC action and send times and the order of the log lines. The initial server registration belongs before the action. Look for a fresh server line after the action even if the vehicle kept the same ID. Record the initial and final game IDs, the destruction callbacks for the initial ID during the observation window, and the fresh server line or its absence separately for repaint and rebuild. The client records a matching placement send attempt and the seat state separately. The server log determines whether the packet was acknowledged. A skipped case has no live verdict.

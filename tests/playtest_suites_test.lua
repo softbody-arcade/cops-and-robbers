@@ -224,6 +224,8 @@ end
 local function replayCnr28(scenario)
   local repaintSends = scenario ~= "no-repaint"
   local env = setmetatable({}, {__index = _G})
+  env._G = env
+  env.cnr28ExclusivePort = scenario ~= "unarmed" and 32123 or nil
   local listeners, sent, notes, results = {}, {}, {}, {}
   local gameId, vid = 12, 4
   local function event(name, data)
@@ -235,7 +237,10 @@ local function replayCnr28(scenario)
   end
   local function panel(phase, mode, runner)
     event("cnr_panelState", {phase = phase, test = phase ~= "idle", runner = runner or "Host", settings = {carMode = mode},
-      evolving = mode == "evolving", build = {label = "fixture"}})
+      evolving = mode == "evolving", build = {label = "fixture"},
+      players = scenario == "extra-client" and {{name = "Host"}, {name = "Guest"}} or {{name = "Host"}},
+      autoNext = scenario == "scheduled" and {seconds = 5} or nil,
+      auto = scenario == "auto-enabled"})
   end
   local hud = {
     pushNow = function() env.guihooks.trigger("CnRHud", {visible = true, color = "#d126fe"}) end,
@@ -246,6 +251,9 @@ local function replayCnr28(scenario)
     if name == "copsAndRobbers/apps" then return {isOpen = function() return false end} end
     error(name)
   end
+  env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function()
+    return {ip = "127.0.0.1", port = scenario == "wrong-port" and 32124 or 32123}
+  end}
   env.arcadePlaytest = {}
   env.extensions = {hookUpdate = function(name) assert(name == "onVehicleDestroyed") end}
   env.guihooks = {trigger = function() end}
@@ -287,8 +295,21 @@ local function replayCnr28(scenario)
     end
     return count
   end
+  local function recovery(text)
+    assert(table.concat(notes, "\n"):find(text, 1, true), "missing manual recovery evidence: " .. text)
+  end
+  if scenario == "unarmed" or scenario == "wrong-port" then
+    assert(not pcall(start, "Open host panel") and #sent == 0, "unauthorized entry must not send anything")
+    return
+  end
   local preflight = start("Open host panel")
   panel("idle", "random")
+  if scenario == "extra-client" or scenario == "scheduled" or scenario == "auto-enabled" then
+    assert(not pcall(preflight.poll, ctx), "exclusive staging preflight must fail closed")
+    suite.cleanup(ctx)
+    assert(countCommand("test runner") == 0 and countCommand("stop") == 0)
+    return
+  end
   assert(preflight.poll(ctx))
   local participant = start("Join Practice roster")
   assert(not participant.poll(ctx), "wait for sit-out readback")
@@ -331,6 +352,15 @@ local function replayCnr28(scenario)
   assert(not prep.poll(ctx), "registration must match the seated car")
   event("cnr_roundCars", {keys = {"7-4"}})
   assert(prep.poll(ctx))
+  if scenario == "late-warning" then
+    event("cnr_panelReply", {tone = "warn", text = "A round is already running"})
+    panel("prep", "random")
+    assert(not pcall(start, "repaint / stop practice"), "matching panel after a late refusal must not restore ownership")
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "refused start must never reach either stop path")
+    recovery("Restore host sit-out when idle to true")
+    return
+  end
   local repaint = start("repaint / observe replacement")
   local color = sent[#sent][2].hex
   assert(color and color ~= "#d126fe", "repaint saves a different nonempty colour")
@@ -364,6 +394,13 @@ local function replayCnr28(scenario)
   end
   local stop = start("repaint / stop practice")
   assert(countCommand("stop") == 0 and not stop.poll(ctx), "request a fresh panel state before stopping")
+  if scenario == "refresh-interrupt" then
+    suite.cleanup(ctx)
+    assert(countCommand("stop") == 0, "cleanup must not use a cached panel while the stop refresh is outstanding")
+    recovery("Restore saved colour when idle to #d126fe")
+    recovery("Practice stop unconfirmed")
+    return
+  end
   if scenario == "superseded-stop" then
     panel("prep", "random", "Other host")
     local ok, verdict = pcall(stop.poll, ctx)
@@ -376,6 +413,19 @@ local function replayCnr28(scenario)
   assert(not stop.poll(ctx) and countCommand("stop") == 1, "stop the confirmed Practice and wait for idle")
   panel("idle", "random")
   assert(stop.poll(ctx))
+  if scenario == "new-prep-before-colour" or scenario == "new-setup-before-colour" then
+    if scenario == "new-prep-before-colour" then
+      panel("prep", "random", "Other host")
+    else
+      event("cnr_roundSetup", {phase = "prep", role = "runner", runnerId = 7, practice = true})
+    end
+    local before = #sent
+    assert(not pcall(start, "Restore saved colour"), "restore must recheck idle immediately before its write")
+    suite.cleanup(ctx)
+    assert(#sent == before + 1 and sent[#sent][2].action == "close", "preserve the superseding round")
+    recovery("Restore saved colour when idle to #d126fe")
+    return
+  end
   local restore = start("Restore saved colour")
   assert(sent[#sent][1] == "cnr_color" and sent[#sent][2].hex == "#d126fe")
   assert(not restore.poll(ctx), "wait for colour restore acknowledgement")
@@ -414,13 +464,16 @@ local function replayCnr28(scenario)
   suite.cleanup(ctx)
   assert(countCommand("stop") == 2, "cleanup stops the confirmed Practice")
   assert(env.TriggerServerEvent == send and env.arcadePlaytest.onVehicleDestroyed == nil, "detach observations")
-  assert(sent[#sent - 2][2].values.carMode == "random", "restore host car mode")
-  assert(sent[#sent - 1][2].on == true, "restore host sit-out")
+  recovery("Restore host car mode when idle to random")
+  recovery("Restore host sit-out when idle to true")
+  assert(sent[#sent - 1][2].text == "stop", "restore only after idle has been confirmed")
   assert(sent[#sent][2].action == "close", "close a probe-owned panel subscription")
 end
 
-for _, scenario in ipairs({"success", "no-repaint", "wrong-rebuild", "rejected", "before-start",
-  "waiting-cleanup", "superseded-stop", "superseded-cleanup", "replacement-setup"}) do
+for _, scenario in ipairs({"late-warning", "refresh-interrupt", "new-prep-before-colour",
+  "new-setup-before-colour", "unarmed", "wrong-port", "extra-client", "scheduled", "auto-enabled", "success", "no-repaint",
+  "wrong-rebuild", "rejected", "before-start", "waiting-cleanup", "superseded-stop",
+  "superseded-cleanup", "replacement-setup"}) do
   replayCnr28(scenario)
 end
 
