@@ -319,12 +319,99 @@ test("a gap in same-second archives keeps their numeric order", function()
   end)
 end)
 
+test("an interrupted snapshot cannot become a reusable archive after restart", function()
+  withSettings("{partial extra", function(service, path, backup, logs)
+    local copy = FS.Copy
+    local interrupted
+    FS.Copy = function(_, dst)
+      interrupted = dst
+      assert(store.write(dst, "{partial"))
+      return false, "interrupted"
+    end
+    sameValues(service:load(), defaults)
+    FS.Copy = copy
+    assertEq(store.read(path), "{partial extra")
+    assertEq(logs[1], warning .. "could not keep a copy: interrupted")
+    assertEq(FS.Exists(backup), false)
+    assert(interrupted and interrupted ~= backup)
+
+    assert(store.write(path, "{partial"))
+    local restarted = settings.new(path, decl, function(line) logs[#logs + 1] = line end)
+    sameValues(restarted:load(), defaults)
+    assertEq(store.read(backup), "{partial")
+    assertEq(logs[2], kept)
+  end)
+end)
+
+test("publishing an archive preserves a competing destination and tries a new suffix", function()
+  withSettings("{broken", function(service, path, backup, logs)
+    local execute, rename = os.execute, FS.Rename
+    local raced = false
+    local function compete()
+      if raced then return end
+      raced = true
+      local competing = assert(io.open(backup, "wb"))
+      assert(competing:write("{competing"))
+      assert(competing:close())
+    end
+    os.execute = function(command)
+      if command:match("^link ") then compete() end
+      return execute(command)
+    end
+    FS.Rename = function(src, dst)
+      if dst == backup then compete() end
+      return rename(src, dst)
+    end
+    local ok, live = pcall(service.load, service)
+    os.execute, FS.Rename = execute, rename
+    assert(ok, live)
+    sameValues(live, defaults)
+    assertEq(raced, true)
+    assertEq(store.read(backup), "{competing")
+    assertEq(store.read(backup .. "-2"), "{broken")
+    assertEq(store.read(path), "{broken")
+    assertEq(logs[1], kept .. "-2")
+  end)
+end)
+
+for _, failure in ipairs({ "missing", "throwing" }) do
+  for _, platform in ipairs({ "POSIX", "Windows" }) do
+    test(platform .. " " .. failure .. " independence checks still allow a new archive", function()
+      withSettings("{broken", function(service, path, backup, logs)
+        assert(store.write(backup, "{broken"))
+        FS.ListFiles = function() return { copyName } end
+        local popen, execute, config = io.popen, os.execute, package.config
+        local unavailable
+        if failure == "throwing" then unavailable = function() error("inspection unavailable") end end
+        if platform == "Windows" then
+          package.config = "\\"
+          os.execute = unavailable
+          FS.Copy = function(src, dst)
+            assert(FS.Exists(dst) == false)
+            return store.write(dst, assert(store.read(src)))
+          end
+        else
+          io.popen = unavailable
+        end
+        local ok, live = pcall(service.load, service)
+        io.popen, os.execute, package.config = popen, execute, config
+        assert(ok, live)
+        sameValues(live, defaults)
+        assertEq(store.read(backup), "{broken")
+        assertEq(store.read(backup .. "-2"), "{broken")
+        assertEq(store.read(path), "{broken")
+        assertEq(logs[1], kept .. "-2")
+      end)
+    end)
+  end
+end
+
 test("copy failure logs the error and loads defaults", function()
   withSettings("{broken", function(service, path, backup, logs)
     local called = false
     FS.Copy = function(src, dst)
       assertEq(src, path)
-      assertEq(dst, backup)
+      assert(dst ~= backup)
       assertEq(FS.Exists(dst), false)
       called = true
       return nil, "denied"

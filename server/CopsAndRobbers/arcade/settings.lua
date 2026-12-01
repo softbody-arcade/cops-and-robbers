@@ -256,6 +256,11 @@ end
 
 local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
 
+local function posixPath(path)
+  if path:sub(1, 1) ~= "/" then path = "./" .. path end
+  return "'" .. path:gsub("'", "'\\''") .. "'", path
+end
+
 local function isIndependentArchive(path)
   if package.config:sub(1, 1) == "\\" then
     local bytes = {}
@@ -267,12 +272,11 @@ local function isIndependentArchive(path)
       .. '-or $item.LinkType) { exit 1 }; exit 0""'
     return os.execute(command) == true
   end
-  if path:sub(1, 1) ~= "/" then path = "./" .. path end
-  local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
+  local quoted, literal = posixPath(path)
   local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
   if not probe then return false end
   local found = probe:read("*a")
-  return probe:close() and found == path .. "\n"
+  return probe:close() and found == literal .. "\n"
 end
 
 local function nextArchiveIndex(index)
@@ -283,6 +287,41 @@ end
 
 local function laterArchiveIndex(index, previous)
   return #index > #previous or (#index == #previous and index > previous)
+end
+
+local function publishArchiveAt(stage, dest)
+  if package.config:sub(1, 1) == "\\" then
+    return os.rename(stage, dest)
+  end
+  return os.execute("link " .. posixPath(stage) .. " " .. posixPath(dest) .. " 2>/dev/null")
+end
+
+local function publishArchive(stage, prefix, index)
+  while true do
+    local dest = index == "1" and prefix or prefix .. "-" .. index
+    if not FS.Exists(dest) then
+      if publishArchiveAt(stage, dest) then return dest end
+      if not FS.Exists(dest) then return nil, "could not publish the staged archive without overwriting" end
+    end
+    index = nextArchiveIndex(index)
+  end
+end
+
+local function saveArchive(path, bytes, prefix, index)
+  local stagePrefix = path .. ".corrupt-staging"
+  local stage, stageIndex = stagePrefix, "1"
+  while FS.Exists(stage) do
+    stageIndex = nextArchiveIndex(stageIndex)
+    stage = stagePrefix .. "-" .. stageIndex
+  end
+  local copied, copyErr = FS.Copy(path, stage)
+  if not copied then return nil, copyErr end
+  if store.read(stage) ~= bytes then return nil, "staged copy does not contain the config bytes" end
+
+  local ok, dest, err = pcall(publishArchive, stage, prefix, index)
+  os.remove(stage)
+  if not ok then return nil, dest end
+  return dest, err
 end
 
 local function keepBrokenFile(path, basename, bytes)
@@ -305,21 +344,14 @@ local function keepBrokenFile(path, basename, bytes)
     end
   end
 
-  if newest and isIndependentArchive(newest) and store.read(newest) == bytes then return newest end
+  if newest then
+    local checked, independent = pcall(isIndependentArchive, newest)
+    if checked and independent and store.read(newest) == bytes then return newest end
+  end
   local stamp = os.date("%Y%m%d-%H%M%S")
   if newestStamp and newestStamp > stamp then stamp = newestStamp end
-  local prefix = archivePrefix .. stamp
   local index = stamp == newestStamp and nextArchiveIndex(newestIndex) or "1"
-  local name = index == "1" and prefix or prefix .. "-" .. index
-  while FS.Exists(directory .. name) do
-    index = nextArchiveIndex(index)
-    name = prefix .. "-" .. index
-  end
-  local dest = directory .. name
-  local ok, err = FS.Copy(path, dest)
-  if not ok then return nil, err end
-  if store.read(dest) ~= bytes then return nil, "copy does not contain the config bytes" end
-  return dest
+  return saveArchive(path, bytes, directory .. archivePrefix .. stamp, index)
 end
 
 function M.new(path, decl, log)
