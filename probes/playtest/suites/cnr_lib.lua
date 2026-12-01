@@ -296,7 +296,7 @@ local function trailerOf(truck, trailerId)
       local ball = caches[id] and caches[id][towNode]
       local socket = caches[peer] and caches[peer][trailerNode]
       if towNodesMatch(ball, socket) then
-        return be:getObjectByID(peer)
+        return be:getObjectByID(peer), towNode, trailerNode, ball
       end
     end
   end
@@ -314,6 +314,46 @@ local function restoredRig(s)
   local trailer = trailerOf(truck, trailerId)
   if trailer then return truck, trailer end
 end
+
+local function markedRigHalves(s)
+  local truckId = findHalf(s, "us_semi")
+  local trailerId = findHalf(s, "dryvan")
+  assert(truckId and trailerId and truckId == s.spawnedTruckId and trailerId == s.spawnedTrailerId,
+    "the marked, locally owned restored rig changed")
+  return be:getObjectByID(truckId), be:getObjectByID(trailerId)
+end
+
+local function engineHitch(hitch)
+  local attached = false
+  for _, pair in ipairs(assert(core_vehicles.attachedCouplers, "live coupling data unavailable")) do
+    local peer, towNode, trailerNode = peerOf(pair, hitch.towId)
+    if peer or peerOf(pair, hitch.trailerId) then
+      assert(peer == hitch.trailerId and towNode == hitch.towNode and trailerNode == hitch.trailerNode,
+        "a restored rig vehicle is coupled at an unexpected node or to another vehicle")
+      attached = true
+    end
+  end
+  local links = assert(core_vehicles.vehsCouplings, "live vehicle links unavailable")
+  local towLinks, trailerLinks = links[hitch.towId], links[hitch.trailerId]
+  local linked = (towLinks and towLinks[hitch.trailerId]) or (trailerLinks and trailerLinks[hitch.towId])
+  return attached, linked == true
+end
+
+local BREAK_HITCH = [[
+local link = beamstate.attachedCouplers[%d]
+if link and link.obj2id == %d and link.obj2nodeId == %d then
+  obj:detachCoupler(%d, 1)
+end
+]]
+
+local RECONNECT_HITCH = [[
+local c = beamstate.couplerCache[%d]
+if c and c.couplerTag == %q and not beamstate.attachedCouplers[c.cid] and
+    obj:getNodeLatch(c.cid) <= 0 and obj:getNodeCoupler(c.cid) <= 0 then
+  obj:attachExternalCoupler(c.cid, %d, %d, c.couplerStrength or 1000000, c.couplerRadius or 0.2,
+    c.couplerLockRadius or 0.025, c.couplerLatchSpeed or 0.3, c.couplerTargets or 0)
+end
+]]
 
 local function checkPose(ctx, name, car, saved)
   if not car then ctx.fail(name, "vehicle missing") return end
@@ -1135,10 +1175,70 @@ return function(helpers, areas)
       checkPose(ctx, "restored trailer", trailer, ctx.state.trailerPose)
       return true
     end)
+    poll("break restored hitch", 5, "Breaking the restored towing hitch and waiting for the engine and live detector to clear it.", function(ctx)
+      local s = ctx.state
+      markedRigHalves(s)
+      local hitch = s.restoredHitch
+      local attached, linked = engineHitch(hitch)
+      if attached or linked then return end
+      ctx.pass("restored hitch physically detached", hitch.towId .. " -> " .. hitch.trailerId)
+      local registered = core_trailerRespawn.getTrailerData()[hitch.towId]
+      ctx.check("broken hitch still in respawn registry", type(registered) == "table" and registered.trailerId == hitch.trailerId)
+      ctx.check("restored hitch detector cleared", restoredRig(s) == nil)
+      return true
+    end, function(ctx)
+      local s = ctx.state
+      local truck, trailer = markedRigHalves(s)
+      local peer, towNode, trailerNode, ball = trailerOf(truck, trailer:getID())
+      assert(peer and core_vehicles.couplerTagsOptions[ball.couplerTag] == "autoCouple", "no restored fifth-wheel hitch to break")
+      local hitch = {towId = truck:getID(), trailerId = trailer:getID(), towNode = towNode,
+        trailerNode = trailerNode, tag = ball.couplerTag, lockRadius = ball.couplerLockRadius or 0.025}
+      local attached, linked = engineHitch(hitch)
+      assert(attached and linked, "the restored hitch is not present in the engine")
+      s.restoredHitch = hitch
+      truck:queueLuaCommand(string.format(BREAK_HITCH, towNode, hitch.trailerId, trailerNode, towNode))
+    end)
+    poll("recover restored hitch", 10, "Reconnecting the same nodes and waiting for the recovered hitch to settle.", function(ctx)
+      local s = ctx.state
+      local truck = markedRigHalves(s)
+      local hitch = s.restoredHitch
+      local attached, linked = engineHitch(hitch)
+      if attached and linked and trailerOf(truck, hitch.trailerId) then
+        hitch.recoveredAt = hitch.recoveredAt or ctx.t
+        if ctx.t - hitch.recoveredAt < 1 then return end
+        s.rigHitchRecovered = true
+        ctx.pass("restored hitch recovered", hitch.towId .. " -> " .. hitch.trailerId)
+        return true
+      end
+      hitch.recoveredAt = nil
+      if not attached and not linked and ctx.t >= hitch.nextAttach then
+        truck:queueLuaCommand(string.format(RECONNECT_HITCH, hitch.towNode, hitch.tag, hitch.trailerId, hitch.trailerNode))
+        hitch.nextAttach = ctx.t + 0.5
+      end
+    end, function(ctx)
+      local s = ctx.state
+      local truck, trailer = markedRigHalves(s)
+      local hitch = s.restoredHitch
+      local attached, linked = engineHitch(hitch)
+      if not attached and not linked then
+        local pos = truck:getPosition() + truck:getNodePosition(hitch.towNode) - trailer:getNodePosition(hitch.trailerNode)
+        if pos:distance(trailer:getPosition()) > hitch.lockRadius then
+          trailer:setClusterPosRelRot(-1, pos.x, pos.y, pos.z, 0, 0, 0, 1)
+        end
+      end
+      hitch.nextAttach = ctx.t + 0.5
+    end)
     ask("pull away", "Drive the truck away: does the trailer follow?", "Drive the restored truck away and answer whether the trailer follows within five minutes.")
 
     group = "#12 driving with a rig"
-    ask("hitch rig", "Re-hitch the rig if needed, then Pass.", "Re-hitch the rig if needed, then press Pass within five minutes.")
+    when(function(ctx)
+      if not ctx.state.rigHitchRecovered then return true end
+      local truck = restoredRig(ctx.state)
+      local seated = be:getPlayerVehicle(0)
+      return not truck or not seated or truck:getID() ~= seated:getID()
+    end, function()
+      ask("hitch rig", "Re-hitch the rig if needed, then Pass.", "Re-hitch the rig if needed, then press Pass within five minutes.")
+    end)
     run("spawn spare and save IDs", "Spawning a spare vehicle and recording the vehicle IDs.", function(ctx)
       local s = ctx.state
       local truck, trailer = restoredRig(s)

@@ -443,6 +443,54 @@ assert(#inspected == 0, "nothing is inspected before the rig has settled")
 rigCtx.t = 2.2
 assert(inspect.poll(rigCtx), "inspect once the restored trailer is hitched and settled")
 assert(#inspected > 0, "the settled rig is inspected")
+do
+  local detach = steps[indexOf("#12 spectating with a rig / break restored hitch")]
+  local recover = steps[indexOf("#12 spectating with a rig / recover restored hitch")]
+  local commands, checks = {}, {}
+  truck.queueLuaCommand = function(_, command) commands[#commands + 1] = command end
+  truck.getNodePosition = function(_, node) assert(node == 5) return game.vec3(0, -5, 0) end
+  trailer.getNodePosition = function(_, node) assert(node == 9) return game.vec3(0, 7, 0) end
+  trailer.setClusterPosRelRot = function(_, ...)
+    assert(not next(game.core_vehicles.attachedCouplers), "move the trailer only while detached")
+    placement = {...}
+  end
+  local links = {[101] = {[102] = true}, [102] = {[101] = true}}
+  game.core_vehicles.vehsCouplings = links
+  rigCtx.check = function(name, ok) checks[name] = ok end
+  local blocked
+  local other = {state = freshRigState(), t = rigCtx.t, fail = function(_, why) blocked = why end}
+  other.state.spawnedTruckId, other.state.spawnedTrailerId = 101, 102
+  game.MPVehicleGE.isOwn = function(id) return id == 101 end
+  detach.enter(other)
+  assert(blocked and #commands == 0, "do not detach a remote trailer")
+  game.MPVehicleGE.isOwn = allOwned
+  assert(detach.timeout > 0 and recover.timeout > 0, "both transitions have a timeout")
+  detach.enter(rigCtx)
+  assert(#commands == 1 and commands[1]:find("obj:detachCoupler(5, 1)", 1, true), "break only the exact towing node")
+  assert(not detach.poll(rigCtx) and next(checks) == nil, "queuing the detach is not physical evidence")
+  game.core_vehicles.attachedCouplers = uncoupledData
+  assert(not detach.poll(rigCtx), "engine vehicle links must also clear before checking the detector")
+  game.core_vehicles.attachedCouplers = coupledData
+  links[101][102], links[102][101] = nil, nil
+  assert(not detach.poll(rigCtx), "the exact engine hitch must be gone before checking the detector")
+  game.core_vehicles.attachedCouplers = uncoupledData
+  assert(detach.poll(rigCtx), "finish the detach with the trailer registry still stale")
+  assert(checks["broken hitch still in respawn registry"] == true, "exercise the stale registry case")
+  assert(checks["restored hitch detector cleared"] == true, "live coupling clears despite the stale registry")
+  assert(game.core_trailerRespawn.getTrailerData()[101].trailerId == 102, "keep the stale trailer registry fixture")
+  recover.enter(rigCtx)
+  assert(not recover.poll(rigCtx), "recovery waits for actual coupling")
+  rigCtx.t = rigCtx.t + 0.6
+  assert(not recover.poll(rigCtx), "an attach command is not a recovered hitch")
+  assert(#commands == 2 and commands[2]:find("102, 9,", 1, true), "re-hitch only the original marked trailer and node")
+  game.core_vehicles.attachedCouplers = coupledData
+  links[101][102], links[102][101] = true, true
+  rigCtx.t = rigCtx.t + 0.1
+  assert(not recover.poll(rigCtx), "allow the recovered hitch to settle")
+  rigCtx.t = rigCtx.t + 1.1
+  assert(recover.poll(rigCtx), "continue only once the recovered engine hitch is stable")
+  assert(not steps[indexOf("#12 driving with a rig / hitch rig")].active(rigCtx), "skip the manual hitch prompt on success")
+end
 steps.cleanup(rigCtx)
 assert(rigDeletes[101] and rigDeletes[102], "cleanup removes the respawned rig")
 
