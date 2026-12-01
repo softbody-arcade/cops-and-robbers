@@ -5571,12 +5571,21 @@ test("Practice AI sight survives a fresh client Lua state on the same connection
   dofile("tests/client_stubs.lua")
   local env = boot({config='{"helicopter":false}'})
   local function freshClientReports()
-    setupPracticeSight(env, "runner")
+    env.sent = {}
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, PICK)
+    assertEq(sentTo(env, "cnr_setupAI", 1), nil)
     local serverFS = FS
     local client = bootClient()
     client.fire("cnr_roundSetup", decodeJson(sentTo(env, "cnr_roundSetup", 1)))
+    client.tick(1)
+    local placed = assert(client.lastSent("cnr_myVehicle"))
+    placeAI(env, placed.vid, 0)
+    env.positions[1] = 0
+    env.call("cnr_myVehicle", 1, encode(placed))
     client.fire("cnr_setupAI", decodeJson(sentTo(env, "cnr_setupAI", 1)))
     client.tick(1)
+    env.go()
     client.veh.pos = vec3(0, 30, 0)
     for _, car in ipairs(client.spawned) do car.veh.pos = vec3(0, 0, 0) end
     client.fire("cnr_release", {})
