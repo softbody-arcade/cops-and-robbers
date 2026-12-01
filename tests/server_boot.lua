@@ -157,6 +157,34 @@ local function fakes(env, opts)
     JsonPrettify = function(s) return s end,
   }
   _G.FS = {
+    ListFiles = function(p)
+      local quoted = "'" .. p:gsub("'", "'\\''") .. "'"
+      local stream = assert(io.popen("find " .. quoted .. " -mindepth 1 -maxdepth 1 \\( -type f -o -type l \\) -print0"))
+      local names = stream:read("*a")
+      if not stream:close() then return nil end
+      local files = {}
+      for path in names:gmatch("([^%z]+)%z") do files[#files + 1] = path:match("[^/]+$") end
+      return files
+    end,
+    IsFile = function(p)
+      return os.execute("test -f '" .. p:gsub("'", "'\\''") .. "'") == true
+    end,
+    Copy = function(from, to)
+      local src = "'" .. from:gsub("'", "'\\''") .. "'"
+      local dst = "'" .. to:gsub("'", "'\\''") .. "'"
+      if os.execute("test " .. src .. " -ef " .. dst) then return false, "Invalid argument" end
+      if os.execute("test -e " .. dst .. " || test -L " .. dst) then return false, "File exists" end
+      local input, err = io.open(from, "rb")
+      if not input then return false, err end
+      local bytes = input:read("*a")
+      input:close()
+      local output, openErr = io.open(to, "wb")
+      if not output then return false, openErr end
+      local written, writeErr = output:write(bytes)
+      local closed, closeErr = output:close()
+      if not written or not closed then return false, writeErr or closeErr end
+      return true
+    end,
     CreateDirectory = function(p)
       recordOp("fs mkdir " .. p)
       os.execute("mkdir -p '" .. p .. "'")
