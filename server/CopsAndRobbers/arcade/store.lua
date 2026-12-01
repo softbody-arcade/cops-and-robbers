@@ -1,3 +1,4 @@
+local stationHost = require("arcade.stationHost")
 local store = {}
 local backupSuffix = ".saving-backup"
 
@@ -61,15 +62,16 @@ local function recoveryMessage(path, staged, held, verified)
     .. "; keep copies before clearing recovery files, including " .. staged .. "-publish"
 end
 
-function store.pendingConditional(path)
-  local staged, held = conditionalPaths(path)
-  if FS.Exists(staged) or FS.Exists(held) or FS.Exists(staged .. "-publish") then
-    return recoveryMessage(path, staged, held)
-  end
+local function recoveryEntry(path)
+  local exists, _, code = os.rename(path, path)
+  return exists or code ~= 2
 end
 
-local function shellPath(path)
-  return "'" .. path:gsub("'", "'\\''") .. "'"
+function store.pendingConditional(path)
+  local staged, held = conditionalPaths(path)
+  if recoveryEntry(staged) or recoveryEntry(held) or recoveryEntry(staged .. "-publish") then
+    return recoveryMessage(path, staged, held)
+  end
 end
 
 local windowsHelper = (debug.getinfo(1, "S").source:match("^@?(.*[/\\])") or "./") .. "StationFile.cs"
@@ -90,38 +92,9 @@ local function windowsStationFile(source, destination, content)
   return true
 end
 
-local function accessReport(path, regularFile)
-  local quoted = shellPath(path)
-  local guard = regularFile and ("test -f " .. quoted .. " && test ! -L " .. quoted .. " && ") or ""
-  local opened, pipe, err = pcall(io.popen, "unset POSIXLY_CORRECT; " .. guard .. "LC_ALL=C getfacl -nEp -- " .. quoted)
-  if not opened or not pipe then return nil, tostring(err or pipe) end
-  local report = pipe:read("*a")
-  local ok = pipe:close()
-  local ownership = report and report:match("\n# owner: (%d+\n# group: %d+)\n")
-  if not ok or not ownership then return nil, "could not verify Linux access permissions on " .. path end
-  return report, ownership
-end
-
-local function checkStationAccess(path, source, staged)
-  local parent = path:match("^(.*)/") or "."
-  local directory, err = accessReport(parent == "" and "/" or parent)
-  if not directory then return nil, err end
-  if directory:find("\ndefault:", 1, true) then return nil, "station directory has an inherited ACL" end
-  if not source then return true end
-  local original, owner = accessReport(source, true)
-  if not original then return nil, owner end
-  if original:find("\nmask::", 1, true) or original:find("\n# flags:", 1, true) then
-    return nil, "station file has access permissions that BeamMP cannot copy"
-  end
-  local created, newOwner = accessReport(staged)
-  if not created then return nil, newOwner end
-  if owner ~= newOwner then return nil, "station file ownership would change" end
-  return true
-end
-
 local function publishConditional(path, workspace, held, content)
   if FS.Exists(workspace) then return nil, "pending station file: " .. workspace end
-  if not os.execute("mkdir -m 700 -- " .. shellPath(workspace)) then return nil, "could not claim " .. workspace end
+  if not stationHost.claimDirectory(workspace) then return nil, "could not claim " .. workspace end
   local candidate = workspace .. "/stations"
   local called, published, err = pcall(function()
     if held then
@@ -146,9 +119,8 @@ local function writeConditional(path, content, expected, archive)
   local staged, held = conditionalPaths(path)
   local pending = store.pendingConditional(path)
   if pending then return nil, pending end
-  if expected == false then
-    local _, err, code = store.read(path .. backupSuffix)
-    if code ~= 2 then return nil, "check recovery file " .. path .. backupSuffix .. ": " .. (err or "file exists") end
+  if expected == false and recoveryEntry(path .. backupSuffix) then
+    return nil, "check recovery file " .. path .. backupSuffix
   end
 
   local windows = package.config:sub(1, 1) == "\\"
@@ -164,7 +136,7 @@ local function writeConditional(path, content, expected, archive)
     if not stagedCall or not claimed then
       return nil, tostring(claimErr or claimed) .. "; " .. recoveryMessage(path, staged, held)
     end
-    local safe, accessErr = checkStationAccess(path, source, staged)
+    local safe, accessErr = stationHost.checkAccess(path, source, staged)
     if not safe then
       local cleared, clearErr = os.remove(staged)
       if not cleared then return nil, tostring(accessErr) .. "; " .. tostring(clearErr) end
@@ -174,33 +146,26 @@ local function writeConditional(path, content, expected, archive)
 
   local stagedVerified = not windows
   local moveAttempted = false
-  if windows and source then
-    local moved, err = os.rename(path, held)
-    if not moved then return nil, err end
-    moveAttempted = true
-  end
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
       if not moveAttempted then
+        if source then
+          if recoveryEntry(path) then return true end
+          return nil, "the primary disappeared before displacement could be confirmed"
+        end
         local _, readErr, code = store.read(path)
         if code == 2 then return true end
         return nil, readErr or "check the primary against the complete staged station file"
       end
-      if windows then return os.rename(held, path) end
-      local exists, inspectErr, code = os.rename(held, held)
-      if code == 2 then return true end
-      if not exists then return nil, inspectErr end
-      if not os.execute("ln -PT -- " .. shellPath(held) .. " " .. shellPath(path)) then
-        return nil, "could not restore the displaced entry at " .. path
-      end
-      return os.remove(held)
+      if not recoveryEntry(held) then return true end
+      return stationHost.moveExclusive(held, path)
     end)
     if not recoveryCall or not restored then
       return nil, tostring(err) .. "; recovery incomplete (" .. tostring(restoreErr or restored)
         .. "); " .. recoveryMessage(path, staged, held, stagedVerified)
     end
     if not stagedVerified then
-      if FS.Exists(staged) then return nil, tostring(err) .. "; " .. recoveryMessage(path, staged, held) end
+      if recoveryEntry(staged) then return nil, tostring(err) .. "; " .. recoveryMessage(path, staged, held) end
       return nil, tostring(err)
     end
     local cleared, clearErr = os.remove(staged)
@@ -211,20 +176,22 @@ local function writeConditional(path, content, expected, archive)
   end
 
   local called, published, err = pcall(function()
-    if not windows then
-      if FS.Exists(held) then return nil, recoveryMessage(path, staged, held, stagedVerified) end
-      if source then
-        moveAttempted = true
-        local moved, moveErr = FS.Rename(path, held)
-        if not moved then return nil, moveErr or "could not move the station file" end
-        local allowed, err = checkStationAccess(path, held, staged)
+    if source then
+      moveAttempted = true
+      local moved, moveErr = stationHost.moveExclusive(path, held)
+      if not moved then
+        moveAttempted = false
+        return nil, moveErr
+      end
+      if not windows then
+        local allowed, err = stationHost.checkAccess(path, held, staged)
         if not allowed then return nil, err end
       end
-    end
-    if source then
       local bytes, readErr = store.read(held)
       if not bytes then return nil, readErr or "could not read the displaced file" end
       if bytes ~= expected then return nil, "station file changed before replacement" end
+    elseif recoveryEntry(held) then
+      return nil, recoveryMessage(path, staged, held, stagedVerified)
     end
     if windows then
       local saved, err = windowsStationFile(source and held, staged, content)

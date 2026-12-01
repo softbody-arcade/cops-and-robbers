@@ -42,7 +42,9 @@ Use the Map tab to add or remove a station while BeamMP is running. To edit
 file in your editor, then restart the server to load your changes. Discovery
 and panel saves can replace the file while the server is running.
 
-On Windows, station saves use Windows PowerShell and its built-in C# compiler.
+On Windows, discovery uses Windows PowerShell to generate the request ID.
+If PowerShell is unavailable, the server cannot request stations, even for
+the current session. Station saves also use PowerShell and its built-in C# compiler.
 The server creates a new file beside the map file and checks its owner, group
 and access rules against the displaced file before writing any bytes. If they
 differ, or the original is encrypted, read-only or a reparse point, it skips
@@ -53,7 +55,10 @@ Windows call omits the original security descriptor.
 · [MSVC implementation](https://github.com/microsoft/STL/blob/main/stl/src/filesystem.cpp)
 · [Microsoft CopyFile2 documentation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfile2).
 
-On Linux, install GNU coreutils and `getfacl` from the `acl` package. Give
+On Linux, install GNU coreutils, `getfacl` from the `acl` package, and Python 3
+with `ctypes`. Station saves use Linux `renameat2` with `RENAME_NOREPLACE` to
+move the original and restore it during rollback. The C library and station
+filesystem must support that operation. Give
 BeamMP permission to create and remove a temporary directory beside the map
 file. The server checks the station file before moving it. If it is a symbolic
 link or has an extended POSIX ACL, special mode bits, or ownership that a new

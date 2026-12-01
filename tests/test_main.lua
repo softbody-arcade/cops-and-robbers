@@ -2376,6 +2376,10 @@ local function writeStationFixture(path, bytes)
   assert(file:close())
 end
 
+local function linuxTest(name, run)
+  if serverBoot.isLinux then test(name, run) end
+end
+
 local function fileMode(path)
   local stat = assert(io.popen("stat -c %a -- " .. string.format("%q", path)))
   local mode = stat:read("*l")
@@ -2389,7 +2393,7 @@ local function copyWithMode(from, to)
 end
 
 for _, mode in ipairs({ "644", "660", "600", false }) do
-  test("station discovery preserves file access, mode=" .. tostring(mode), function()
+  linuxTest("station discovery preserves file access, mode=" .. tostring(mode), function()
     local env = boot()
     local path = env.dir .. "data/stations/west_coast_usa.json"
     local expectedMode
@@ -2413,11 +2417,11 @@ for _, mode in ipairs({ "644", "660", "600", false }) do
   end)
 end
 
-test("the replacement inherits the mode of the file actually displaced", function()
+linuxTest("the replacement inherits the mode of the file actually displaced", function()
   local env, path = bootWithStations('{"stations":[]}')
   FS.Copy = copyWithMode
-  local rename = FS.Rename
-  FS.Rename = function(from, to)
+  local rename = env.stationHost.moveExclusive
+  env.stationHost.moveExclusive = function(from, to)
     if from == path then
       local replacement = path .. ".host-edit"
       writeStationFixture(replacement, '{"stations":[]}')
@@ -2548,14 +2552,14 @@ local function stationAcl(path)
   return output
 end
 
-test("station saves refuse an extended ACL before moving or archiving the primary", function()
+linuxTest("station saves refuse an extended ACL before moving or archiving the primary", function()
   local original = "broken\0stations"
   local env, path = bootWithStations(original)
   assert(os.execute(("setfacl -m u::rw-,g::---,m::rw-,o::--- %q"):format(path)))
   local before = stationAcl(path)
   local moved = false
-  local rename = FS.Rename
-  FS.Rename = function(from, to)
+  local rename = env.stationHost.moveExclusive
+  env.stationHost.moveExclusive = function(from, to)
     if from == path then moved = true end
     return rename(from, to)
   end
@@ -2571,7 +2575,7 @@ test("station saves refuse an extended ACL before moving or archiving the primar
   assertEq(pending, nil)
 end)
 
-test("unavailable access inspection leaves the original ready for a retry", function()
+linuxTest("unavailable access inspection leaves the original ready for a retry", function()
   local original = '{"stations":[]}'
   local env, path = bootWithStations(original)
   local store, popen = require("arcade.store"), io.popen
@@ -2592,14 +2596,14 @@ test("unavailable access inspection leaves the original ready for a retry", func
 end)
 
 for _, outcome in ipairs({ "changed bytes", "changed ACL", "competing primary", "rename exception" }) do
-  test("a restrictive ACL arriving during replacement survives " .. outcome, function()
+  linuxTest("a restrictive ACL arriving during replacement survives " .. outcome, function()
     local original = '{"stations":[]}'
     local env, path = bootWithStations(original)
     local replacement = outcome == "changed bytes" and "custom host data" or original
     local held = path .. ".station-save-original"
     local before
-    local rename = FS.Rename
-    FS.Rename = function(from, to)
+    local rename = env.stationHost.moveExclusive
+    env.stationHost.moveExclusive = function(from, to)
       if from ~= path then return rename(from, to) end
       replaceStationFixture(path, replacement)
       assert(os.execute(("setfacl -m g::---,m::rw- %q"):format(path)))
@@ -2620,6 +2624,23 @@ for _, outcome in ipairs({ "changed bytes", "changed ACL", "competing primary", 
     assertEq(primary, outcome == "competing primary" and "competitor" or replacement)
   end)
 end
+
+test("Windows discovery sends no request when PowerShell cannot supply an epoch", function()
+  local nativeEpoch = require("arcade.stationHost").requestEpoch
+  local env = boot()
+  env.stationHost.requestEpoch = nativeEpoch
+  local config, popen = package.config, io.popen
+  package.config = "\\" .. config:sub(2)
+  io.popen = function() return nil, "PowerShell unavailable" end
+  local ok, err = pcall(env.call, "onPlayerJoin", 1)
+  package.config, io.popen = config, popen
+  local sent = env.lastSent("cnr_requestStations")
+  local logged = env.logHas("could not start station discovery: PowerShell unavailable")
+  env.cleanup()
+  assert(ok, err)
+  assertEq(sent, nil)
+  assert(logged)
+end)
 
 test("Windows refuses a station save before staging contents when access cannot be verified", function()
   local original = "private station data"
@@ -2643,15 +2664,15 @@ test("Windows refuses a station save before staging contents when access cannot 
 end)
 
 for _, outcome in ipairs({ "changed bytes", "matching bytes", "dangling link", "new primary" }) do
-  test("station rollback preserves a displaced symlink, " .. outcome, function()
+  linuxTest("station rollback preserves a displaced symlink, " .. outcome, function()
     local original = '{"stations":[]}'
     local env, path = bootWithStations(original)
     local target = path .. ".host-target"
     if outcome ~= "dangling link" then
       writeStationFixture(target, outcome == "matching bytes" and original or "host data")
     end
-    local rename = FS.Rename
-    FS.Rename = function(from, to)
+    local rename = env.stationHost.moveExclusive
+    env.stationHost.moveExclusive = function(from, to)
       if from ~= path then return rename(from, to) end
       assert(os.remove(path))
       assert(os.execute(("ln -s -- %q %q"):format(target, path)))
@@ -2678,7 +2699,7 @@ for _, outcome in ipairs({ "changed bytes", "matching bytes", "dangling link", "
   end)
 end
 
-test("a first publication leaves the directory's default ACL in force", function()
+linuxTest("a first publication leaves the directory's default ACL in force", function()
   local env = boot()
   local dir = env.dir .. "data/stations"
   local path = dir .. "/west_coast_usa.json"
@@ -2847,7 +2868,7 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
       env = boot()
       path = env.dir .. "data/stations/west_coast_usa.json"
     end
-    local remove, rename, copy = FS.Remove, FS.Rename, FS.Copy
+    local remove, rename, copy = FS.Remove, env.stationHost.moveExclusive, FS.Copy
     local edited = '\000 host edit\r\n'
     local injected = false
     local function replacePrimary()
@@ -2859,7 +2880,7 @@ for _, primary in ipairs({false, '{"stations":[]}'}) do
       if name == path then replacePrimary() end
       return remove(name)
     end
-    FS.Rename = function(from, to)
+    env.stationHost.moveExclusive = function(from, to)
       if from == path then replacePrimary() end
       return rename(from, to)
     end
@@ -2943,6 +2964,74 @@ test("partial first station publication retains the complete staged data", funct
   assertEq(verified, true)
 end)
 
+for _, suffix in ipairs({ ".station-save-original", ".station-save", ".station-save-publish" }) do
+  test("station startup and Map add preserve a dangling " .. suffix .. " marker", function()
+    local original = '{"stations":[]}'
+    local env, path = bootWithStations(original)
+    local marker = path .. suffix
+    assert(os.execute(("ln -s missing-station-entry %q"):format(marker)))
+    env.logs = {}
+    env.reload()
+    local reported = env.logHas("pending station save")
+    env.positions[1] = 0
+    env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
+    local pipe = assert(io.popen(("readlink %q"):format(marker)))
+    local target = pipe:read("*l")
+    pipe:close()
+    local saved = readFileAt(path)
+    local refused = env.replyHas("Could not save")
+    env.cleanup()
+    assertEq(reported, true)
+    assertEq(target, "missing-station-entry")
+    assertEq(saved, original)
+    assertEq(refused, true)
+  end)
+end
+
+test("Map add leaves a missing station file beside a dangling saving backup", function()
+  local env = boot()
+  local path = env.dir .. "data/stations/west_coast_usa.json"
+  local backup = path .. ".saving-backup"
+  assert(os.execute(("ln -s never-created %q"):format(backup)))
+  env.positions[1] = 0
+  env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
+  local primary, dangling = readFileAt(path), os.execute(("test -L %q"):format(backup))
+  local refused = env.replyHas("Could not save")
+  env.cleanup()
+  assertEq(primary, nil)
+  assert(dangling)
+  assert(refused)
+end)
+
+for _, collision in ipairs({ "file", "dangling link", "primary removed" }) do
+  test("Map add preserves a recovery entry that arrives at displacement, " .. collision, function()
+    local original = '{"stations":[]}'
+    local env, path = bootWithStations(original)
+    local held = path .. ".station-save-original"
+    local move = env.stationHost.moveExclusive
+    env.stationHost.moveExclusive = function(from, to)
+      if to == held then
+        if collision == "dangling link" then
+          assert(os.execute(("ln -s never-created %q"):format(held)))
+        else
+          writeStationFixture(held, "competing recovery")
+        end
+        if collision == "primary removed" then assert(os.remove(path)) end
+      end
+      return move(from, to)
+    end
+    env.positions[1] = 0
+    env.call("cnr_panel", 1, '{"action":"station","op":"add"}')
+    local primary, recovery = readFileAt(path), readFileAt(held)
+    local dangling = os.execute(("test -L %q"):format(held))
+    local refused = env.replyHas("Could not save")
+    env.cleanup()
+    if collision == "dangling link" then assert(dangling) else assertEq(recovery, "competing recovery") end
+    if collision == "primary removed" then assertEq(primary, nil) else assertEq(primary, original) end
+    assertEq(refused, true)
+  end)
+end
+
 test("station startup reports interrupted replacement and discovery retains its files", function()
   local env = boot()
   local path = env.dir .. "data/stations/west_coast_usa.json"
@@ -2988,19 +3077,15 @@ for _, canRestore in ipairs({true, false}) do
     local bytes = '{"stations":[{"x":0,"y":0,"z":0}]}\r\n'
     local env, path = bootWithStations(bytes)
     local held = path .. ".station-save-original"
-    local rename, execute = FS.Rename, os.execute
-    FS.Rename = function(from, to)
+    local rename = env.stationHost.moveExclusive
+    env.stationHost.moveExclusive = function(from, to)
+      if not canRestore and from == held then error("injected restore exception") end
       local ok, err = rename(from, to)
       if from == path and ok then error("injected rename exception") end
       return ok, err
     end
-    os.execute = function(command)
-      if not canRestore and command:find("ln -PT", 1, true) then error("injected restore exception") end
-      return execute(command)
-    end
     env.positions[1] = 0
     local called, err = pcall(env.call, "cnr_panel", 1, '{"action":"station","op":"remove"}')
-    os.execute = execute
     local saved, backup = readFileAt(path), readFileAt(held)
     local staged = readFileAt(path .. ".station-save")
     local count = panelOf(env).stationCount

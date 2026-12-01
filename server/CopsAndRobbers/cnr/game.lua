@@ -1,3 +1,4 @@
+local stationHost = require("arcade.stationHost")
 local parseVehicleData = require("arcade.cycle").parseVehicleData
 local parseText = require("arcade.commands").parseText
 local colors = require("arcade.colors")
@@ -58,21 +59,6 @@ end
 
 local function vehicleVerdict(allow, reason, roundCar)
   return { allow = allow, reason = reason, roundCar = roundCar, notify = allow }
-end
-
-local function stationRequestEpoch()
-  local stream, err
-  if package.config:sub(1, 1) == "\\" then
-    stream, err = io.popen('powershell.exe -NoProfile -NonInteractive -Command "[guid]::NewGuid().ToString()"')
-  else
-    stream, err = io.open("/proc/sys/kernel/random/uuid", "r")
-  end
-  if not stream then return nil, err end
-  local id = stream:read("*l")
-  local closed, closeErr = stream:close()
-  if not closed then return nil, closeErr end
-  if not id or #id ~= 36 or not id:match("^[%x%-]+$") then return nil, "invalid discovery UUID" end
-  return id
 end
 
 function M.new(ctx)
@@ -719,7 +705,7 @@ function M.new(ctx)
     refreshStationFile(stationsPath())
     if #game.stations > 0 then return end
     if not discoveryEpoch then
-      local ok, epoch, err = pcall(stationRequestEpoch)
+      local ok, epoch, err = pcall(stationHost.requestEpoch)
       if not ok or not epoch then return log("could not start station discovery: " .. tostring(err or epoch)) end
       discoveryEpoch = epoch
     end

@@ -79,6 +79,12 @@ case $tool in
                 fi ;;
             *) exit 2 ;;
         esac ;;
+    python3)
+        if [[ $1 == -I ]]; then
+            [[ ${STATION_RENAME_AVAILABLE:-yes} == yes ]]
+        else
+            echo 'Python 3.13.1'
+        fi ;;
     lua5.3) echo "${LUA53_REPORT-Lua 5.3.6}" ;;
     ln|mkdir|stat|cp|chmod|readlink) echo "$tool (GNU coreutils) 9.5" ;;
     luajit) echo 'LuaJIT 2.1.1736781742' ;;
@@ -118,6 +124,7 @@ run_doctor() {
         [[ ! -e $bin/gzip ]] || printf '%s\n' 'gzip --version'
         [[ ! -e $bin/sha256sum ]] || printf '%s\n' 'sha256sum --version'
         if [[ $OSTYPE == linux* ]]; then
+            printf '%s\n' 'python3 -I -c from ctypes import CDLL; CDLL(None).renameat2'
             for tool in getfacl setfacl ln mkdir stat cp chmod readlink; do
                 [[ ! -e $bin/$tool ]] || printf '%s --version\n' "$tool"
             done
@@ -303,6 +310,11 @@ for email in '@users.noreply.github.com' "${valid_email}.example.invalid" "prefi
     expect_line 'missing git noreply email.*'
     assert_private "$email"
 done
+
+if [[ $OSTYPE == linux* ]]; then
+    run_doctor 1 STATION_RENAME_AVAILABLE=no
+    expect_line 'missing station rename.*renameat2.*'
+fi
 
 rm "$bin/gzip" "$bin/sha256sum"
 run_doctor 1

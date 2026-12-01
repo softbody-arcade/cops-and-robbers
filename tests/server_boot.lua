@@ -331,15 +331,54 @@ local function initialize(env, opts)
   env.reload()
 end
 
+local function linuxHost()
+  if package.config:sub(1, 1) == "\\" then return false end
+  local stream = assert(io.popen("uname -s"))
+  local system = stream:read("*l")
+  assert(stream:close())
+  return system == "Linux"
+end
+
+local isLinux = linuxHost()
+local epoch = 0
+
+local function stationFixtures(env)
+  local host = require("arcade.stationHost")
+  local requestEpoch, checkAccess, move, claim = host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory
+  env.stationHost = host
+  host.requestEpoch = function()
+    epoch = epoch + 1
+    return ("00000000-0000-4000-8000-%012x"):format(epoch)
+  end
+  if not isLinux and package.config:sub(1, 1) ~= "\\" then
+    host.checkAccess = function() return true end
+    host.moveExclusive = function(from, to)
+      local _, _, code = os.rename(to, to)
+      if code ~= 2 then return nil, "occupied recovery entry" end
+      return os.rename(from, to)
+    end
+    host.claimDirectory = function(path)
+      return os.execute("mkdir -m 700 '" .. path:gsub("'", "'\\''") .. "'")
+    end
+  end
+  return function()
+    host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory = requestEpoch, checkAccess, move, claim
+  end
+end
+
 local function boot(opts)
   opts = opts or {}
   local env = {}
   local tmp = os.tmpname(); os.remove(tmp)
   env.dir = tmp .. "_cnr/"
-  function env.cleanup() os.execute("rm -rf '" .. env.dir .. "'") end
+  local restore = stationFixtures(env)
+  function env.cleanup()
+    restore()
+    os.execute("rm -rf '" .. env.dir .. "'")
+  end
   local ok, err = pcall(initialize, env, opts)
   if not ok then env.cleanup(); error(err, 0) end
   return env
 end
 
-serverBoot = { boot = boot, fakes = fakes, encode = encode }
+serverBoot = { isLinux = isLinux, boot = boot, fakes = fakes, encode = encode }

@@ -111,6 +111,11 @@ check_tool zip zip -v '' 'Install Zip (pacman -S zip, apt install zip, brew inst
 check_tool gzip gzip --version '' 'Install gzip (pacman -S gzip, apt install gzip, brew install gzip).'
 check_tool sha256sum sha256sum --version '' 'Install GNU coreutils for sha256sum (pacman -S coreutils, apt install coreutils, brew install coreutils).'
 if [[ $OSTYPE == linux* ]]; then
+    if python3 -I -c 'from ctypes import CDLL; CDLL(None).renameat2' >/dev/null 2>&1; then
+        report ok 'station rename'
+    else
+        report missing 'station rename — station saves need Python 3 with ctypes and a libc that provides renameat2.'
+    fi
     for tool in getfacl setfacl; do
         check_tool "$tool" "$tool" --version '' 'Install the ACL tools (pacman -S acl or apt install acl).'
     done
