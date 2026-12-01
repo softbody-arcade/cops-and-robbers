@@ -378,7 +378,11 @@ local function placeCars(ctx, list)
     local player = be:getPlayerVehicle(0)
     local isPlayer = player and player:getID() == item.obj:getID()
     if item.preservePhysics then
-      spawn.safeTeleport(item.obj, pos, rotation, nil, nil, nil, nil, false)
+      local node = item.obj:getRefNodeId()
+      local target = quat(0, 0, 1, 0) * rotation
+      local delta = quat(item.obj:getClusterRotationSlow(node)):inversed() * target
+      item.obj:setClusterPosRelRot(node, pos.x, pos.y, pos.z, delta.x, delta.y, delta.z, delta.w)
+      item.obj:applyClusterVelocityScaleAdd(node, 0, 0, 0, 0)
     elseif spawn and spawn.safeTeleport and not isPlayer then
       spawn.safeTeleport(item.obj, pos, rotation)
     else
