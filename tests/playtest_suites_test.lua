@@ -136,7 +136,7 @@ local function loadSuite(name, env, ...)
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -219,6 +219,50 @@ for _, name in ipairs(suiteNames) do
       assert(step[field] == nil or type(step[field]) == "function", step.name .. " has invalid " .. field)
     end
   end
+end
+
+do
+  local env = setmetatable({}, {__index = _G})
+  env._G = env
+  local car, seat, deleted, commands = {}, nil, false, {}
+  car.getID = function() return 7 end
+  car.getJBeamFilename = function() return "covet" end
+  car.queueLuaCommand = function(_, cmd) commands[#commands + 1] = cmd end
+  car.delete = function() deleted = true end
+  env.be = {getPlayerVehicle = function() return seat end, getObjectByID = function(_, id) return id == 7 and car end}
+  env.core_vehicles = {spawnNewVehicle = function(model, opts)
+    assert(model == "covet" and opts.autoEnterVehicle)
+    return car
+  end}
+  local suite = loadSuite("cnr_night_regression", env)
+  local function named(name)
+    for _, step in ipairs(suite) do if step.name == name then return step end end
+    error(name)
+  end
+  local ctx = {state = {}, t = 0}
+  local save = named("save original vehicle lamps")
+  save.enter(ctx)
+  assert(not save.poll(ctx), "wait for the fixture seat")
+  seat = car
+  local values = {lights_state = 1}
+  local settersWork = false
+  local vehicle = setmetatable({electrics = {values = values, setLightsState = function(value)
+    if settersWork then values.lights_state = value end
+  end}, obj = {getID = car.getID, queueGameEngineLua = function(_, reply) assert(load(reply, nil, "t", env))() end}}, {__index = _G})
+  local function tick(step)
+    local queue = commands
+    commands = {}
+    for _, cmd in ipairs(queue) do assert(load(cmd, nil, "t", vehicle))() end
+    ctx.t = ctx.t + 0.25
+    return step.poll(ctx)
+  end
+  assert(not tick(save) and tick(save), "save the original lamps only after a vehicle reply")
+  local baseline = named("completion baseline")
+  baseline.enter(ctx)
+  assert(not tick(baseline) and not tick(baseline), "an ignored high-beam write cannot establish the baseline")
+  settersWork = true
+  suite.cleanup(ctx)
+  assert(deleted and not env.cnrNightRegressionLamp, "release the fixture car and reader after an interrupted baseline")
 end
 
 local function names(steps)
@@ -427,13 +471,14 @@ do
   local original = {state = {rigMarker = rigMarker, spawnedTruckId = 101, spawnedTrailerId = 102, panel = {phase = "idle"}},
     t = 0, pass = function() hits = hits + 1 end, check = function() end, fail = function(_, why) error(why) end}
   local detach = steps[indexOf("#12 spectating with a rig / break restored hitch")]
-  local commands, rejection = 0, nil
+  local commands = 0
   truck.queueLuaCommand = function() commands = commands + 1 end
   local function checkDetachRejected()
+    local rejection
     local attempt = {state = {rigMarker = rigMarker, spawnedTruckId = 101, spawnedTrailerId = 102,
       originalRig = original.state.originalRig}, fail = function(_, detail) rejection = detail end}
     detach.enter(attempt)
-    assert(commands == 0 and rejection:find("both original", 1, true), "guard the detach itself against incomplete parking")
+    assert(commands == 0 and rejection and rejection:find("both original", 1, true), "guard the detach itself against incomplete parking")
   end
   game.core_vehicles.attachedCouplers = coupledData
   record.enter(original)
@@ -974,6 +1019,20 @@ do
   end
   game.quatFromDir = function(d, upVector) up = upVector return {x = d.x, y = d.y, z = d.z, w = 1} end
   game.spawn = {safeTeleport = function(obj, pos, rot) obj.pos = pos teleports[#teleports + 1] = {obj = obj, pos = pos, rot = rot, via = "safe"} end}
+  local rotationStub = {__mul = function(_, rot) return rot end}
+  game.quat = function()
+    return setmetatable({inversed = function(self) return self end}, rotationStub)
+  end
+  playerCar.getRefNodeId = function() return 7 end
+  playerCar.getClusterRotationSlow = function(_, node) assert(node == 7) return {} end
+  playerCar.setClusterPosRelRot = function(_, node, x, y, z)
+    assert(node == 7)
+    playerCar.pos = game.vec3(x, y, z)
+    teleports[#teleports + 1] = {via = "cluster"}
+  end
+  playerCar.applyClusterVelocityScaleAdd = function(_, node, scale, x, y, z)
+    assert(node == 7 and scale == 0 and x == 0 and y == 0 and z == 0)
+  end
   local entered
   game.be = {getPlayerVehicle = function() return playerCar end, getObjectByID = function(_, id) return cars[id] end,
     enterVehicle = function(_, index, car) entered = car end}
@@ -1030,6 +1089,109 @@ do
   step("#12 daylight sight / freeze AI").enter(gridCtx)
   assert(#teleports == before + 1 and teleports[#teleports].obj == runnerCar, "the old freeze step still runs on another level")
   steps.cleanup(gridCtx)
+  do
+    game._G = game
+    local globalLog = function() end
+    game.log = globalLog
+    local sight = {
+      lookDirection = function(car) return car:getDirectionVector(), car:getDirectionVector() end,
+      visible = function(observer, target) return true, observer:distance(target) end,
+    }
+    local visibility = {
+      bearing = function() return 1 end,
+      range = function(_, _, _, _, lamps, street) return 100 + (lamps and 50 or 0) + 80 * street end,
+    }
+    fakes["copsAndRobbers/sight"] = sight
+    local originalVisibility = fakes["copsAndRobbers/visibility"]
+    fakes["copsAndRobbers/visibility"] = visibility
+    fakes["copsAndRobbers/sightConditions"].reset = function() end
+    local originalVisible = sight.visible
+    local function observe(lamps, street)
+      local observer, target = copCar:getPosition(), playerCar:getPosition()
+      local gaze, forward = sight.lookDirection(copCar)
+      local delta = target - observer
+      local range = visibility.range(400, visibility.bearing(gaze, delta), visibility.bearing(forward, delta), 0, lamps, street)
+      sight.visible(observer, target, gaze, range)
+    end
+    local emitted, unloads = 0, 0
+    local function loadProbe()
+      return assert(loadfile("probes/playtest/optional/cnrCopSightProbe.lua", "t", setmetatable({
+        log = function(_, tag, message)
+          if tag == "cnrCopSightProbe" and message:match("^observation ") then emitted = emitted + 1 end
+        end,
+        jsonEncode = function() return "{}" end,
+      }, {__index = game})))()
+    end
+    local preloaded = loadProbe()
+    for _, scenario in ipairs({"available", "partial", "timed out", "owned", "silent", "trace failed", "old probe", "missing"}) do
+      game.cnrCopSightProbe = preloaded
+      if scenario == "missing" or scenario == "owned" then game.cnrCopSightProbe = nil end
+      if scenario == "trace failed" then
+        game.cnrCopSightProbe = loadProbe()
+        game.cnrCopSightProbe.trace = function() error("probe incompatible") end
+      end
+      if scenario == "old probe" then game.cnrCopSightProbe = {trace = function() end} end
+      game.extensions = {
+        isExtensionLoaded = function() return game.cnrCopSightProbe ~= nil end,
+        load = function()
+          if scenario == "owned" then game.cnrCopSightProbe = loadProbe() end
+        end,
+        unload = function()
+          unloads = unloads + 1
+          game.cnrCopSightProbe.onExtensionUnloaded()
+          game.cnrCopSightProbe = nil
+        end,
+      }
+      local rc = newCtx()
+      local toast
+      rc.toast = function(message) toast = message end
+      start("#12 night sight / record night sight lines", rc)
+      assert(game.log == globalLog, "sight capture leaves the GE logger alone")
+      local sample = start("#12 night sight / sample night ranges", rc)
+      fakeGame.sendServer("cnr_sight", {aiId = 2, seen = true})
+      if scenario == "available" or scenario == "partial" or scenario == "timed out" or scenario == "owned" then
+        local count = emitted
+        observe(false, 0)
+        assert(emitted == count + 1, "the real probe emitted an observation through its extension logger")
+        assert(rc.notes[#rc.notes] == "cnrCopSightProbe observation {}", "the suite receives the observation directly from the probe")
+      end
+      if scenario == "available" or scenario == "owned" then
+        observe(false, 1)
+        observe(true, 0)
+      end
+      if scenario == "timed out" then
+        rc.t = sample.timeout
+        sample.onTimeout(rc)
+        observe(true, 0)
+      end
+      start("#12 night sight / show captured lines", rc)
+      local question = step("#12 night sight / night ranges").question
+      assert(rc.state.sightRows[1] == "cnr_sight cop 2: runner in sight" and #rc.state.sightRows == 1, "range rows do not replace transitions")
+      if scenario == "available" or scenario == "owned" then
+        for _, reading in ipairs({"100 m", "150 m", "180 m"}) do
+          assert(question:find(reading, 1, true) and toast:find(reading, 1, true), "show the measured range in the prompt and toast: " .. reading)
+        end
+      else
+        assert(question:find("unavailable", 1, true) and question:find("Skip", 1, true), "incomplete readings are reported honestly")
+        if scenario == "partial" or scenario == "timed out" then
+          assert(question:find("100 m", 1, true) and not question:find("150 m", 1, true), "show only readings taken during sampling")
+        end
+      end
+      steps.cleanup(rc, true)
+      assert(game.log == globalLog, "cleanup preserves the GE logger")
+      if scenario == "available" or scenario == "partial" then
+        local count, notes = emitted, #rc.notes
+        rc.t = rc.t + 3
+        observe(true, 0)
+        assert(emitted == count + 1 and #rc.notes == notes, "cleanup detaches the suite from the preloaded probe")
+      end
+      if scenario == "timed out" or scenario == "silent" then preloaded.onExtensionUnloaded() end
+    end
+    assert(unloads == 1 and sight.visible == originalVisible, "cleanup unloads only the suite-owned probe and restores the original observer")
+    game.cnrCopSightProbe, game.extensions, game.log = nil, nil, nil
+    fakes["copsAndRobbers/visibility"] = originalVisibility
+    sentToServer = {}
+  end
   teleports = {}
   level = "/levels/west_coast_usa/info.json"
 
@@ -1208,16 +1370,103 @@ do
   assert(steps.chooseNightDistance(100, 150, 100) == nil, "edge equality has no gap")
   assert(steps.chooseNightDistance(100, 150, 90) == nil, "lit range below dark range has no gap")
 
+  do
+    local nc, events = newCtx(), {}
+    local order = {"go", "AI released", "freeze AI", "place at dark spot, lamps off", "measure night ranges", "place the cop", "settle at dark spot"}
+    for i = 2, #order do
+      assert(before("#12 night sight dark", order[i - 1], order[i]), order[i] .. " follows " .. order[i - 1])
+    end
+    local savedExtensions, savedAdd, savedTrigger = game.extensions, game.AddEventHandler, game.TriggerServerEvent
+    game.extensions = {isExtensionLoaded = function() return true end}
+    game.AddEventHandler, game.TriggerServerEvent = true, true
+    nc.listen = function(event, fn) events[event] = fn end
+    nc.send = function() end
+    start("preflight / connected and idle", nc)
+    game.extensions, game.AddEventHandler, game.TriggerServerEvent = savedExtensions, savedAdd, savedTrigger
+    local originalList, originalPlayer = aiList, game.be.getPlayerVehicle
+    local extra = fakeCar(303, 60, 70, 80)
+    copCar.pos = game.vec3(40, 50, 60)
+    aiList = {{obj = copCar, role = "cop", reported = false}, {obj = extra, role = "cop", reported = false}}
+    game.be.getPlayerVehicle = function() return nil end
+    nc.state.panel = {phase = "ready", can = {go = true}}
+    nc.send = function(_, payload)
+      assert(payload.text == "go")
+      local pre = nc.notes[#nc.notes] or ""
+      assert(pre:find("before GO", 1, true) and pre:find("runner unavailable", 1, true)
+        and pre:find("cop 202 at (40.0,50.0,60.0)", 1, true) and pre:find("cop 303 at (60.0,70.0,80.0)", 1, true),
+        "record all available candidates before sending GO")
+      aiList, game.be.getPlayerVehicle = {}, originalPlayer
+      playerCar.pos = game.vec3(11, 22, 33)
+      events.cnr_release({})
+      local post = nc.notes[#nc.notes] or ""
+      assert(post:find("on cnr_release", 1, true) and post:find("runner 1 at (11.0,22.0,33.0)", 1, true)
+        and post:find("cop unavailable", 1, true), "release snapshots both roles immediately, even before AI readiness")
+    end
+    assert(start("#12 night sight dark / go", nc).poll(nc))
+    local count = #nc.notes
+    events.cnr_release({})
+    assert(#nc.notes == count, "only sample the first release for this GO")
+    nc.state.panel.phase = "running"
+    local ready = start("#12 night sight dark / AI released", nc)
+    assert(not ready.poll(nc), "observation does not bypass readiness")
+    aiList = originalList
+    assert(ready.poll(nc))
+    playerCar.pos = game.vec3(12, 23, 34)
+    local oldPenalty = fakeAi.penalty
+    fakeAi.penalty = function()
+      local row = nc.notes[#nc.notes] or ""
+      assert(row:find("AI ready, before freeze", 1, true) and row:find("runner 1 at (12.0,23.0,34.0)", 1, true)
+        and row:find("cop 202 at (40.0,50.0,60.0)", 1, true), "sample the ready vehicles before freezing the cop")
+    end
+    start("#12 night sight dark / freeze AI", nc)
+    fakeAi.penalty = oldPenalty
+    assert(nc.state.frozenAI[copCar.getID()] == "cop", "freeze follows the release and readiness samples")
+  end
   local function nightCtx()
     local nc = newCtx()
     nc.state.frozenAI = {}
     playerCar.commands, copCar.commands = {}, {}
     return nc
   end
+  local function saveLamps(group, ctx, initial, beforePractice)
+    local stepName = group .. " / save headlights" .. (beforePractice and " before practice" or "")
+    local reading = start(stepName, ctx)
+    assert(not reading.poll(ctx), "wait for a fresh vehicle reading")
+    local command = table.remove(playerCar.commands)
+    local vehicleEnv = {
+      electrics = {values = {lights_state = initial}},
+      obj = {queueGameEngineLua = function(_, reply) assert(load(reply, nil, "t", game))() end},
+    }
+    assert(load(command, nil, "t", vehicleEnv))()
+    assert(reading.poll(ctx), "the vehicle replied with its lamp setting")
+  end
+
+  do
+    level = "/levels/gridmap_v2/info.json"
+    local rc = nightCtx()
+    rc.toast = function() end
+    saveLamps("#12 night sight", rc, 2, true)
+    playerCar:queueLuaCommand("electrics.setLightsState(1)")
+    local sample = start("#12 night sight / sample night ranges", rc)
+    rc.t = sample.timeout
+    sample.onTimeout(rc)
+    assert(rc.skips[sample.name] == "no answer", "sampling timeout remains a skip")
+    start("#12 night sight / show captured lines", rc)
+    assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(2)", "restore high beams before the comparison after sampling times out")
+    local commands = #playerCar.commands
+    steps.cleanup(rc, true)
+    assert(#playerCar.commands == commands, "round cleanup does not repeat the successful timeout restore")
+    level = "/levels/west_coast_usa/info.json"
+  end
   c = nightCtx()
+  saveLamps("#12 night sight dark", c, 2, true)
+  local releasedReading = start("#12 night sight dark / save headlights", c)
+  assert(releasedReading.poll(c) and #playerCar.commands == 0, "practice setup does not overwrite the original reading")
   assert(before("#12 night sight dark", "place at dark spot, lamps off", "measure night ranges"),
     "the runner is placed right after release, before the slow measurement, so the game keeps the move")
+  playerCar.pos, copCar.pos = game.vec3(10, 20, 30), game.vec3(40, 50, 60)
   start("#12 night sight dark / place at dark spot, lamps off", c)
+  assert(teleports[#teleports].via == "cluster", "dark-road placement must preserve runner physics across frames")
   local dk = spots.nightDark
   assert(near(playerCar.pos.x, dk.x) and near(playerCar.pos.y, dk.y), "runner placed at the dark spot first")
   start("#12 night sight dark / measure night ranges", c)
@@ -1232,6 +1481,51 @@ do
   assert(near(copCar.pos.x, dk.x + dk.dx / dn * 125), "cop stands along the heading")
   assert(near(teleports[#teleports].rot.x, -dk.dx / dn) and near(teleports[#teleports].rot.y, -dk.dy / dn), "cop faces the runner")
   assert(playerCar.commands[1] == "electrics.setLightsState(0)", "lamps off in the dark")
+  do
+    local function snapshot(stage, runner, cop)
+      for _, row in ipairs(c.notes) do
+        if row:find(stage, 1, true) and row:find(runner, 1, true) and row:find(cop, 1, true) then return row end
+      end
+      error("missing positions of both cars at " .. stage)
+    end
+    local runnerStart, copStart = "runner 1 at (10.0,20.0,30.0)", "cop 202 at (40.0,50.0,60.0)"
+    local runnerRoad, copRoad = "runner 1 at (-305.4,173.8,90.8)", "cop 202 at (-396.7,88.5,90.8)"
+    snapshot("after freeze, before runner placement", runnerStart, copStart)
+    snapshot("after runner placement", runnerRoad, copStart)
+    snapshot("before cop placement", runnerRoad, copStart)
+    snapshot("after cop placement", runnerRoad, copRoad)
+    local settleCtx = newCtx()
+    settleCtx.state.night, settleCtx.state.placed, settleCtx.state.placedTargets = c.state.night, c.state.placed, c.state.placedTargets
+    settleCtx.note = c.note
+    local darkSettle = start("#12 night sight dark / settle at dark spot", settleCtx)
+    assert(not darkSettle.poll(settleCtx))
+    local held = playerCar.pos
+    playerCar.pos, settleCtx.t = game.vec3(held.x + 5.1, held.y, held.z), 1
+    local ok, err = pcall(darkSettle.poll, settleCtx)
+    assert(not ok and tostring(err):find("placement did not hold", 1, true), "5.1 m drift fails the dark leg")
+    local row = snapshot("at settle", "runner 1 at (-300.3,173.8,90.8)", copRoad)
+    assert(row:find("target (-305.4,173.8,90.8) off 5.1 m", 1, true)
+      and row:find("target (-396.7,88.5,90.8) off 0.0 m", 1, true), "compare both cars before reporting the failure")
+    playerCar.pos = held
+    local tc = newCtx()
+    tc.state.night, tc.state.placed, tc.state.placedTargets = c.state.night, c.state.placed, c.state.placedTargets
+    tc.state.round = true
+    local timeoutStep = start("#12 night sight dark / settle at dark spot", tc)
+    cars[202], tc.t = nil, timeoutStep.timeout
+    assert(not timeoutStep.poll(tc), "a missing cop cannot settle")
+    local stopped
+    tc.send = function(_, payload)
+      if payload.text == "stop" then
+        stopped = true
+        local row = tc.notes[#tc.notes] or ""
+        assert(row:find("at settle timeout", 1, true) and row:find(runnerRoad, 1, true)
+          and row:find("cop 202 at missing", 1, true), "record both cars before timeout cleanup stops the round")
+      end
+    end
+    timeoutStep.onTimeout(tc)
+    assert(stopped and not tc.state.round and tc.state.failedStep == timeoutStep.name, "timeout still cleans up and fails the leg")
+    cars[202] = copCar
+  end
   c.state.sightRows = {}
   local off = start("#12 night sight dark / dark, lamps off: cop must not see", c)
   c.t = 4
@@ -1262,6 +1556,10 @@ do
   assert(on.poll(c) and c.checks["dark, lamps on: cop in sight"] == false, "no sight within five seconds fails")
   start("#12 night sight dark / lamps off", c)
   assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "lamps off at the end of the dark round")
+  c.state.panel.phase = "idle"
+  assert(start("#12 night sight dark / back to idle after stop", c).poll(c), "complete the dark round")
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(2)", "restore the original high beams")
+  saveLamps("#12 night sight lit", c, 1)
   assert(step("#12 night sight lit / pick the cop").active(c), "the lit round runs when a distance exists")
   start("#12 night sight lit / pick the cop", c)
   assert(c.state.night.copId == 2 and c.state.night.copVehicleId == 202, "the lit round picks the cop again")
@@ -1293,6 +1591,19 @@ do
   c.t = c.t + 1
   assert(litStep.poll(c) and c.checks["lit, lamps off: cop in sight"] == nil and c.skips["lit, lamps off: cop in sight"],
     "a cop that never lost sight makes the lit check a skip, not a pass")
+
+  litStep.onTimeout(c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(1)", "timeout restores the original low beams")
+  local count = #playerCar.commands
+  steps.cleanup(c)
+  assert(#playerCar.commands == count, "cleanup does not restore again")
+
+  c = nightCtx()
+  saveLamps("#12 night sight dark", c, 0)
+  start("#12 night sight dark / place at dark spot, lamps off", c)
+  start("#12 night sight dark / lamps on in the dark", c)
+  steps.cleanup(c)
+  assert(playerCar.commands[#playerCar.commands] == "electrics.setLightsState(0)", "stopping with low beams on restores the original off state")
 
   c = nightCtx()
   lampBonus = 0
@@ -1390,6 +1701,7 @@ do
     for _, name in ipairs(wanted[suite]) do assert(set[name], suite .. " is missing " .. name) end
   end
 
+  game._G = nil
   for key, value in pairs(savedGame) do game[key] = value end
   game.getMissionFilename = nil
   for _, key in ipairs({"require", "be", "spawn", "castRayStatic", "quatFromDir", "getMissionFilename", "arcade", "core_vehicles", "core_trailerRespawn"}) do
@@ -1931,4 +2243,5 @@ local cleanupSends = {}
 lj.cleanup({role = "runner", state = {round = true, panelOpen = true, changed = {catchHoldSeconds = true}, saved = SAVED},
   send = function(_, data) cleanupSends[#cleanupSends + 1] = {data = data} end, fail = function(_, why) error(why) end})
 assert(commands(cleanupSends) == "stop,settings latejoin-cleanup,close", "an interrupted runner stops the round, restores and closes the panel")
+if os.getenv("ARCADE_BASE") then dofile("tests/night_regression_runner.lua") end
 print("playtest suite shapes and regressions passed")

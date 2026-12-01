@@ -33,7 +33,7 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_all")
 
 The rig suite confirms that both original vehicles disappeared or were replaced, including when a restored vehicle reuses its original ID, before checking the restored poses. It then verifies that its marked, locally owned truck and trailer have the stock fifth-wheel connection in the trailer respawn registry. It breaks that hitch and waits up to five seconds for the engine and live detector to clear it while the registry still lists the pair. The fifth-wheel controller then reconnects the original nodes, with up to ten seconds for the connection to settle before the pull-away check.
 
-Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks; the rig area asks it first, and passes by itself when a car is present. The optional `cnrCopSightProbe` adds sight range readings. The map-change check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
+Follow the app prompts to drive, hitch the spawned truck and trailer, or judge sights and sounds. If the reload check removed your car (known issue #124), the app asks you to spawn any car and get in before the rig checks; the rig area asks it first, and passes by itself when a car is present. For optional sight range readings, copy [cnrCopSightProbe.lua](optional/cnrCopSightProbe.lua) into the BeamNG user folder at `current/lua/ge/extensions/cnrCopSightProbe.lua` before running the suite. This version supplies the readings shown in the fallback prompt. The map-change check leaves multiplayer for Gridmap. After rejoining, restore the settings listed in the map-change NOTE. Check and, if needed, restore weather, time of day, `lightningMinSeconds`, `lightningMaxSeconds`, `runnerCountdownSeconds`, `headStartSeconds`, `catchHoldSeconds` and, if the host used evolving cars, `carMode`.
 
 To run one area, use its suite name:
 
@@ -48,6 +48,28 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
 `cnr_71` checks the host panel and setting save, leaderboard updates, a named runner's round, automatic scheduling and an AI practice catch. Stay still during the catch check.
 
 Read PASS, FAIL, SKIP and NOTE lines in `settings/arcade-playtest/<suite>.txt` under the current user folder or look for `arcade-playtest` in `beamng.log`. The runner calls `steps.cleanup(ctx)` once at the end of every run, including an external stop, abort, fatal failure or runner unload. Use `arcadePlaytest.stop()` when the GE console is available. After an interrupted run, check the original settings recorded in the results.
+
+## Automated night-sight regressions (#139 / #162)
+
+Run `cnr_night_regression` on an idle test server as host, with the **Arcade Playtest** and **Messages** apps on the active HUD. Install this build's optional sight probe as described above. The suite checks the server’s lobby state without opening or closing the host panel. It uses the seated vehicle, or spawns a temporary Covet if the player is on foot. On completion or interruption it returns the player to the saved walking position and heading before removing the Covet. It reads the original lamps, sets high beams as the baseline, and answers the sampling and comparison prompts automatically.
+
+From the maintainer's checkout of `develop`, with `ARCADE_BASE` set to the trusted runner checkout and `SHA` set to the full reviewed commit containing the suite, run the following command.
+
+```sh
+make playtest SUITE=cnr_night_regression SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"
+```
+
+With those suites already installed and the host connected, use this GE console line.
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_night_regression")
+```
+
+The fixture selects the manual steps with an empty map-spot table, so it also runs on West Coast USA. During sampling it reads the vehicle's actual lamp state and feeds controlled night, streetlight, and weather inputs through the game's sight and visibility functions. The optional probe observes those calls through its normal subscription. The expected prompt and toast report **160–200 m** under the streetlight, **120 m** in darkness with lamps off, and **220 m** with low beams. A second run of the same calculations resolves an intentionally absent probe extension and must show all three readings as unavailable with the Skip instruction. Both verdicts require matching text in the rendered Arcade Playtest question and Messages HUD row. A GE event or log line alone cannot pass them. The existing `cnr_night` suite covers lighting and AI sight on the physical map.
+
+High-beam readback must arrive from the same vehicle after the normal end-of-round cleanup, after an actual shared runner stop during sampling, and immediately after the unanswered sampling step times out, before another cleanup can restore the lamps. The live timeout case shortens the wait after confirming low beams and deliberately records a sampling skip. The outer suite's named readback and HUD checks must all pass in the conductor report under `.playtest/`. The final check restores the pre-test lamp setting and reads it back. An interrupted suite also requests restoration during cleanup.
+
+To run the offline sensitivity checks with Lua, Node and the shared runner installed, run `ARCADE_BASE="$ARCADE_BASE" lua tests/playtest_suites_test.lua`. These checks discard each of the three restoration writes in turn, swap lighting ranges, and hide a HUD message after its toast was sent. A separate shared-runner replay advances the original sampling step to just before 300 seconds, then to the deadline. The lamps must stay on low beams until the runner records the unanswered skip and restores high beams. Removing the deadline must fail that replay. The cleanup tests also check that a mounted panel receives the next server update and that the walking pose survives deletion of the original walker.
 
 Remove the installed runner, app and suites with the same arcade-base checkout.
 

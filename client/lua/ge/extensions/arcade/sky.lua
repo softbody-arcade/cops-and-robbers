@@ -494,18 +494,20 @@ function M.restore(immediate)
 end
 
 function M.drop()
+  local hadSaved, savedWasLocked, pendingRestore = saved ~= nil, wasLocked, restoring
+  lockTimer, lockAfter, restoring = nil, nil, nil
+  forget()
+
   surfaces.drop()
   rain.clear()
   if core_environment then
-    if saved then
-      core_environment.enableChanges(not wasLocked)
-    elseif restoring then
-      if restoring.wasLocked then core_environment.setState(restoring.state) end
-      core_environment.enableChanges(not restoring.wasLocked)
+    if hadSaved then
+      core_environment.enableChanges(not savedWasLocked)
+    elseif pendingRestore then
+      if pendingRestore.wasLocked then core_environment.setState(pendingRestore.state) end
+      core_environment.enableChanges(not pendingRestore.wasLocked)
     end
   end
-  lockTimer, restoring = nil, nil
-  forget()
 end
 
 M.BAD_WEATHER = { rain = true, storm = true, thunderstorm = true, fog = true, snow = true }
