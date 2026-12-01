@@ -1230,6 +1230,50 @@ steps.cleanup(prefCtx, true)
 assert(savedPrefs.route == "never", "cleanup restores the route preference")
 game.require, game.copsAndRobbers = originalRequire, originalGame
 
+do
+  local reload = steps[indexOf("#73 reload / reload arcade")]
+  local previousExtensions, previousHandlers, previousBe = game.extensions, game.AddEventHandler, game.be
+  local arcadeEvents = {cnr_sky = true, cnr_lightningPositions = true, cnr_lightningClock = true}
+  local eventTriggers = setmetatable({}, {__index = function(_, event)
+    return {{source = arcadeEvents[event] and "arcade" or "copsAndRobbers"}}
+  end})
+  game.AddEventHandler = function(event) return eventTriggers[event] end
+  game.be = {getPlayerVehicle = function() return {} end}
+  game.require = function(name)
+    assert(name ~= "copsAndRobbers/hudfeed", "playtest must let server replies restore the HUD")
+    return require(name)
+  end
+  local listeners, passed, notes = {}, {}, {}
+  local loads = 0
+  game.extensions = {isExtensionLoaded = function() return true end, load = function(name)
+    assert(name == "arcade")
+    loads = loads + 1
+  end}
+  local reloadCtx = {
+    state = {unloaded = true}, t = 0,
+    listen = function(event, fn) listeners[event] = fn end,
+    check = function(name, ok) assert(ok, name) end,
+    pass = function(name, detail) passed[name] = detail end,
+    fail = function(_, why) error(why) end,
+    note = function(note) notes[#notes + 1] = note end,
+  }
+  reload.enter(reloadCtx)
+  assert(reload.timeout > 0 and reload.timeout <= 20, "HUD refresh must have a bounded wait")
+  assert(loads == 1 and not reloadCtx.state.unloaded, "reload both extensions once")
+  assert(not reload.poll(reloadCtx), "wait for fresh replies after loading")
+  listeners.cnr_mode({version = "test"})
+  listeners.cnr_myColor({})
+  listeners.cnr_rules({carMode = "random"})
+  listeners.cnr_lobby({online = 2})
+  assert(not reload.poll(reloadCtx), "wait for the station list too")
+  listeners.cnr_stationList({map = "west_coast_usa", stations = {}})
+  assert(reload.poll(reloadCtx) and passed["HUD state after reload"], "report success after all refresh replies")
+  reloadCtx.state.unloaded = true
+  steps.cleanup(reloadCtx, true)
+  assert(loads == 2 and not reloadCtx.state.unloaded and #notes == 0, "cleanup reloads arcade without a HUD workaround")
+  game.require, game.extensions, game.AddEventHandler, game.be = originalRequire, previousExtensions, previousHandlers, previousBe
+end
+
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
 assert(skyAsk < recordSky, "sample the original sky after the maintainer observes it")

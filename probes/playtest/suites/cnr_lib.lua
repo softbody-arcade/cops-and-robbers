@@ -75,11 +75,7 @@ local function cleanup(ctx, continuing)
   undo("originalLog", function(fn) _G.log = fn end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function() extensions.unload("cnrCopSightProbe") end)
-  undo("unloaded", function()
-    extensions.load("arcade")
-    require("copsAndRobbers/hudfeed").connect(true)
-    ctx.note("Reconnected HUD after reload (workaround for #117)")
-  end)
+  undo("unloaded", function() extensions.load("arcade") end)
   undo("reloadRoute", function(value) copsAndRobbers.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
   undo("flashesOff", function() flashes(true) end)
@@ -928,13 +924,37 @@ return function(helpers, areas)
       checkHandlers(ctx, false)
     end)
     ask("storm vanished", "Did the storm vanish cleanly, without errors on screen?", "Check that the storm disappeared without errors, then answer within five minutes.")
-    run("reload arcade", "Reloading the arcade extension and reconnecting the HUD.", function(ctx)
+    local refresh = {
+      {"cnr_mode", function(data) return type(data.version) == "string" and data.version ~= "" end},
+      {"cnr_myColor", function(data) return data.error == nil and (data.hex == nil or type(data.hex) == "string") end},
+      {"cnr_rules", function(data) return type(data.carMode) == "string" end},
+      {"cnr_lobby", function(data) return type(data.online) == "number" and data.online >= 1 end},
+      {"cnr_stationList", function(data) return type(data.map) == "string" and type(data.stations) == "table" end},
+    }
+    poll("reload arcade", 15, "Reloading both extensions and waiting up to 15 seconds for the server to resend HUD state.", function(ctx)
+      local missing = {}
+      for _, reply in ipairs(refresh) do
+        if not ctx.state.hudRefresh[reply[1]] then missing[#missing + 1] = reply[1] end
+      end
+      if #missing > 0 then
+        if ctx.say then ctx.say("Waiting for " .. table.concat(missing, ", ")) end
+        return
+      end
+      ctx.pass("HUD state after reload", "Server resent mode and version, colour, rules, lobby and stations.")
+      return true
+    end, function(ctx)
+      local received = {}
+      ctx.state.hudRefresh = received
+      for _, reply in ipairs(refresh) do
+        local event, valid = reply[1], reply[2]
+        ctx.listen(event, function(data)
+          if type(data) == "table" and valid(data) then received[event] = true end
+        end)
+      end
       extensions.load("arcade")
       assert(loaded("arcade") and loaded("copsAndRobbers"), "both extensions should reload")
       ctx.pass("reload", "arcade and copsAndRobbers loaded")
       checkHandlers(ctx, true)
-      require("copsAndRobbers/hudfeed").connect(true)
-      ctx.note("Reconnected HUD after reload (workaround for #117); colour, rules and lobby are expected to be missing until #117 is fixed.")
       ctx.state.unloaded = nil
       if not be:getPlayerVehicle(0) then ctx.note("Player car is missing after the reload (known issue #124).") end
     end)
