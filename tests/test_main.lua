@@ -2292,9 +2292,10 @@ test("a lobby change still goes out when the panel push errors", function()
     failed = failed + 1
     error("boom")
   end
-  capturingLogs(function() env.call("cnr_tick") end)
+  env.call("cnr_tick")
   MP.GetPlayers = realGet
   assertEq(failed, 1)
+  assertEq(env.logHas("panel update failed:"), true)
   assertEq(decodeJson(assert(env.lastSent("cnr_lobby")).data).online, 1)
   env.cleanup()
 end)

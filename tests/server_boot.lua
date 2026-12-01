@@ -208,17 +208,24 @@ local function fakes(env, opts)
       os.remove(p)
     end,
     Rename = function(a, b)
-      local file = io.open(a, "rb")
-      local content = ""
-      if file then
-        content = file:read("*a") or ""
-        file:close()
+      if opts.renameFails and a:find("leaderboard.json$") then return false, "denied" end
+      local content
+      if a == b .. ".tmp" then
+        local file = io.open(a, "rb")
+        if file then
+          content = file:read("*a")
+          file:close()
+        end
+      end
+      if not os.rename(a, b) then return false end
+      if content ~= nil then
         local ok, value = pcall(decodeJson, content)
         if ok then content = encode(value, true) end
+        recordOp("fs write " .. b .. " " .. content)
+      else
+        recordOp("fs rename " .. a .. " " .. b)
       end
-      recordOp("fs write " .. b .. " " .. content)
-      if opts.renameFails and a:find("leaderboard.json$") then return false, "denied" end
-      return os.rename(a, b) ~= nil
+      return true
     end,
     Exists = function(p)
       local f = io.open(p)
