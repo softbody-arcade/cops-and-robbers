@@ -256,10 +256,39 @@ end
 
 local archiveTimestamp = string.rep("%d", 8) .. "%-" .. string.rep("%d", 6)
 
+local function isIndependentArchive(path)
+  if package.config:sub(1, 1) == "\\" then
+    local bytes = {}
+    for i = 1, #path do bytes[i] = path:byte(i) end
+    local command = '""%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "'
+      .. '$path = [Text.Encoding]::Default.GetString([byte[]](' .. table.concat(bytes, ",") .. ')); '
+      .. '$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop; '
+      .. 'if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) '
+      .. '-or $item.LinkType) { exit 1 }; exit 0""'
+    return os.execute(command) == true
+  end
+  if path:sub(1, 1) ~= "/" then path = "./" .. path end
+  local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
+  local probe = io.popen("find " .. quoted .. " -prune -type f -links 1 -print")
+  if not probe then return false end
+  local found = probe:read("*a")
+  return probe:close() and found == path .. "\n"
+end
+
+local function nextArchiveIndex(index)
+  local head, nines = index:match("^(.-)(9*)$")
+  local digit = (tonumber(head:sub(-1)) or 0) + 1
+  return head:sub(1, -2) .. digit .. string.rep("0", #nines)
+end
+
+local function laterArchiveIndex(index, previous)
+  return #index > #previous or (#index == #previous and index > previous)
+end
+
 local function keepBrokenFile(path, basename, bytes)
   local directory = path:sub(1, #path - #basename)
-  local names = FS.ListFiles(directory ~= "" and directory or ".")
-  if not names then return nil, "could not list the config directory" end
+  local listed, names = pcall(FS.ListFiles, directory ~= "" and directory or ".")
+  if not listed or type(names) ~= "table" then names = {} end
 
   local archivePrefix = basename .. ".corrupt-"
   local newest, newestStamp, newestIndex
@@ -267,28 +296,29 @@ local function keepBrokenFile(path, basename, bytes)
     if name:sub(1, #archivePrefix) == archivePrefix then
       local stamp, suffix = name:sub(#archivePrefix + 1):match("^(" .. archiveTimestamp .. ")(.*)$")
       if stamp then
-        local index = tonumber(suffix:match("^%-([1-9]%d*)$"))
-        if suffix == "" then index = 1 end
-        if (suffix == "" or (index and index >= 2))
-          and (not newest or stamp > newestStamp or (stamp == newestStamp and index > newestIndex)) then
-          local candidate = directory .. name
-          if FS.IsFile(candidate) then newest, newestStamp, newestIndex = candidate, stamp, index end
+        local index = suffix == "" and "1" or suffix:match("^%-([1-9]%d*)$")
+        if index and suffix ~= "-1" and (not newest or stamp > newestStamp
+          or (stamp == newestStamp and laterArchiveIndex(index, newestIndex))) then
+          newest, newestStamp, newestIndex = directory .. name, stamp, index
         end
       end
     end
   end
 
-  if newest and store.read(newest) == bytes then return newest end
+  if newest and isIndependentArchive(newest) and store.read(newest) == bytes then return newest end
   local stamp = os.date("%Y%m%d-%H%M%S")
-  local prefix = path .. ".corrupt-" .. stamp
-  local index = stamp == newestStamp and newestIndex + 1 or 1
-  local dest = index == 1 and prefix or prefix .. "-" .. index
-  while FS.Exists(dest) do
-    index = index + 1
-    dest = prefix .. "-" .. index
+  if newestStamp and newestStamp > stamp then stamp = newestStamp end
+  local prefix = archivePrefix .. stamp
+  local index = stamp == newestStamp and nextArchiveIndex(newestIndex) or "1"
+  local name = index == "1" and prefix or prefix .. "-" .. index
+  while FS.Exists(directory .. name) do
+    index = nextArchiveIndex(index)
+    name = prefix .. "-" .. index
   end
-  local ok, err = store.copy(path, dest)
+  local dest = directory .. name
+  local ok, err = FS.Copy(path, dest)
   if not ok then return nil, err end
+  if store.read(dest) ~= bytes then return nil, "copy does not contain the config bytes" end
   return dest
 end
 
