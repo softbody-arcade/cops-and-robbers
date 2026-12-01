@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS MAKEFILES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -36,12 +37,15 @@ printf default > server/CopsAndRobbers/config.json
 cat > Makefile <<'STUB'
 package:
 	@test -z "$$FAIL_PACKAGE"
+	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}"; fi
+	@if [ -n "$$PACKAGE_GATE" ]; then touch "$$PACKAGE_GATE.ready" && timeout 15 cat "$$PACKAGE_GATE" >/dev/null; fi
 	@pwd > "$$PACKAGE_MARKER"
 	@if [ -n "$$MAKE_SUITES" ]; then mkdir -p probes/playtest/suites; fi
 	mkdir -p dist/Server/CopsAndRobbers
 	cp server/CopsAndRobbers/config.json dist/Server/CopsAndRobbers/
 install-server: package
 	@test -z "$$FAIL_INSTALL"
+	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}"; fi
 	mkdir -p "$(SERVER)/Resources/Server/CopsAndRobbers"
 	cp dist/Server/CopsAndRobbers/config.json "$(SERVER)/Resources/Server/CopsAndRobbers/"
 STUB
@@ -142,6 +146,8 @@ if SHA= scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'SHA is empty' "$tmp/out"
 if make -s -f "$root/Makefile" start-test SHA= > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'SHA is empty' "$tmp/out"
+if make -s -f "$root/Makefile" start-test 'SHA=path with spaces/$(flavor MAKE)' > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'SHA must be a full 40-character commit ID' "$tmp/out"
 if make -s -f "$root/Makefile" start SHA=v1.2.0 > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'start always runs the latest release' "$tmp/out"
 if SHA=v1.2.0 scripts/server start > "$tmp/out" 2>&1; then exit 1; fi
@@ -190,6 +196,46 @@ printf 'b-lib' > probes/playtest/suites/x_lib.lua
 git commit -qam keep-b
 keep_b=$(git rev-parse HEAD)
 [[ $keep_a != "$keep_b" ]]
+literal='$(flavor MAKE)'
+cp -a "$tmp/base" "$tmp/base $literal"
+CHECK_STAGE_ENV=1 make -s -f "$root/Makefile" start-test SHA="$keep_a" PLAYTEST=1 ARCADE_BASE="$tmp/base $literal" BEAMNG_USER="$tmp/user $literal" PLAYTEST_KEEP="$tmp/kept $literal"
+grep -qx "$keep_a" "$tmp/kept $literal/COMMIT"
+scripts/server stop
+
+for failure in FAIL_PACKAGE FAIL_INSTALL; do
+  retry="$tmp/retry-$failure"
+  mkdir "$retry"
+  printf host > "$retry.host"
+  if env "$failure=1" PLAYTEST=1 PLAYTEST_KEEP="$retry" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/out" 2>&1; then exit 1; fi
+  [[ -d $retry && -z $(ls -A -- "$retry") ]]
+  grep -qx host "$retry.host"
+  [[ -z $(find "$tmp" -maxdepth 1 -name '.cnr-suites.*' -print -quit) ]]
+  PLAYTEST=1 PLAYTEST_KEEP="$retry" ARCADE_BASE="$tmp/base" SHA="$keep_b" scripts/server start-test
+  grep -qx "$keep_b" "$retry/COMMIT"
+  grep -qx b-lua "$retry/x.lua"
+  scripts/server stop
+done
+
+mkdir "$tmp/contested"
+mkfifo "$tmp/package-gate"
+PACKAGE_GATE="$tmp/package-gate" PLAYTEST=1 PLAYTEST_KEEP="$tmp/contested" ARCADE_BASE="$tmp/base" SHA="$keep_a" scripts/server start-test > "$tmp/first" 2>&1 &
+first=$!
+for ((attempt=0; attempt<100; attempt++)); do
+  [[ ! -e $tmp/package-gate.ready ]] || break
+  sleep .05
+done
+[[ -e $tmp/package-gate.ready ]]
+empty_while_packaging=$(ls -A -- "$tmp/contested")
+if PLAYTEST=1 PLAYTEST_KEEP="$tmp/./contested" ARCADE_BASE="$tmp/base" SHA="$keep_b" scripts/server start-test > "$tmp/second" 2>&1; then exit 1; fi
+timeout 5 bash -c 'printf go > "$1"' bash "$tmp/package-gate"
+wait "$first"
+[[ -z $empty_while_packaging ]]
+grep -q 'already staging' "$tmp/second"
+grep -qx "$keep_a" "$tmp/contested/COMMIT"
+grep -qx a-lua "$tmp/contested/x.lua"
+grep -Fxq '{"a":1}' "$tmp/contested/x.clients.json"
+scripts/server stop
+
 rm -f "$PLAYTEST_LOG"
 PLAYTEST=1 PLAYTEST_KEEP="$tmp/keep" ARCADE_BASE="$tmp/base" BEAMNG_USER="$tmp/game" SHA="$keep_a" scripts/server start-test
 [[ $(cat "$tmp/keep/x.lua") == a-lua ]]
@@ -296,7 +342,8 @@ scripts/server stop
 if [[ -z ${ISOLATION_CHILD:-} ]]; then
   mkdir -p "$tmp/sentinel"
   printf untouched > "$tmp/sentinel/marker"
-  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST=1 PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" bash "$root/tests/server_test.sh" > "$tmp/hostile.log"
+  printf 'outer:\n\tbash "%s"\n' "$root/tests/server_test.sh" > "$tmp/outer.mk"
+  env ISOLATION_CHILD=1 SHA=hostile PLAYTEST_KEEP="$tmp/sentinel/keep" ARCADE_BASE="$tmp/sentinel" BEAMNG_USER="$tmp/sentinel" SYSTEMCTL="$tmp/sentinel/ctl" SYSTEMD_RUN="$tmp/sentinel/run" HOME="$tmp/sentinel" make -s -f "$tmp/outer.mk" outer PLAYTEST=1 > "$tmp/hostile.log"
   [[ $(find "$tmp/sentinel" -type f | wc -l) == 1 ]]
   grep -qx untouched "$tmp/sentinel/marker"
 fi

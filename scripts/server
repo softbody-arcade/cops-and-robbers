@@ -4,6 +4,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 local_dir="$root/.localserver"
 test_dir="$root/.testserver"
 active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
+snapshot_make() {
+  env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u GNUMAKEFLAGS -u MAKEFILES \
+    -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER make -C "$snapshot" "$@"
+}
 case ${1:-} in
   start|start-test)
     if [[ $1 == start && ${SHA+x} ]]; then echo 'start always runs the latest release; use start-test for a commit' >&2; exit 1; fi
@@ -34,9 +38,21 @@ case ${1:-} in
     if [[ ${PLAYTEST_KEEP+x} && $PLAYTEST_KEEP == */ ]]; then
       echo "PLAYTEST_KEEP must not end in a slash: $PLAYTEST_KEEP" >&2; exit 1
     fi
-    if [[ ${PLAYTEST_KEEP+x} ]] && [[ -e $PLAYTEST_KEEP || -L $PLAYTEST_KEEP ]]; then
-      keep_listing=
-      if [[ -L $PLAYTEST_KEEP || ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; then
+    if [[ ${PLAYTEST_KEEP+x} ]]; then
+      if [[ -L $PLAYTEST_KEEP ]]; then
+        echo "PLAYTEST_KEEP must be an empty or missing folder: $PLAYTEST_KEEP" >&2; exit 1
+      fi
+      IFS= read -r -d '' keep_path < <(realpath -mz -- "$PLAYTEST_KEEP")
+      PLAYTEST_KEEP=$keep_path
+      keep_parent=${keep_path%/*}
+      keep_parent=${keep_parent:-/}
+      mkdir -p -- "$keep_parent"
+      exec {keep_lock}<"$keep_parent"
+      if ! flock -n "$keep_lock"; then
+        echo "Another run is already staging suites in $keep_parent." >&2; exit 1
+      fi
+      if [[ -e $PLAYTEST_KEEP || -L $PLAYTEST_KEEP ]] &&
+        { [[ -L $PLAYTEST_KEEP || ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; }; then
         echo "PLAYTEST_KEEP must be an empty or missing folder: $PLAYTEST_KEEP" >&2; exit 1
       fi
     fi
@@ -66,7 +82,15 @@ case ${1:-} in
     fi
     commit=$(git rev-parse --verify --end-of-options "$ref^{commit}") || { echo 'Cannot resolve the snapshot commit.' >&2; exit 1; }
     snapshot=$(mktemp -d)
-    trap 'rm -rf "$snapshot"' EXIT
+    keep_stage=
+    cleanup() {
+      rm -rf -- "$snapshot"
+      if [[ -n $keep_stage ]]; then
+        chmod u+rwx -- "$keep_stage"
+        rm -rf -- "$keep_stage"
+      fi
+    }
+    trap cleanup EXIT
     git archive -- "$commit" | tar -xf - -C "$snapshot"
     if [[ ${PLAYTEST:-0} == 1 && ${PLAYTEST_KEEP+x} ]]; then
       suites_dir=$snapshot/probes/playtest/suites
@@ -76,16 +100,16 @@ case ${1:-} in
       if [[ ! -d $suites_dir ]]; then
         echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
       fi
-      mkdir -p "$PLAYTEST_KEEP"
+      keep_stage=$(mktemp -d -- "$keep_parent/.cnr-suites.XXXXXXXX")
       shopt -s nullglob
       kept=("$suites_dir"/*.lua "$suites_dir"/*.clients.json)
       shopt -u nullglob
-      if ((${#kept[@]})); then cp -- "${kept[@]}" "$PLAYTEST_KEEP/"; fi
-      printf '%s\n' "$commit" > "$PLAYTEST_KEEP/COMMIT"
+      if ((${#kept[@]})); then cp -- "${kept[@]}" "$keep_stage/"; fi
+      printf '%s\n' "$commit" > "$keep_stage/COMMIT"
     fi
     installed="$dir/Resources/Server/CopsAndRobbers/config.json"
     if [[ -f $installed ]]; then cp "$installed" "$snapshot/server/CopsAndRobbers/config.json"; fi
-    make -C "$snapshot" package
+    snapshot_make package
     if [[ ${PLAYTEST:-0} == 1 && ! -d $snapshot/probes/playtest/suites ]]; then
       echo 'This build has no probes/playtest/suites; start it without PLAYTEST=1.' >&2; exit 1
     fi
@@ -93,13 +117,22 @@ case ${1:-} in
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
     fi
     if active "$unit"; then systemctl --user stop "$unit"; fi
-    trap 'echo "Server is down; run make $1 to restart it after resolving the error." >&2' ERR
-    make -C "$snapshot" -f "$root/Makefile" -o package install-server SERVER="$dir"
+    start_command=$1
+    trap 'echo "Server is down; run make $start_command to restart it after resolving the error." >&2' ERR
+    snapshot_make -f "$root/Makefile" -o package install-server SERVER="$dir"
     if [[ ${PLAYTEST:-0} == 1 && -z ${PLAYTEST_KEEP+x} ]]; then
       "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
     systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    if [[ -n $keep_stage ]]; then
+      trap - ERR
+      if [[ -d $PLAYTEST_KEEP && ! -L $PLAYTEST_KEEP ]]; then
+        chmod --reference="$PLAYTEST_KEEP" -- "$keep_stage"
+      fi
+      mv -T -- "$keep_stage" "$PLAYTEST_KEEP"
+      keep_stage=
+    fi
     ;;
   stop|log)
     if active cnr-localserver; then unit=cnr-localserver; dir=$local_dir
