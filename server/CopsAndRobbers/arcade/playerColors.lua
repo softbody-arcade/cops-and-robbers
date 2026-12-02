@@ -21,6 +21,9 @@ function playerColors.new(path, r, m)
     if pending then return nil, pending end
     local updated, expected, broken, err = readColors()
     if err then return nil, err end
+    for key in pairs(updated) do
+      if not key:match("^beammp:") and not key:match("^name:") then updated[key] = nil end
+    end
     updated[r:key(pid)] = hex
     local function archive(source)
       local name, archiveErr = store.archiveCorrupt(path, source, expected, os.time())
@@ -28,9 +31,9 @@ function playerColors.new(path, r, m)
       m.log("kept a copy of colour data as " .. name)
       return true
     end
-    local saved, saveErr = store.writeJson(path, updated, expected, broken and archive)
-    if not saved then return nil, saveErr end
-    return updated
+    local saved, saveErr, published = store.writeJson(path, updated, expected, broken and archive)
+    if not saved and not published then return nil, saveErr end
+    return updated, saveErr
   end
 
   local function save(pid, hex)
@@ -40,6 +43,7 @@ function playerColors.new(path, r, m)
       return false, "Could not save " .. basename
     end
     entries = updated
+    if err then m.log("saved " .. basename .. " with a cleanup warning: " .. err) end
     return true
   end
 

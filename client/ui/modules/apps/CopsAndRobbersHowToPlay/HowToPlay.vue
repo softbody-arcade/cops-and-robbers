@@ -45,7 +45,7 @@
           <BngIcon class="cnr-tone-runner" :type="icons.carChase01" />
           <span>
             <b>Being caught:</b> a cop within <span class="v cnr-mono">{{ dist("catchRadiusMeters") }}</span> while you're under
-            <span class="v cnr-mono">{{ kmh("catchMaxSpeedKmh") }}</span>, or stuck (rocking back and forth within 3 m in 4 s counts), fills the BEING CAUGHT bar, and after
+            <span class="v cnr-mono">{{ kmh("catchMaxSpeedKmh") }}</span>, or stuck (rocking back and forth within {{ meters(3) }} in 4 s counts), fills the BEING CAUGHT bar, and after
             <span class="v cnr-mono">{{ sec("catchHoldSeconds") }}</span> you're caught. Drive away and it empties twice as fast as it filled.
           </span>
         </div>
@@ -106,7 +106,7 @@
         <div class="li">
           <BngIcon class="cnr-tone-cop" :type="icons.carChase01" />
           <span>
-            <b>Catch:</b> keep the runner under <span class="v cnr-mono">{{ kmh("catchMaxSpeedKmh") }}</span>, or stuck (rocking back and forth within 3 m in 4 s), with a cop within
+            <b>Catch:</b> keep the runner under <span class="v cnr-mono">{{ kmh("catchMaxSpeedKmh") }}</span>, or stuck (rocking back and forth within {{ meters(3) }} in 4 s), with a cop within
             <span class="v cnr-mono">{{ dist("catchRadiusMeters") }}</span> for <span class="v cnr-mono">{{ sec("catchHoldSeconds") }}</span>.
             Every cop that close shares the catch.
           </span>
