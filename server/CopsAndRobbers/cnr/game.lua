@@ -194,7 +194,9 @@ function M.new(ctx)
   end
 
   function game:pushRules(pid, onlyChanged)
-    local cfg = self.current.cfg
+    local current = self.current
+    local cfg = current.cfg
+    if current.test and current.practiceRequest and pid ~= current.issuerId then cfg = ctx.settings:effective() end
     local payload = rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
     local signature = panel.signature(payload)
     if onlyChanged and signature == sharedRulesSignature then return end
@@ -214,6 +216,7 @@ function M.new(ctx)
   function game:rulesChanged()
     if not self.current:isActive() then self.current.cfg = ctx.settings:effective() end
     self:pushRules()
+    if self.current.test and self.current.practiceRequest then self:pushRules(self.current.issuerId) end
   end
 
   function game:settingsChanged(keys)
@@ -760,13 +763,15 @@ function M.new(ctx)
     local current = self.current
     local practice = command == "test"
     if current:isActive() and (practice or not current.test) then return reject(replyTo, "A round is already running") end
-    if ctx.settings:get("carMode") == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
+    local carMode = request.practiceConfig and request.practiceConfig.carMode or ctx.settings:get("carMode")
+    if carMode == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
     local players = roster:players()
     if practice then
       local aiOnly = roster:sittingOut(pid)
       local role = request.text
       if not aiOnly and role ~= "runner" and role ~= "cop" then return reject(replyTo, "Pick practice as runner or as cop") end
-      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players }
+      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players,
+        practiceConfig = request.practiceConfig }
     end
     local participants = roster:playingList(players)
     if #participants == 0 then return reject(replyTo, "Everyone is sitting out") end
@@ -803,6 +808,7 @@ function M.new(ctx)
   end
 
   function game:start(prepared, snapshot, startedAt)
+    snapshot = prepared.practiceConfig or snapshot
     local pid, runnerId = prepared.issuer, prepared.runnerId
     if not prepared.solo then self:requestStations(pid) end
     cars:clearRound()
@@ -883,9 +889,23 @@ function M.new(ctx)
     answer(replacement and "New build: " .. build.label(replacement) or "Build reset")
   end
 
-  local function startCommand(pid, cmd, practiceRequest)
-    local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest })
-    if started and cmd.name == "test" then game.current.practiceRequest = practiceRequest end
+  local function startCommand(pid, cmd, msg)
+    local practiceConfig
+    if msg.practiceSettings ~= nil then
+      if cmd.name ~= "test" or not msg.practiceRequest or type(msg.practiceSettings) ~= "table" then
+        return refuse(pid, "Practice settings require a tagged Practice request")
+      end
+      local snapshot = ctx.settings:snapshot()
+      for key, value in pairs(msg.practiceSettings) do snapshot[key] = value end
+      local warnings
+      practiceConfig, warnings = config.merge(snapshot)
+      if #warnings > 0 then return refuse(pid, "Invalid Practice settings: " .. warnings[1]) end
+    end
+    local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest, practiceConfig = practiceConfig })
+    if started and cmd.name == "test" then
+      game.current.practiceRequest = msg.practiceRequest
+      if practiceConfig then game:pushRules(pid) end
+    end
   end
 
   local gameCommands = { start = startCommand, test = startCommand }
@@ -904,7 +924,8 @@ function M.new(ctx)
     game:applyEffects(game.current:go(now(), pid))
   end
 
-  function gameCommands.stop(pid, _, practiceRequest)
+  function gameCommands.stop(pid, _, msg)
+    local practiceRequest = msg.practiceRequest
     local current = game.current
     if practiceRequest ~= nil and not (current.test and current.issuerId == pid
       and current.practiceRequest == practiceRequest) then return end
@@ -963,7 +984,7 @@ function M.new(ctx)
       local cmd = parseText(msg.text)
       local request = msg.practiceRequest
       if request ~= nil and (type(request) ~= "string" or #request > 256) then return end
-      gameCommands[cmd.name](pid, cmd, request)
+      gameCommands[cmd.name](pid, cmd, msg)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)

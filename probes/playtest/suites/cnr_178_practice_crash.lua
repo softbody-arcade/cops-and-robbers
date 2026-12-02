@@ -2,8 +2,8 @@ local NOTICE = "AI cop 1: crash penalty 10s"
 local ISSUER_CHECK = "Issuer sees the AI crash and ESCAPED"
 local OBSERVER_CHECK = "Bystander returns to the lobby with the original car"
 
-local function command(ctx, text, practiceRequest)
-  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest})
+local function command(ctx, text, practiceRequest, practiceSettings)
+  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceSettings=practiceSettings})
 end
 
 local function listen(ctx)
@@ -80,7 +80,6 @@ local function cleanup(ctx)
   local s = ctx.state
   if _G.cnr178Hud == s.hudReader then _G.cnr178Hud = nil end
   if s.practiceRequest then command(ctx, "stop", s.practiceRequest) end
-  if s.saved then ctx.send("cnr_panel", {action="settings", id="178-restore", values=s.saved}) end
 end
 
 return function(h)
@@ -103,34 +102,22 @@ return function(h)
       return true
     end)
 
-  step("issuer", "Prepare a one-tick chase", "Saving host settings and setting the time limit shorter than the 250 ms server tick.", 90,
+  step("issuer", "Prepare a one-tick chase", "Starting Practice with a private time limit shorter than the 250 ms server tick.", 90,
     function(ctx)
       listen(ctx)
       local s = ctx.state
       ctx.listen("cnr_panelState", function(d) s.panel = d end)
-      ctx.listen("cnr_panelReply", function(d) if d.id then s.replies[d.id] = d end end)
-      s.replies = {}
       ctx.send("cnr_panel", {action="snapshot"})
     end, function(ctx)
       local s = ctx.state
       if not s.panel or not ctx.signaled("you", "original-ready") then return end
       assert(s.panel.phase == "idle", "issuer must start in the idle lobby")
-      if not s.saved then
-        local values = {roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
-          crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
-          copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0}
-        s.saved = {}
-        for key in pairs(values) do
-          assert(s.panel.settings[key] ~= nil, "missing original " .. key)
-          s.saved[key] = s.panel.settings[key]
-        end
-        ctx.send("cnr_panel", {action="settings", id="178-settings", values=values})
-      end
-      local reply = s.replies["178-settings"]
-      if not reply then return end
-      assert(reply.ok, reply.text)
       s.practiceRequest = ctx.launch
-      command(ctx, "test runner", s.practiceRequest)
+      command(ctx, "test runner", s.practiceRequest, {
+        roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
+        crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
+        copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0,
+      })
       return true
     end)
 
@@ -200,15 +187,5 @@ return function(h)
       end
     end)
 
-  step("issuer", "Restore the host settings", "Waiting for the server to confirm the saved host settings.", 20,
-    function(ctx)
-      ctx.send("cnr_panel", {action="settings", id="178-restore", values=ctx.state.saved})
-    end, function(ctx)
-      local reply = ctx.state.replies["178-restore"]
-      if not reply then return end
-      assert(reply.ok, reply.text)
-      ctx.state.saved = nil
-      return true
-    end)
   return steps
 end

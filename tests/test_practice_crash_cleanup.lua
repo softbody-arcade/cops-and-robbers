@@ -1,12 +1,14 @@
 dofile("tests/server_boot.lua")
 local encode = serverBoot.encode
-local suite = dofile("probes/playtest/suites/cnr_178_practice_crash.lua")
 
 local function panel(server, pid, msg)
   server.call("cnr_panel", pid, encode(msg))
 end
 
 local function issuer(server)
+  local ge = setmetatable({}, {__index=_G})
+  ge._G = ge
+  local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
   local steps = suite({on=function(_, step) return step end})
   local prepare
   for _, step in ipairs(steps) do
@@ -20,40 +22,55 @@ local function issuer(server)
     signaled=function(role, name) return role == "you" and name == "original-ready" end,
   }
   local cursor = #server.sent
-  local function deliver()
-    while cursor < #server.sent do
-      cursor = cursor + 1
-      local m = server.sent[cursor]
+  prepare.enter(ctx)
+  local function start()
+    for i = cursor + 1, #server.sent do
+      local m = server.sent[i]
       if (m.pid == 1 or m.pid == -1) and listeners[m.ev] then listeners[m.ev](decodeJson(m.data)) end
     end
+    assert(prepare.poll(ctx), "suite must send its Practice request from the idle snapshot")
   end
-  prepare.enter(ctx)
-  return function() deliver(); return prepare.poll(ctx) end, function() steps.cleanup(ctx) end
+  return start, function() steps.cleanup(ctx) end
 end
 
-test("stopping the Practice crash suite before its picker is delivered restores the original settings", function()
+local function configBytes(server)
+  local file = assert(io.open(server.dir .. "config.json", "rb"))
+  local bytes = file:read("*a")
+  file:close()
+  return bytes
+end
+
+test("stopping the Practice crash suite before its picker is delivered preserves the original settings", function()
   local original = {roundTimeLimitSeconds=240, runnerCountdownSeconds=3, headStartSeconds=9,
     crashPenaltySeconds=15, crashSpeedLossKmh=52, copResetMinDistanceMeters=800,
-    copSpawnMinMeters=60, copSpawnMaxMeters=180, carMode="random", trafficPerPlayer=2}
+    copSpawnMinMeters=60, copSpawnMaxMeters=180, carMode="evolving", trafficPerPlayer=2}
   local server = serverBoot.boot({config=encode(original)})
-  local poll, interrupt = issuer(server)
-  assert(not poll(), "suite must wait for the settings acknowledgement")
-  assertEq(decodeJson(server.lastSent("cnr_panelReply").data).ok, true)
-  assertEq(decodeJson(server.lastSent("cnr_rules").data).roundTimeLimitSeconds, 0.1)
-  assert(poll(), "suite must send test runner")
+  local bytes = configBytes(server)
+  local start, interrupt = issuer(server)
+  start()
   assertEq(server.lastSent("cnr_pickVehicle").pid, 1, "server accepted the Practice")
+  local rules = server.lastSent("cnr_rules")
+  assertEq(rules.pid, 1, "the issuer receives the Practice rules")
+  assertEq(decodeJson(rules.data).roundTimeLimitSeconds, 0.1)
+  server.call("onPlayerJoin", 2)
+  rules = server.lastSent("cnr_rules")
+  assertEq(rules.pid, 2)
+  assertEq(decodeJson(rules.data).roundTimeLimitSeconds, 240, "the bystander receives the host rules")
+  panel(server, 2, {action="snapshot"})
+  local settings = decodeJson(server.lastSent("cnr_panelState").data).settings
+  assertEq(settings.roundTimeLimitSeconds, 0.1)
+  assertEq(settings.carMode, "random")
+  assertEq(configBytes(server), bytes, "suite wrote Practice settings to the host config")
   -- No more deliveries: the picker is still in flight when the runner stops.
   server.sent = {}
   interrupt()
-  local reply = decodeJson(server.lastSent("cnr_panelReply").data)
-  assertEq(reply.id, "178-restore")
-  assertEq(reply.ok, true, reply.text)
   local ended = assert(server.lastSent("cnr_roundEnd"), "Practice was left running")
   assertEq(ended.pid, 1)
   assertEq(decodeJson(ended.data).reason, "cancelled")
   panel(server, 2, {action="open"})
   local restored = decodeJson(server.lastSent("cnr_panelState").data)
   assertEq(restored.phase, "idle")
+  assertEq(configBytes(server), bytes)
   for key, value in pairs(original) do assertEq(restored.settings[key], value, key) end
   server.cleanup()
 end)
@@ -62,9 +79,8 @@ for _, subscribed in ipairs({true, false}) do
   test("Practice crash suite cleanup preserves " .. (subscribed and "an existing" or "a closed") .. " panel subscription", function()
     local server = serverBoot.boot()
     if subscribed then panel(server, 1, {action="open"}) end
-    local poll, interrupt = issuer(server)
-    assert(not poll())
-    assert(poll())
+    local start, interrupt = issuer(server)
+    start()
     interrupt()
     server.sent = {}
     panel(server, 2, {action="settings", id="after-cleanup", values={headStartSeconds=17}})
@@ -80,11 +96,22 @@ for _, subscribed in ipairs({true, false}) do
 end
 
 test("late cleanup leaves a subsequent Practice from the same issuer running", function()
-  local server = serverBoot.boot()
-  local poll, interrupt = issuer(server)
-  assert(not poll())
-  assert(poll())
-  server.panel(1, "stop")
+  local server = serverBoot.boot({maxCars=5, config='{"roundTimeLimitSeconds":240,"runnerCountdownSeconds":0,"headStartSeconds":0}'})
+  local start, interrupt = issuer(server)
+  start()
+  local function runTwoTicks()
+    server.call("cnr_vehiclePicked", 1, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
+    server.call("cnr_myVehicle", 1, '{"vid":0}')
+    server.go()
+    for _ = 1, 2 do
+      server.clock = server.clock + 0.25
+      server.call("cnr_tick")
+    end
+  end
+  runTwoTicks()
+  assertEq(decodeJson(server.lastSent("cnr_roundEnd").data).reason, "escaped")
+  panel(server, 2, {action="snapshot"})
+  assertEq(decodeJson(server.lastSent("cnr_panelState").data).settings.roundTimeLimitSeconds, 240, "host limit before a new start")
   server.panel(1, "test runner")
   server.sent = {}
   interrupt()
@@ -93,5 +120,26 @@ test("late cleanup leaves a subsequent Practice from the same issuer running", f
   local state = decodeJson(server.lastSent("cnr_panelState").data)
   assertEq(state.test, true)
   assertEq(state.phase, "picking")
+  assertEq(state.settings.roundTimeLimitSeconds, 240, "subsequent Practice uses the host limit")
+  runTwoTicks()
+  assertEq(server.lastSent("cnr_roundEnd"), nil, "later chase survives the suite's expiry tick")
+  panel(server, 2, {action="snapshot"})
+  assertEq(decodeJson(server.lastSent("cnr_panelState").data).phase, "running")
+  server.panel(1, "stop")
+  panel(server, 2, {action="snapshot"})
+  assertEq(decodeJson(server.lastSent("cnr_panelState").data).settings.roundTimeLimitSeconds, 240)
+  server.cleanup()
+end)
+
+test("invalid Practice settings are refused before the picker or a config write", function()
+  local server = serverBoot.boot()
+  local bytes = configBytes(server)
+  for _, settings in ipairs({{roundTimeLimitSeconds=-1}, {copSpawnMinMeters=300, copSpawnMaxMeters=20}, "bad"}) do
+    server.sent = {}
+    panel(server, 1, {action="command", text="test runner", practiceRequest="bad", practiceSettings=settings})
+    assertEq(server.lastSent("cnr_pickVehicle"), nil)
+    assert(decodeJson(server.lastSent("cnr_panelReply").data).text:find("Practice settings", 1, true))
+    assertEq(configBytes(server), bytes)
+  end
   server.cleanup()
 end)
