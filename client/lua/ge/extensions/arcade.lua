@@ -313,8 +313,8 @@ function M.requestReset(kind)
   game.call("requestReset", kind)
 end
 
-function M.vehicleModes(data)
-  cars.vehicleModes(data)
+function M.vehicleModes(data, id, placement)
+  cars.vehicleModes(data, id, placement)
 end
 
 function M.onExtensionUnloaded()

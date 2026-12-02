@@ -15,6 +15,8 @@ local round, placement, retired, lastPose, roundModel
 local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
 local modesState = carModes.new()
+local modesFile = carModes.FILE
+local placements = 0
 local disposable = {}
 local deleting, pendingDeletions = {}, {}
 local nextCleanup
@@ -24,13 +26,24 @@ local function active()
   return ok and value == true
 end
 
-function M.load()
-  local ok, saved = pcall(jsonReadFile, carModes.FILE)
+function M.load(file)
+  modesFile = file or carModes.FILE
+  local ok, saved = pcall(jsonReadFile, modesFile)
   modesState = carModes.new(ok and saved or nil)
+  return modesFile
 end
 
 function M.roundCar()
   return round and round.id
+end
+
+function M.roundPlacement()
+  return round and round.placement
+end
+
+local function newRound(id, practice)
+  placements = placements + 1
+  round = { id = id, lifetime = "round", practice = practice, placement = placements }
 end
 
 local function roundVehicle()
@@ -68,7 +81,7 @@ function M.spawn(name, opt, lifetime)
     if lifetime == "disposable" then
       disposable[veh:getID()] = veh
     elseif lifetime == "round" then
-      round = { id = veh:getID(), lifetime = lifetime }
+      newRound(veh:getID())
       roundModel, retired, placement = name, nil, nil
     end
   end
@@ -158,7 +171,7 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   if not veh then return nil end
   M.cancelCleanup()
   local id = veh:getID()
-  round = { id = id, lifetime = "round", practice = opts and opts.practice }
+  newRound(id, opts and opts.practice)
   retired = nil
   if initialGrid then pos, rot = nil, nil end
   placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name }
@@ -202,7 +215,7 @@ function M.adoptReplacement()
   round = nil
   if retired and retired.id == id and retired.key == key then return nil end
   if id and getObjectByID(id) and MPVehicleGE.isOwn(id) then
-    round = { id = id, lifetime = "round" }
+    newRound(id)
     return id
   end
 end
@@ -299,13 +312,13 @@ function M.modesStep()
   if not active() or placement or now < modesHoldUntil or now - lastModesCapture < MODES_INTERVAL then return end
   lastModesCapture = now
   local veh = carUtil.ownVehicle()
-  if veh then veh:queueLuaCommand(carModes.CAPTURE) end
+  if veh and round and veh:getID() == round.id then veh:queueLuaCommand(carModes.capture(round.placement)) end
 end
 
-function M.vehicleModes(data)
-  if not active() or not roundModel then return end
+function M.vehicleModes(data, id, placement)
+  if not active() or not roundModel or not round or id ~= round.id or placement ~= round.placement then return end
   if carModes.remember(modesState, roundModel, data) then
-    pcall(jsonWriteFile, carModes.FILE, { byModel = modesState.byModel, last = modesState.last }, true)
+    pcall(jsonWriteFile, modesFile, { byModel = modesState.byModel, last = modesState.last }, true)
   end
 end
 

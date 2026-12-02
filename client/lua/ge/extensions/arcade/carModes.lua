@@ -2,11 +2,14 @@ local M = {}
 
 M.FILE = "/settings/cnr_vehicle_modes.json"
 
-M.CAPTURE = table.concat({
-  "local s = {controller = controller.getState and controller.getState() or nil,",
-  " powertrain = powertrain and powertrain.getState and powertrain.getState() or nil}",
-  " obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ') end')",
-})
+function M.capture(placement)
+  return table.concat({
+    "local s = {controller = controller.getState and controller.getState() or nil,",
+    " powertrain = powertrain and powertrain.getState and powertrain.getState() or nil}",
+    " obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ', ' .. obj:getId() .. ', ",
+    string.format("%d", placement), ") end')",
+  })
+end
 
 local function literal(v)
   local t = type(v)
