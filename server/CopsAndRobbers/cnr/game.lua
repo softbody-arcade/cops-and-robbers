@@ -883,8 +883,9 @@ function M.new(ctx)
     answer(replacement and "New build: " .. build.label(replacement) or "Build reset")
   end
 
-  local function startCommand(pid, cmd)
-    ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest })
+  local function startCommand(pid, cmd, practiceRequest)
+    local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest })
+    if started and cmd.name == "test" then game.current.practiceRequest = practiceRequest end
   end
 
   local gameCommands = { start = startCommand, test = startCommand }
@@ -903,8 +904,10 @@ function M.new(ctx)
     game:applyEffects(game.current:go(now(), pid))
   end
 
-  function gameCommands.stop(pid)
+  function gameCommands.stop(pid, _, practiceRequest)
     local current = game.current
+    if practiceRequest ~= nil and not (current.test and current.issuerId == pid
+      and current.practiceRequest == practiceRequest) then return end
     local wasActive = current:isActive()
     game:applyEffects(current:stop(now(), pid))
     if not wasActive then send(-1, "cnr_roundEnd", { reason = "cancelled" }) end
@@ -958,7 +961,9 @@ function M.new(ctx)
   function game:panelAction(pid, action, msg)
     if action == "command" then
       local cmd = parseText(msg.text)
-      gameCommands[cmd.name](pid, cmd)
+      local request = msg.practiceRequest
+      if request ~= nil and (type(request) ~= "string" or #request > 256) then return end
+      gameCommands[cmd.name](pid, cmd, request)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)

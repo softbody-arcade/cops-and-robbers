@@ -2,8 +2,8 @@ local NOTICE = "AI cop 1: crash penalty 10s"
 local ISSUER_CHECK = "Issuer sees the AI crash and ESCAPED"
 local OBSERVER_CHECK = "Bystander returns to the lobby with the original car"
 
-local function command(ctx, text)
-  ctx.send("cnr_panel", {action="command", text=text})
+local function command(ctx, text, practiceRequest)
+  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest})
 end
 
 local function listen(ctx)
@@ -79,9 +79,8 @@ end
 local function cleanup(ctx)
   local s = ctx.state
   if _G.cnr178Hud == s.hudReader then _G.cnr178Hud = nil end
-  if s.started and #s.ends == 0 then command(ctx, "stop") end
+  if s.practiceRequest then command(ctx, "stop", s.practiceRequest) end
   if s.saved then ctx.send("cnr_panel", {action="settings", id="178-restore", values=s.saved}) end
-  if s.panelOpen then ctx.send("cnr_panel", {action="close"}) end
 end
 
 return function(h)
@@ -110,9 +109,8 @@ return function(h)
       local s = ctx.state
       ctx.listen("cnr_panelState", function(d) s.panel = d end)
       ctx.listen("cnr_panelReply", function(d) if d.id then s.replies[d.id] = d end end)
-      ctx.listen("cnr_pickVehicle", function() if s.startRequested then s.started = true end end)
-      s.replies, s.panelOpen = {}, true
-      ctx.send("cnr_panel", {action="open"})
+      s.replies = {}
+      ctx.send("cnr_panel", {action="snapshot"})
     end, function(ctx)
       local s = ctx.state
       if not s.panel or not ctx.signaled("you", "original-ready") then return end
@@ -131,8 +129,8 @@ return function(h)
       local reply = s.replies["178-settings"]
       if not reply then return end
       assert(reply.ok, reply.text)
-      s.startRequested = true
-      command(ctx, "test runner")
+      s.practiceRequest = ctx.launch
+      command(ctx, "test runner", s.practiceRequest)
       return true
     end)
 
@@ -157,6 +155,10 @@ return function(h)
       local s = ctx.state
       if not ctx.signaled("you", "car-parked") then return end
       if not s.cop then
+        if not s.requestedPrep then
+          s.requestedPrep = true
+          ctx.send("cnr_panel", {action="snapshot"})
+        end
         if s.panel.phase ~= "prep" or not s.panel.can.go or s.panel.goBlocked then return end
         for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do
           if entry.id == -10 and entry.reported then s.cop = entry.obj end
