@@ -70,7 +70,7 @@ local function scenario(options)
     return obj
   end
   env.be = {
-    getPlayerVehicle = function() return player end,
+    getPlayerVehicle = function() if not options.unseated then return player end end,
     getObjectByID = function(_, id) return ids[id] end,
   }
   env.core_vehicles = {spawnNewVehicle = function(model, opts)
@@ -169,4 +169,9 @@ test("unexpected player handle is rejected before fixture cleanup", function()
   local r = scenario({returnPlayer = true})
   assertEq(r["vehicle fixture"].ok, false)
   assert(not r["vehicle / getObjectByID"])
+end)
+
+test("launcher can probe the unoccupied fixture from an empty seat", function()
+  local results = scenario({unseated = true})
+  assertEq(results["vehicle / be:getObjectByID"].ok, true)
 end)

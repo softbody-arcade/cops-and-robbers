@@ -60,7 +60,6 @@ end
 
 local function vehicleFixture(ctx)
   local s = ctx.state
-  assert(be:getPlayerVehicle(0), "seat an existing car before running the probe")
   local f = reserve(s, "vehicle", "licenseText")
   local car = assert(core_vehicles.spawnNewVehicle("covet", {
     autoEnterVehicle = false, vehicleName = f.name, licenseText = s.token,

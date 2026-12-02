@@ -125,7 +125,7 @@ The bystander records its original car’s model, parts, tuning and paint, obser
 
 ## Engine handle identity (#110)
 
-Run `cnr_110_identity` on the build under review with the level loaded, the round idle, the player seated in a car and room for one extra Covet. Start the single-client suite from the GE console.
+Run `cnr_110_identity` on the build under review with the level loaded, the round idle and room for one extra Covet. Start the single-client suite from the GE console.
 
 ```lua
 extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_110_identity")
