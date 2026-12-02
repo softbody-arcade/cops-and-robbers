@@ -12,6 +12,40 @@ local function placeApps(env)
   return env.layouts
 end
 
+test("a delayed Help dismissal preserves manual Help on the newly selected layout", function()
+  local layouts = fakeLayouts()
+  local env = bootClient({ layouts = layouts })
+  env.fire("cnr_mode", {})
+  env.tick(4, 0.5)
+  local apps = service(env)
+  local howto = "copsAndRobbersHowToPlay"
+  assertEq(apps.isOpen("howto"), true)
+  local edited = layouts.api.getCurrentLayout()
+  for i, app in ipairs(edited.apps) do
+    if app.appName == howto then table.remove(edited.apps, i) break end
+  end
+  layouts.api.saveLayout(edited)
+  env.manager.game.setClock(15)
+  apps.update()
+  assertEq(apps.dismissed("howto"), true)
+  assertEq(env.hud().help.open, true)
+
+  layouts.current = layouts.other
+  layouts.api.saveLayout({ filename = layouts.other, apps = {
+    { appName = howto, placement = { left = "7%" } },
+    { appName = howto, settings = { cnrAutoPlaced = true } },
+  } })
+  env.tick(0.5)
+  assertEq(env.hud().help.open, false)
+  assertEq(env.written[HELP_FILE], nil)
+  local entries = layouts.disk[layouts.other].apps
+  assertEq(#entries, 1)
+  assertEq(entries[1].placement.left, "7%")
+  arcade.ui({ action = "help", open = false })
+  assertEq(apps.isOpen("howto"), false)
+  assertEq(env.written[HELP_FILE].seen, true)
+end)
+
 test("a failed layout removal is retried at the next reset", function()
   local env = bootClient({ layouts = fakeLayouts() })
   local layouts = placeApps(env)
@@ -218,6 +252,87 @@ for _, edited in ipairs({ false, true }) do
   end)
 end
 
+local function versionedModLayout()
+  local layouts = fakeLayouts()
+  local name = layouts.name
+  layouts.disk[name] = { apps = { { appName = "speedometer", placement = { left = "8%" } } } }
+  local env = bootClient({ layouts = layouts, origins = { [name] = "/mods/beammp.zip" } })
+  local save = layouts.api.saveLayout
+  layouts.api.saveLayout = function(layout)
+    if layout.filename == name then
+      layout.version = layout.version or 4
+      layout.removedApps = layout.removedApps or { tachometer = 2 }
+      for _, app in ipairs(layout.apps) do
+        if app.appName == "speedometer" then app.appVersion = 3 end
+      end
+    end
+    save(layout)
+  end
+  return env, layouts
+end
+
+for _, missing in ipairs({ false, true }) do
+  local whenSaved = missing and "with a missing first readback" or "with immediate readback"
+  test("leave releases a mod layout after engine save normalization " .. whenSaved, function()
+    local env, layouts = versionedModLayout()
+    local name = layouts.name
+    local read = jsonReadFile
+    if missing then
+      jsonReadFile = function(path)
+        if path == name and layouts.userCopies[name] then
+          jsonReadFile = read
+          return nil
+        end
+        return read(path)
+      end
+    end
+    env.tick(4, 0.5)
+    assertEq(layouts.disk[name].version, 4)
+    assertEq(layouts.disk[name].apps[1].appVersion, 3)
+    assertEq(layouts.userCopies[name], true)
+    service(env).leave()
+    assertEq(#layouts.disk[name].apps, 1)
+    assertEq(layouts.userCopies[name], false)
+    assertEq(env.removedFiles[1], name)
+  end)
+end
+
+test("a host edit during a normalized save preserves the user copy", function()
+  local env, layouts = versionedModLayout()
+  local name = layouts.name
+  local save = layouts.api.saveLayout
+  layouts.api.saveLayout = function(layout)
+    save(layout)
+    layouts.disk[name].title = "My layout"
+    layouts.api.saveLayout = save
+  end
+  env.tick(4, 0.5)
+  service(env).leave()
+  assertEq(layouts.userCopies[name], true)
+  assertEq(layouts.disk[name].title, "My layout")
+  assertEq(#layouts.disk[name].apps, 1)
+end)
+
+for _, edited in ipairs({ false, true }) do
+  local outcome = edited and "retains a host metadata edit" or "releases the unchanged copy"
+  test("a normalized layout removal retry " .. outcome, function()
+    local env, layouts = versionedModLayout()
+    local name = layouts.name
+    env.tick(4, 0.5)
+    local remove = FS.removeFile
+    FS.removeFile = function() return -1 end
+    service(env).leave()
+    assertEq(#layouts.disk[name].apps, 1)
+    assertEq(layouts.userCopies[name], true)
+    if edited then layouts.disk[name].removedApps.tachometer = 5 end
+    FS.removeFile = remove
+    require("arcade/resets").reset()
+    assertEq(layouts.userCopies[name], edited)
+    if edited then assertEq(layouts.disk[name].removedApps.tachometer, 5) end
+    assertEq(#require("arcade/apps").pending(), 0)
+  end)
+end
+
 test("a negative file removal result stays pending", function()
   local layouts = fakeLayouts()
   local env = bootClient({ layouts = layouts, origins = { [layouts.name] = "/mods/beammp.zip" } })
@@ -398,6 +513,36 @@ test("help is read again while not seen", function()
   env.fire("cnr_mode", {})
   assertEq(env.reads[HELP_FILE], 3)
 end)
+
+for _, abort in ipairs({ false, true }) do
+  local ending = abort and "on abort" or "on completion"
+  test("the Help playtest restores the session preference and file " .. ending, function()
+    local env = bootClient({ gameFiles = { [HELP_FILE] = '{"seen":false}' } })
+    local function step(name, fn) return { name = name, enter = fn } end
+    local suite = dofile("probes/playtest/suites/cnr_lib.lua")(
+      { action = step, ask = step, wait = step }, { "howtoplay" })
+    local function run(label, ctx)
+      for _, item in ipairs(suite) do
+        if item.name == "#12 How to play / " .. label then return item.enter(ctx) end
+      end
+      error("missing " .. label)
+    end
+    local ctx = { state = {}, listen = function() end, send = function() end,
+      fail = function(name, why) error(name .. ": " .. why) end }
+    local exists = FS.fileExists
+    FS.fileExists = function(self, path)
+      if path == HELP_FILE then return env.files[path] ~= nil end
+      return exists(self, path)
+    end
+    assertEq(arcade.apps.helpSeen(), false)
+    run("reset help flag", ctx)
+    arcade.ui({ action = "help", open = false })
+    assertEq(arcade.apps.helpSeen(), true)
+    if abort then suite.cleanup(ctx) else run("restore help flag", ctx) end
+    assertEq(env.files[HELP_FILE], '{"seen":false}')
+    assertEq(arcade.apps.helpSeen(), false)
+  end)
+end
 
 test("the route is cleared by apps leave", function()
   clientTraceRun({ effects = "full", steps = function(env)

@@ -3680,18 +3680,25 @@ do
 end
 
 do
-  local loaded, restored, help = false, nil, nil
+  local loaded, restored, help, seen = false, nil, nil, true
   local env = setmetatable({
     extensions = {load = function(name) assert(name == "arcade") loaded = true end},
-    require = function() return {connect = function() end} end,
+    require = function(name)
+      if name == "arcade/apps" then
+        assert(loaded, "restore the Help preference on the reloaded manager")
+        return {restoreHelpSeen = function(value) seen = value end}
+      end
+      return {connect = function() end}
+    end,
     arcade = {ui = function(msg) restored = msg.value end},
     writeFile = function(_, value) help = value end, readFile = function() return help end,
   }, {__index = _G})
-  local ctx = {state = {unloaded = true, reloadRoute = "never", helpBackup = {contents = "original"}},
+  local ctx = {state = {unloaded = true, reloadRoute = "never", helpBackup = {contents = "original", seen = false}},
     note = function() end, fail = function(_, why) error(why) end}
   loadSuite("cnr_reload", env).cleanup(ctx)
   assert(loaded and restored == "never", "aborted unload reloads arcade before restoring route")
   assert(help == "original", "aborted How to play check restores the help flag")
+  assert(seen == false, "aborted How to play check restores the in-memory preference")
 end
 
 local function checkLateJoinSuite()

@@ -18,6 +18,11 @@ local function backupFile(path)
   return {contents = contents}
 end
 
+local function restoreHelp(saved)
+  restoreFile(HELP_FILE, saved)
+  require("arcade/apps").restoreHelpSeen(saved.seen)
+end
+
 local function legacyPreferences(decoded)
   local prefs = {headlights = true, siren = false, beam = true, sound = true, model = true, lightning = true, hudHidden = false}
   for key in pairs(prefs) do
@@ -164,13 +169,13 @@ local function cleanup(ctx, continuing)
   undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function(name) extensions.unload(name) end)
-  undo("helpBackup", function(saved) restoreFile(HELP_FILE, saved) end)
   undo("vehicleProbe", function(previous) _G.cnrReleaseVehicleReading = previous.value end)
   undo("unloaded", function()
     extensions.load("arcade")
     require("copsAndRobbers/hudfeed").connect(true)
     ctx.note("Reconnected HUD after reload (workaround for #117)")
   end)
+  undo("helpBackup", restoreHelp)
   undo("reloadRoute", function(value) arcade.ui({action = "setting", key = "route", value = value}) end)
   undo("round", function() command(ctx, "stop") end)
   undo("panelLayout", restorePanel)
@@ -1545,6 +1550,7 @@ return function(helpers, areas, options)
     run("reset help flag", "Saving the help flag and reloading arcade for a first-join check.", function(ctx)
       local s = ctx.state
       s.helpBackup = backupFile(HELP_FILE)
+      s.helpBackup.seen = arcade.apps.helpSeen()
       restoreFile(HELP_FILE, {})
       s.unloaded = true
       ctx.listen("cnr_mode", function() s.modeCount = (s.modeCount or 0) + 1 end)
@@ -1593,7 +1599,7 @@ return function(helpers, areas, options)
       end)
     end)
     run("restore help flag", "Restoring the original How to play flag.", function(ctx)
-      restoreFile(HELP_FILE, ctx.state.helpBackup)
+      restoreHelp(ctx.state.helpBackup)
       ctx.state.helpBackup = nil
       ctx.send("cnr_panel", {action = "open"})
     end)
