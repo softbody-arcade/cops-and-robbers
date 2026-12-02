@@ -2018,13 +2018,13 @@ test("removing a Practice observer during a missing position fix keeps only prio
     r:aiSightReport(12, 1, -10, true)
     r:aiSightReport(12, 1, -11, true)
     assertEq(find(r:tick(12, cars, {}), "spotted").spotted, true)
-    r:forgetVehicleSight(-10)
+    r:vehicleChanged(-10)
     local missing = {[-11]=cars[-11]}
     local fx = r:tick(12.25, missing, {})
     if otherX == 300 then
       assertEq(find(fx, "spotted"), nil)
       assertEq(find(fx, "lastSeen"), nil)
-      r:forgetVehicleSight(-11)
+      r:vehicleChanged(-11)
       fx = r:tick(12.5, {}, {})
     end
     local lost = find(fx, "spotted")

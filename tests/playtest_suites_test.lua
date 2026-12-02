@@ -135,8 +135,67 @@ local function loadSuite(name, env, ...)
   return factory(helpers, ...)
 end
 
+-- Exercise the observer verdict with different game IDs and late deliveries.
+-- The live suite separately reads the actual Vue HUD and BeamNG vehicle manager.
+do
+  local owned, cars, configs = {}, {}, {}
+  local env = setmetatable({
+    MPVehicleGE = {getOwnMap=function() return owned end, isOwn=function(id) return owned[id] == true end},
+    core_vehicle_manager = {getVehicleData=function(id) return {config=configs[id]} end},
+    be = {getObjectByID=function(_, id) return cars[id] end, queueJS=function() end},
+    jsonEncode = function(value) return string.format("%q", value) end,
+    deepcopy = function(cfg) return {model=cfg.model, parts={engine=cfg.parts.engine}, vars={}, paints={}} end,
+    require = function() return {personalCar=function() return cars[5] end} end,
+  }, {__index=_G})
+  env._G = env
+  local function car(id, engine, isOwn)
+    cars[id] = {getID=function() return id end, getJBeamFilename=function() return "pickup" end}
+    owned[id], configs[id] = isOwn, {parts={engine=engine}}
+  end
+  car(5, "original", true)
+  local steps = loadSuite("cnr_178_practice_crash", env)
+  local original, parking, restored
+  for _, step in ipairs(steps) do
+    if step.name == "Record the original car" then original = step end
+    if step.name == "Observe parking" then parking = step end
+    if step.name == steps.required.you[1] then restored = step end
+  end
+  local listeners = {}
+  local c = {role="you", state={}, t=1, signal=function() end, pass=function() end,
+    listen=function(event, fn) listeners[event] = fn end}
+  original.enter(c)
+  local function hud(lobby, escaped, crash)
+    env.cnr178Hud(c.state.hudToken, c.t, lobby, escaped, crash)
+  end
+  hud(true, false, false)
+  assert(original.poll(c), "original must be observable before Practice starts")
+  listeners.cnr_parkBystanderCars({on=true})
+  assert(not parking.poll(c), "park command alone cannot prove the original disappeared")
+  cars[5], owned[5] = nil, nil
+  car(6, "original", true)
+  assert(not parking.poll(c), "a matching owned car still present cannot later prove restoration")
+  cars[6], owned[6] = nil, nil
+  assert(parking.poll(c))
+  listeners.cnr_parkBystanderCars({on=false})
+  c.t = 7
+  hud(true, false, false)
+  car(9, "other", true)
+  assert(not restored.poll(c), "another configuration cannot pass")
+  car(9, "original", false)
+  assert(not restored.poll(c), "a remote copy cannot pass")
+  car(9, "original", true)
+  hud(false, false, false)
+  assert(not restored.poll(c), "matching car without the rendered lobby cannot pass")
+  hud(true, false, false)
+  assert(restored.poll(c), "matching configuration at a new game ID must pass")
+  listeners.cnr_notice({msg="AI cop 1: crash penalty 10s"})
+  assert(not pcall(restored.poll, c), "a late crash broadcast must fail")
+  steps.cleanup(c)
+  assert(env.cnr178Hud == nil)
+end
+
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')

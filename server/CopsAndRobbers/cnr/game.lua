@@ -363,15 +363,15 @@ function M.new(ctx)
       elseif e.kind == "penalty" then
         local msg = string.format("%s: crash penalty %gs%s", tostring(e.name), e.seconds, e.cause == "traffic" and " (traffic)" or "")
         log(msg)
-        send(current.test and current.issuerId or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid })
+        send(e.to or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid })
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penalty", { seconds = e.seconds, aiId = e.pid })
+          send(e.to, "cnr_penalty", { seconds = e.seconds, aiId = e.pid })
         else
           send(e.pid, "cnr_penalty", { seconds = e.seconds })
         end
       elseif e.kind == "penaltyEnd" then
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penaltyEnd", { aiId = e.pid })
+          send(e.to, "cnr_penaltyEnd", { aiId = e.pid })
         else
           send(e.pid, "cnr_penaltyEnd", {})
         end
@@ -504,7 +504,7 @@ function M.new(ctx)
   function game:removeAICar(id)
     if id and self.aiCars[id] then
       self.aiCars[id] = nil
-      self.current:forgetVehicleSight(id)
+      self.current:vehicleChanged(id)
     end
   end
 
@@ -569,10 +569,13 @@ function M.new(ctx)
   function game:onVehicle(kind, pid, vid, decoded, facts, at)
     local current = self.current
     if kind == "replaced" then
-      current:forgetVehicleSight(pid)
+      current:vehicleChanged(pid)
     elseif kind == "delete" then
+      if not facts.confirmed and facts.activeVid == vid then current:forgetCrashSamples(pid) end
       if pid == current.issuerId then self:removeAICar(self:aiSlotForVid(vid)) end
     elseif kind == "reset" then
+      local ai = pid == current.issuerId and self:aiSlotForVid(vid)
+      if ai then return self:applyEffects(current:vehicleReset(at, ai)) end
       if (facts.activeVid or facts.confirmed or facts.trafficOpen) and facts.activeVid ~= vid then return end
       self:applyEffects(current:vehicleReset(at, pid))
     else
@@ -586,6 +589,7 @@ function M.new(ctx)
           and not facts.confirmed and not facts.trafficOpen and cars:activeVid(pid) ~= vid then
         cars:setActive(pid, vid)
       end
+      if not facts.confirmed and facts.activeVid ~= cars:activeVid(pid) then current:forgetCrashSamples(pid) end
     end
   end
 
@@ -1239,7 +1243,12 @@ function M.new(ctx)
     if not integer(vid) or vid < 0 or not game:roundCarActive() or current.players[pid] == nil then return end
     local owned = cars:vehicles(pid)
     if not owned[vid] or (pid == current.issuerId and game:aiSlotForVid(vid)) then return end
-    if cars:confirm(pid, vid) then current:forgetVehicleSight(pid) end
+    local previous = cars:activeVid(pid)
+    if cars:confirm(pid, vid) then
+      current:vehicleChanged(pid)
+    elseif previous ~= vid then
+      current:forgetCrashSamples(pid)
+    end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
     local rebuildId = tonumber(decoded.rebuild)

@@ -74,3 +74,13 @@ Remove the installed runner, app and suites with the same arcade-base checkout.
 ```sh
 "<arcade-base>/probes/playtest/install.sh" --remove "<BeamNG user folder>/current"
 ```
+
+## Practice crash on the expiry tick (#178)
+
+Run `cnr_178_practice_crash` with the multi-client conductor on an idle test server with room for a runner and two AI cars. The extra client runs Practice as the runner. Your client is the bystander and needs a registered personal car. Both clients need the Cops and Robbers HUD visible and the issuer needs the Announcements app. From the maintainer’s checkout of `develop`, use the reviewed ticket SHA and the shared runner checkout.
+
+```sh
+make playtest SUITE=cnr_178_practice_crash SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"
+```
+
+The issuer sets the chase limit below one server tick, gives AI cop 1 upward velocity before GO, and stops it on release. The next server sample must produce its ten-second freeze, crash notice, and escaped result. The suite reads the rendered notice and result. The bystander records its original car’s model, parts, tuning and paint, observes it disappear, then checks the restored car and rendered lobby at least five seconds after unpark. Any Practice freeze, result or crash notice delivered to the bystander fails the check. The issuer restores the saved host settings.
