@@ -1386,7 +1386,10 @@ M.onWorldReadyState = function(st)
 end
 M.onUpdate = onUpdate
 M.onVehicleSpawned = spectator.vehicleSpawned
-M.onBeforeVehicleReplaced = spectator.forgetVehicle
+M.onBeforeVehicleReplaced = function(id)
+  spectator.forgetVehicle(id)
+  ai.destroyed(id)
+end
 M.onVehicleDestroyed = function(id)
   spectator.forgetVehicle(id)
   ai.destroyed(id)

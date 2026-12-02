@@ -2205,6 +2205,33 @@ test("practice AI cars turn their headlights on at night", function()
   assertEq(cmds:find("electrics.setLightsState(1)", 1, true) ~= nil, true)
 end)
 
+test("replacing a practice AI car in place ends AI control of the reused ID", function()
+  local env = bootClient()
+  local setup = copy(SETUP)
+  setup.role, setup.runnerId, setup.inPlace = "runner", 1, true
+  setup.sky = { time = "night", windDir = 0, windSeed = 1 }
+  env.fire("cnr_roundSetup", setup)
+  env.fire("cnr_setupAI", { model = setup.model, config = setup.config, runnerId = 1,
+    ai = { { id = -1, role = "cop", index = 1, name = "AI cop 1" } } })
+  env.tick(3)
+  local original = env.spawned[1].veh
+  local commands = table.concat(original.commands, "\n")
+  assert(commands:find("controller.setFreeze(1)", 1, true))
+  assert(commands:find("electrics.setLightsState(1)", 1, true))
+
+  local id = original:getID()
+  env.M.onBeforeVehicleReplaced(id)
+  local replacement = env.addObject(id, original:getPosition())
+  replacement.model = "etk800"
+  env.M.onVehicleSpawned(id)
+  env.tick(3)
+  assertEq(table.concat(replacement.commands, "\n"), "", "AI commands reached the replacement")
+
+  env.M.onBeamMPServerLeave()
+  assertEq(env.objects[id], replacement, "AI cleanup deleted the replacement")
+  assertEq(#replacement.commands, 0, "AI cleanup sent commands to the replacement")
+end)
+
 test("practice AI headlights go off after sunrise and a day practice never turns them on", function()
   local env = bootClient()
   local d = copy(SETUP); d.role = "runner"; d.runnerId = 1; d.inPlace = true
