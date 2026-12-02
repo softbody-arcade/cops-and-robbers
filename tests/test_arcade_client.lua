@@ -643,6 +643,94 @@ test("an orphaned game leaves an AI car that survived deletion idle", function()
   assertEq(#env.sent, sent)
 end)
 
+local function surviveWithPendingAIDeletion(env, delayedSpawn, duringDelete)
+  core_vehicles.vehsCouplerCache = {}
+  local function spawned(car)
+    core_vehicles.vehsCouplerCache[car.id] = {}
+    env.engineHook("onVehicleSpawned", car.id)
+  end
+  if not delayedSpawn then env.onVehicle = spawned end
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  env.onVehicle = nil
+  local car = assert(env.spawned[1]).veh
+  if delayedSpawn then spawned(car) end
+  local delete, attempts = car.delete, 0
+  function car:delete()
+    attempts = attempts + 1
+    if duringDelete then duringDelete(car) end
+  end
+  surviveManagerUnload(env)
+  assertEq(attempts, 1)
+  assertEq(getObjectByID(car.id), car)
+  return car, function(self)
+    delete(self)
+    env.engineHook("onVehicleDestroyed", self.id)
+  end
+end
+
+for _, recoverAt in ipairs({ "reload", "reload after the orphan unloads", "next unload" }) do
+  test("a surviving disposable AI car is deleted at " .. recoverAt, function()
+    local env = bootClient()
+    local car, delete = surviveWithPendingAIDeletion(env, recoverAt == "next unload")
+    if recoverAt == "reload after the orphan unloads" then extensions.unload("copsAndRobbers") end
+    if recoverAt ~= "next unload" then car.delete = delete end
+    extensions.load("arcade")
+    assertHandlers(env, 1, true)
+    if recoverAt == "next unload" then
+      assertEq(getObjectByID(car.id), car)
+      car.delete = delete
+      unloadManager()
+    end
+    assertEq(getObjectByID(car.id), nil)
+  end)
+end
+
+test("a respawn during failed disposable deletion cannot give ownership of the new spawn to the next manager", function()
+  local env = bootClient()
+  local car, delete = surviveWithPendingAIDeletion(env, false, function(car)
+    core_vehicles.vehsCouplerCache[car.id] = {}
+    env.engineHook("onVehicleSpawned", car.id)
+  end)
+  car.delete = delete
+  extensions.load("arcade")
+  unloadManager()
+  assertEq(getObjectByID(car.id), car)
+end)
+
+for _, change in ipairs({ "reused ID", "in-place replacement", "new mission", "missing spawn identity" }) do
+  test("pending disposable AI deletion is discarded after " .. change, function()
+    local env = bootClient()
+    local car, delete = surviveWithPendingAIDeletion(env)
+    car.delete = delete
+    local keep = car
+    if change == "reused ID" then
+      env.engineHook("onVehicleDestroyed", car.id)
+      keep = env.addObject(car.id)
+      local expired = { __eq = function() error("expired vehicle") end }
+      setmetatable(car, expired)
+      setmetatable(keep, expired)
+      env.engineHook("onVehicleSpawned", car.id)
+    elseif change == "in-place replacement" then
+      env.engineHook("onBeforeVehicleReplaced", car.id)
+      core_vehicles.vehsCouplerCache[car.id] = {}
+      env.engineHook("onVehicleSpawned", car.id)
+    elseif change == "new mission" then
+      env.engineHook("onClientEndMission")
+      local expired = { __eq = function() error("expired mission group") end }
+      setmetatable(scenetree.MissionGroup, expired)
+      scenetree.MissionGroup = setmetatable({}, expired)
+    else
+      core_vehicles.vehsCouplerCache[car.id] = nil
+    end
+    local commands = #keep.commands
+    extensions.load("arcade")
+    assertHandlers(env, 1, true)
+    unloadManager()
+    assertEq(getObjectByID(car.id), keep)
+    assertEq(#keep.commands, commands)
+  end)
+end
+
 test("manager reload leaves a replacement at a stale AI car's ID untouched", function()
   local env = bootClient()
   env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })

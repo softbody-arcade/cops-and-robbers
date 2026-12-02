@@ -12,12 +12,14 @@ local POSE_JUMP = 30
 local MODES_INTERVAL = 3
 local MODES_SETTLE = 2.5
 local PLACEMENTS = "arcadeCarPlacements"
+local PENDING_DISPOSABLES = "arcade/pendingDisposableCars"
 local round, placement, retired, lastPose, roundModel
 local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
 local modesState = carModes.new()
 local modesFile = carModes.FILE
-local disposable = {}
+local disposable = package.loaded[PENDING_DISPOSABLES] or {}
+package.loaded[PENDING_DISPOSABLES] = nil
 local deleting, pendingDeletions = {}, {}
 local nextCleanup
 
@@ -76,12 +78,17 @@ function M.enter(veh)
   return veh
 end
 
+local function spawnCache(id)
+  return core_vehicles and core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[id]
+end
+
 function M.spawn(name, opt, lifetime)
   local veh = core_vehicles.spawnNewVehicle(name, opt)
   if veh then
     if lifetime == "disposable" then
-      local ownership = { vehicle = veh }
-      disposable[veh:getID()] = ownership
+      local id = veh:getID()
+      local ownership = { vehicle = veh, mission = scenetree and scenetree.MissionGroup, spawnCache = spawnCache(id) }
+      disposable[id] = ownership
       return veh, ownership
     elseif lifetime == "round" then
       newRound(veh:getID())
@@ -130,6 +137,17 @@ end
 
 function M.vehicleReplaced(id)
   disposable[id] = nil
+end
+
+function M.vehicleSpawned(id)
+  local ownership = disposable[id]
+  if not ownership then return end
+  local cache = spawnCache(id)
+  if ownership.spawnCache and ownership.spawnCache ~= cache then
+    disposable[id] = nil
+  else
+    ownership.spawnCache = cache
+  end
 end
 
 function M.forget(id)
@@ -328,21 +346,38 @@ function M.vehicleModes(data, id, placement)
   end
 end
 
+local function stillOwned(id, ownership)
+  return (not ownership.mission or (scenetree and scenetree.MissionGroup == ownership.mission))
+    and (not ownership.spawnCache or ownership.spawnCache == spawnCache(id))
+    and getObjectByID(id) == ownership.vehicle
+end
+
 function M.leave()
   M.cancelCleanup()
   local thawed, thawError = pcall(M.endRound)
   for id, ownership in pairs(disposable) do
-    local original = ownership.vehicle
-    if getObjectByID(id) ~= original then
+    local checked, owned = pcall(stillOwned, id, ownership)
+    if not checked or not owned then
       disposable[id] = nil
     else
-      local ok, _, removed = deleteVehicle(id, original, true)
+      local ok, _, removed = deleteVehicle(id, ownership.vehicle, true)
       if not ok and not removed then
         log("E", "arcade", "could not delete disposable car " .. id)
       end
     end
   end
   if not thawed then error(thawError, 0) end
+end
+
+function M.preservePendingDisposables()
+  local pending = {}
+  for id, ownership in pairs(disposable) do
+    if ownership.mission and ownership.spawnCache then
+      pending[id] = { vehicle = ownership.vehicle, mission = ownership.mission, spawnCache = ownership.spawnCache }
+    end
+  end
+  if next(pending) then package.loaded[PENDING_DISPOSABLES] = pending end
+  disposable = {}
 end
 
 function M.reset()

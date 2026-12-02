@@ -214,8 +214,10 @@ local function unloadGame(stale)
 end
 
 function M.onExtensionLoaded()
-  startupRefused = extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true)
+  local staleGame = extensions.isExtensionLoaded(GAME_EXTENSION)
+  startupRefused = staleGame and not unloadGame(true)
   if startupRefused then return false end
+  if not staleGame then protectedCleanup(cars.leave) end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart)
@@ -249,6 +251,7 @@ function M.onBeamMPServerLeave()
 end
 
 function M.onVehicleSpawned(id)
+  cars.vehicleSpawned(id)
   spectate.vehicleSpawned(id)
 end
 
@@ -337,6 +340,7 @@ function M.onExtensionUnloaded()
   end
   registeredEvents = {}
   protectedCleanup(clearModules, "arcade")
+  cars.preservePendingDisposables()
   locks.preservePendingGroups()
 end
 
