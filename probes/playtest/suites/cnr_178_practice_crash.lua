@@ -2,8 +2,8 @@ local NOTICE = "AI cop 1: crash penalty 10s"
 local ISSUER_CHECK = "Issuer sees the AI crash and ESCAPED"
 local OBSERVER_CHECK = "Bystander returns to the lobby with the original car"
 
-local function command(ctx, text, practiceRequest, practiceSettings)
-  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceSettings=practiceSettings})
+local function command(ctx, text, practiceRequest, practiceFixture)
+  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceFixture=practiceFixture})
 end
 
 local function listen(ctx)
@@ -113,11 +113,7 @@ return function(h)
       if not s.panel or not ctx.signaled("you", "original-ready") then return end
       assert(s.panel.phase == "idle", "issuer must start in the idle lobby")
       s.practiceRequest = ctx.launch
-      command(ctx, "test runner", s.practiceRequest, {
-        roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
-        crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
-        copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0,
-      })
+      command(ctx, "test runner", s.practiceRequest, "crash-expiry")
       return true
     end)
 
@@ -135,7 +131,8 @@ return function(h)
   step("issuer", "Crash AI cop 1 on expiry", "Sending a moving sample before GO and stopping that same AI car on release.", 120,
     function(ctx)
       local s = ctx.state
-      ctx.listen("cnr_release", function()
+      ctx.listen("cnr_release", function(data)
+        s.releaseTick = data.practiceTick
         if s.go then velocity(s.cop, 0); s.released = true end
       end)
     end, function(ctx)
@@ -170,6 +167,10 @@ return function(h)
       assert(#s.ends == 1 and s.ends[1].reason == "escaped", "expected one escaped result")
       assert(#s.crashes == 1 and s.crashes[1].msg == NOTICE and s.crashes[1].about == -10, "wrong crash notice")
       assert(#s.freezes == 1 and s.freezes[1].aiId == -10 and s.freezes[1].seconds == 10, "wrong AI freeze")
+      assert(type(s.releaseTick) == "number", "missing server release tick")
+      local expiryTick = s.releaseTick + 1
+      assert(s.crashes[1].practiceTick == expiryTick and s.freezes[1].practiceTick == expiryTick
+        and s.ends[1].practiceTick == expiryTick, "crash and escape must occur together on the first released tick")
       ctx.pass(ISSUER_CHECK)
       return true
     end)

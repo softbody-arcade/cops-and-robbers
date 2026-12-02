@@ -190,6 +190,19 @@ do
   assert(restored.poll(c), "matching configuration at a new game ID must pass")
   listeners.cnr_notice({msg="AI cop 1: crash penalty 10s"})
   assert(not pcall(restored.poll, c), "a late crash broadcast must fail")
+  local issuerCheck
+  for _,step in ipairs(steps) do
+    if step.name == steps.required.issuer[1] then issuerCheck = step end
+  end
+  c.role = "issuer"
+  c.state.releaseTick = 10
+  c.state.crashes = {{msg="AI cop 1: crash penalty 10s",about=-10,practiceTick=11}}
+  c.state.freezes = {{aiId=-10,seconds=10,practiceTick=11}}
+  c.state.ends = {{reason="escaped",practiceTick=31}}
+  c.state.crashVisible,c.state.escaped = true,true
+  assert(not pcall(issuerCheck.poll,c), "a result five seconds after the crash must fail")
+  c.state.ends[1].practiceTick = 11
+  assert(issuerCheck.poll(c), "crash and expiry on the first released tick")
   steps.cleanup(c)
   assert(env.cnr178Hud == nil)
 end

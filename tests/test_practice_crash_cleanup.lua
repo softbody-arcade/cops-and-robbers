@@ -143,3 +143,11 @@ test("invalid Practice settings are refused before the picker or a config write"
   end
   server.cleanup()
 end)
+
+test("the crash fixture refuses client-supplied host settings", function()
+  local server = serverBoot.boot()
+  panel(server,1,{action="command",text="test runner",practiceRequest="fixture",
+    practiceFixture="crash-expiry",practiceSettings={includeModVehicles=true}})
+  assertEq(server.lastSent("cnr_pickVehicle"),nil)
+  server.cleanup()
+end)

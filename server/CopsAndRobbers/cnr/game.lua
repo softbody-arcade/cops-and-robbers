@@ -366,9 +366,9 @@ function M.new(ctx)
       elseif e.kind == "penalty" then
         local msg = string.format("%s: crash penalty %gs%s", tostring(e.name), e.seconds, e.cause == "traffic" and " (traffic)" or "")
         log(msg)
-        send(e.to or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid })
+        send(e.to or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid, practiceTick = self.crashFixtureTick })
         if round.isAI(e.pid) then
-          send(e.to, "cnr_penalty", { seconds = e.seconds, aiId = e.pid })
+          send(e.to, "cnr_penalty", { seconds = e.seconds, aiId = e.pid, practiceTick = self.crashFixtureTick })
         else
           send(e.pid, "cnr_penalty", { seconds = e.seconds })
         end
@@ -379,15 +379,16 @@ function M.new(ctx)
           send(e.pid, "cnr_penaltyEnd", {})
         end
       elseif e.kind == "release" then
-        send(e.to or -1, "cnr_release", {})
+        send(e.to or -1, "cnr_release", { practiceTick = self.crashFixtureTick })
       elseif e.kind == "state" then
         send(e.pid, "cnr_state", { resetAllowed = e.resetAllowed, resetHint = e.resetHint, catchProgress = e.catchProgress })
       elseif e.kind == "roundEnd" then
         local hasResult = not current.test and not e.to and e.reason ~= "cancelled"
         ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
-          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message,
+          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
         }, e.to or -1, hasResult)
+        self.crashFixtureTick = nil
         self.aiSpawnsLeft = 0
         self.pendingAISetup = nil
         self.partsBaseline = {}
@@ -891,20 +892,23 @@ function M.new(ctx)
 
   local function startCommand(pid, cmd, msg)
     local practiceConfig
-    if msg.practiceSettings ~= nil then
-      if cmd.name ~= "test" or not msg.practiceRequest or type(msg.practiceSettings) ~= "table" then
-        return refuse(pid, "Practice settings require a tagged Practice request")
+    if msg.practiceSettings ~= nil then return refuse(pid, "Client Practice settings are unsupported") end
+    if msg.practiceFixture ~= nil then
+      if msg.practiceFixture ~= "crash-expiry" or cmd.name ~= "test" or cmd.rest ~= "runner" or not msg.practiceRequest then
+        return refuse(pid, "Unknown Practice fixture")
       end
-      local snapshot = ctx.settings:snapshot()
-      for key, value in pairs(msg.practiceSettings) do snapshot[key] = value end
-      local warnings
-      practiceConfig, warnings = config.merge(snapshot)
-      if #warnings > 0 then return refuse(pid, "Invalid Practice settings: " .. warnings[1]) end
+      practiceConfig = ctx.settings:snapshot()
+      local fixture = {
+        roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
+        crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
+        copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0,
+      }
+      for key,value in pairs(fixture) do practiceConfig[key] = value end
     end
     local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest, practiceConfig = practiceConfig })
     if started and cmd.name == "test" then
       game.current.practiceRequest = msg.practiceRequest
-      if practiceConfig then game:pushRules(pid) end
+      if practiceConfig then game.crashFixtureTick = 0; game:pushRules(pid) end
     end
   end
 
@@ -1384,6 +1388,7 @@ function M.new(ctx)
 
   function game:tick(tickAt)
     local current = self.current
+    if self.crashFixtureTick then self.crashFixtureTick = self.crashFixtureTick + 1 end
     game:dispatchAISetup()
     if game.pendingAISetup and tickAt >= game.pendingAISetup.deadline then
       local pid = game.pendingAISetup.pid
