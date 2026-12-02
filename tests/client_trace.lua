@@ -243,6 +243,7 @@ function clientTraceRun(scenario)
     local options = { engineFakes = full }
     for key, value in pairs(scenario.boot or {}) do options[key] = value end
     options.entry, options.beforeLoad = scenario.entry, attach
+    package.loaded.arcadeCarPlacements = nil
     local env = bootClient(options)
     scenario.steps(env, lines)
   end)

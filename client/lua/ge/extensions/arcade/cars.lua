@@ -11,12 +11,12 @@ local FREEZE_REASSERT = 0.5
 local POSE_JUMP = 30
 local MODES_INTERVAL = 3
 local MODES_SETTLE = 2.5
+local PLACEMENTS = "arcadeCarPlacements"
 local round, placement, retired, lastPose, roundModel
 local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
 local modesState = carModes.new()
 local modesFile = carModes.FILE
-local placements = 0
 local disposable = {}
 local deleting, pendingDeletions = {}, {}
 local nextCleanup
@@ -42,8 +42,9 @@ function M.roundPlacement()
 end
 
 local function newRound(id, practice)
-  placements = placements + 1
-  round = { id = id, lifetime = "round", practice = practice, placement = placements }
+  local serial = (tonumber(package.loaded[PLACEMENTS]) or 0) + 1
+  package.loaded[PLACEMENTS] = serial
+  round = { id = id, lifetime = "round", practice = practice, placement = serial }
 end
 
 local function roundVehicle()

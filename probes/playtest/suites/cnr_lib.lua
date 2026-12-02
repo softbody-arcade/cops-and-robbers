@@ -71,9 +71,37 @@ function modes.leaveTest()
   assert(file == MODES_FILE, "the manager did not return to " .. MODES_FILE)
 end
 
-function modes.undrive(driven)
-  local car = be:getPlayerVehicle(0)
-  if car then car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, driven.default)) end
+function modes.track(record, id, placement, object)
+  if id == nil or placement == nil or object == nil then return end
+  for _, car in ipairs(record.cars) do
+    if car.id == id and car.placement == placement and car.object == object then return end
+  end
+  record.cars[#record.cars + 1] = {id = id, placement = placement, object = object}
+end
+
+function modes.trackRound(record)
+  local cars = arcade and arcade.cars
+  local id = cars and cars.roundCar and cars.roundCar()
+  if id == nil or not cars.roundPlacement then return end
+  modes.track(record, id, cars.roundPlacement(), be:getObjectByID(id))
+end
+
+function modes.ours(record)
+  local cars = arcade and arcade.cars
+  local roundCar = cars and cars.roundCar and cars.roundCar()
+  local roundPlacement = cars and cars.roundPlacement and cars.roundPlacement()
+  local found = {}
+  for _, car in ipairs(record.cars) do
+    local current = be:getObjectByID(car.id)
+    if current ~= nil and current == car.object and (car.id ~= roundCar or car.placement == roundPlacement) then found[car.id] = current end
+  end
+  return found
+end
+
+function modes.undrive(record)
+  for _, car in pairs(modes.ours(record)) do
+    car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, record.default))
+  end
 end
 
 function modes.watch()
@@ -82,6 +110,7 @@ function modes.watch()
   local watch = {original = original, captures = {}}
   watch.wrapper = function(data, id, placement, ...)
     watch.captures[#watch.captures + 1] = {id = id, placement = placement, data = data}
+    if watch.record then modes.trackRound(watch.record) end
     return original(data, id, placement, ...)
   end
   arcade.vehicleModes = watch.wrapper
@@ -314,7 +343,8 @@ local function cleanup(ctx, continuing)
     if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
-  undo("modeDriven", modes.undrive)
+  s.modeDriven = nil
+  undo("modeUndo", modes.undrive)
   undo("modesWatch", modes.unwatch)
   undo("modesTest", modes.leaveTest)
   if not s.rigComplete then
@@ -688,7 +718,7 @@ end
 
 return function(helpers, areas, options)
   if type(areas) ~= "table" then
-    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_traffic, cnr_locks, cnr_cars, cnr_mapchange)", 0)
+    error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_traffic, cnr_locks, cnr_cars, cnr_mapchange) or cnr_vehicle_modes", 0)
   end
   local steps = {cleanup = cleanup, SPOTS = SPOTS, chooseNightDistance = chooseNightDistance, lastSightState = lastSightState}
   local group = "preflight"
@@ -898,18 +928,22 @@ return function(helpers, areas, options)
       return true
     end, nil, restoring or fatal)
   end
+  local function startPractice(ctx, role, spectator)
+    local s = ctx.state
+    s.sittingOut = spectator
+    sitOut(spectator)
+    s.round = true
+    s.releaseSeen = false
+    s.expectedRoundEnd, s.unexpectedRoundEnd = nil, nil
+    command(ctx, "test " .. role)
+  end
   local function practice(role, spectator, label)
     local sent = false
     poll(label or "practice prep", 90, "Starting a " .. role .. " practice and waiting up to 90 seconds for preparation.", function(ctx)
       local s = ctx.state
       if not sent then
         if not idle(ctx) then return end
-        s.sittingOut = spectator
-        sitOut(spectator)
-        s.round = true
-        s.releaseSeen = false
-        s.expectedRoundEnd, s.unexpectedRoundEnd = nil, nil
-        command(ctx, "test " .. role)
+        startPractice(ctx, role, spectator)
         sent = true
       end
       if s.panel.phase == "prep" or s.panel.phase == "ready" then
@@ -2188,15 +2222,30 @@ return function(helpers, areas, options)
     end)
   end
 
-  areas_.cars = function()
-    group = "#110 cars first round"
-    run("check existing build", "Checking for an existing evolving build to use in two practices.", function(ctx)
-      ctx.state.hasBuild = type(ctx.state.panel.build) == "table"
-      if not ctx.state.hasBuild then ctx.skip("evolving rebuild", "an existing evolving build is required") end
-    end)
+  local modeSteps = {}
+
+  local function placedRound(ctx)
+    local ids = placedRoundCar(ctx)
+    local car = ids and be:getObjectByID(ids[1])
+    local placement = car and arcade.cars.roundPlacement()
+    if placement == nil then return end
+    return ids[1], placement, car
+  end
+
+  function modeSteps.track(ctx)
+    if ctx.state.modeUndo then modes.trackRound(ctx.state.modeUndo) end
+  end
+
+  function modeSteps.evidence(ctx)
+    ctx.state.modeEvidence = ctx.state.modeEvidence or {}
+    return ctx.state.modeEvidence
+  end
+
+  function modeSteps.watch()
     run("watch vehicle modes", "Keeping this check's vehicle modes in a test file of its own and watching the mode captures of this run.", function(ctx)
       local s = ctx.state
       modes.recoverLegacy(ctx)
+      s.modeEvidence = {}
       s.modesTest = true
       local ok, err = pcall(modes.useTest)
       if not ok then
@@ -2205,6 +2254,352 @@ return function(helpers, areas, options)
       end
       s.modesWatch = modes.watch()
     end)
+  end
+
+  function modeSteps.drive()
+    local drive = {}
+    poll("drive a nondefault mode", 32, "Reading the first car's own gearbox behaviour from a mode capture, then switching it to the other one through the car's controller.", function(ctx)
+      local s, label = ctx.state, "nondefault mode driven"
+      local watch = s.modesWatch
+      if not watch then
+        ctx.skip(label, "the mode captures of this run were not being watched")
+        return true
+      end
+      modeSteps.track(ctx)
+      local id, placement, car = placedRound(ctx)
+      if car then
+        if id ~= drive.id or placement ~= drive.placement then drive.id, drive.placement, drive.sent = id, placement, nil end
+        local captures, last = modes.captures(watch, id, placement)
+        local current = modes.captured(last)
+        if captures > 0 and not drive.value then
+          local default = modes.gameDefault()
+          if not modes.OTHER[current] then
+            ctx.skip(label, "the first round car reports no gearbox behaviour to switch")
+            return true
+          elseif default ~= current then
+            ctx.skip(label, default == nil and "the game's default gearbox behaviour could not be read, so what a new car starts with is not known"
+              or string.format("the first round car's own gearbox behaviour %s differs from the game's default %s, so what a new car starts with is not known",
+                tostring(current), tostring(default)))
+            return true
+          end
+          drive.default, drive.value = current, modes.OTHER[current]
+        end
+        if drive.value and captures > 0 then
+          if current == drive.value then
+            s.modeDriven = {default = drive.default, value = drive.value}
+            modeSteps.evidence(ctx).driven = {id = id, placement = placement, model = car:getJBeamFilename(), default = drive.default, value = drive.value}
+            ctx.pass(label, string.format("%s switched from %s to %s on round car %s, placement %s, and captured from that car",
+              modes.KEY, drive.default, drive.value, tostring(id), tostring(placement)))
+            return true
+          elseif not drive.sent then
+            s.modeUndo = s.modeUndo or {default = drive.default, value = drive.value, cars = {}}
+            watch.record = s.modeUndo
+            modes.track(s.modeUndo, id, placement, car)
+            drive.sent = true
+            car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, drive.value))
+          end
+        end
+      end
+      if ctx.elapsed() < 30 then return end
+      ctx.skip(label, not car and "the first round car was not placed" or drive.value and "the first round car did not take the switched gearbox behaviour"
+        or "no mode capture arrived from the first round car")
+      return true
+    end, function() drive = {} end)
+  end
+
+  function modeSteps.saved()
+    local first = {}
+    poll("vehicle modes saved", 22, "Waiting up to 20 seconds for a mode capture from the first practice car to reach the modes file.", function(ctx)
+      local s, label = ctx.state, "vehicle modes saved"
+      local watch = s.modesWatch
+      if not watch then
+        ctx.skip(label, "the mode captures of this run were not being watched")
+        return true
+      end
+      modeSteps.track(ctx)
+      local id, placement, car = placedRound(ctx)
+      if not car then
+        first.since = nil
+      elseif id ~= first.id or placement ~= first.placement or not first.since then
+        first = {id = id, placement = placement, model = car:getJBeamFilename(), since = ctx.t}
+      end
+      local captures, last = modes.captures(watch, first.id, first.placement)
+      local captured, entry
+      if captures > 0 then captured = modes.settings(first.model, last) end
+      if captured then entry = modes.saved(first.model) end
+      local driven = s.modeDriven
+      local lasting = not driven or modes.captured(last) == driven.value
+      if captured and entry ~= nil and modes.same(entry, captured) and lasting then
+        s.modeModel, s.modeEntry, s.modePlacement = first.model, entry, first.placement
+        modeSteps.evidence(ctx).saved = {id = first.id, placement = first.placement, model = first.model, captures = captures, mode = modes.captured(entry)}
+        ctx.pass(label, string.format("%s: new entry equal to the settings of %d captures from round car %s, placement %s",
+          first.model, captures, tostring(first.id), tostring(first.placement)))
+        return true
+      end
+      if ctx.elapsed() < 20 and not s.carRoundEnd then return end
+      if captures == 0 then
+        if car and not s.carRoundEnd and ctx.t - first.since >= 10 then
+          ctx.check(label, false, string.format("no mode capture arrived from round car %s, placement %s, although it stood placed for %.0f seconds",
+            tostring(first.id), tostring(first.placement), ctx.t - first.since))
+        else
+          ctx.skip(label, "the first round car was not placed long enough for a mode capture")
+        end
+      elseif captured == nil then
+        ctx.skip(label, "captures arrived without a matching saved entry, and their settings could not be inspected")
+      elseif captured == false then
+        ctx.skip(label, "the first round car reported no carry-over settings")
+      elseif entry ~= nil and modes.same(entry, captured) then
+        ctx.skip(label, "the first round car no longer reports the switched gearbox behaviour " .. tostring(driven.value))
+      else
+        ctx.check(label, false, string.format("%d captures with carry-over settings arrived from round car %s, but %s has %s for %s",
+          captures, tostring(first.id), MODES_TEST_FILE, entry == nil and "no entry" or "other values", tostring(first.model)))
+      end
+      return true
+    end, function() first = {} end)
+  end
+
+  function modeSteps.second()
+    local reset
+    poll("start second round from the default mode", 12, "Discarding the first round's captures and putting the cars this check switched back to their own gearbox behaviour, so that only a restore can bring the switched one back.", function(ctx)
+      local driven = ctx.state.modeDriven
+      if not driven then return true end
+      local waiting = 0
+      for id, object in pairs(reset.cars) do
+        local current = be:getObjectByID(id)
+        if current == nil or current ~= object then
+          reset.cars[id] = nil
+          reset.gone = reset.gone + 1
+        elseif reset.replies[id] ~= true then
+          waiting = waiting + 1
+        end
+      end
+      if waiting == 0 then
+        local read = 0
+        for _ in pairs(reset.cars) do read = read + 1 end
+        driven.before = string.format("%d switched cars were read back without %s and %d were gone", read, tostring(driven.value), reset.gone)
+        return true
+      end
+      if ctx.elapsed() >= 10 then return true end
+      if ctx.t < reset.next then return end
+      reset.next = ctx.t + 0.5
+      for id, object in pairs(reset.cars) do
+        if reset.replies[id] ~= true then
+          askVehicle(object, reset.token, id, string.format("(controller.getState() or {}).%s ~= %q", modes.KEY, driven.value),
+            string.format("controller.setState({%s = %q}) ", modes.KEY, driven.default))
+        end
+      end
+    end, function(ctx)
+      local s = ctx.state
+      if s.modesWatch then s.modesWatch.captures = {} end
+      local entry = s.modeModel and modes.saved(s.modeModel)
+      if entry then s.modeEntry = entry end
+      if s.modeDriven then
+        s.modeDriven.before = nil
+        s.modeDriven.saved = modes.captured(entry)
+      end
+      s.modeBaseline, s.modeBaselineMissing = nil, nil
+      reset = {next = 0, gone = 0, cars = s.modeUndo and modes.ours(s.modeUndo) or {}}
+      reset.token, reset.replies = vehicleReader(ctx)
+    end)
+    local base
+    poll("second practice before the restore", 90, "Starting the second runner practice and reading the new car's own gearbox behaviour on every frame until the manager puts the saved modes back.", function(ctx)
+      local s, label = ctx.state, "second car read before the restore"
+      if not base.sent then
+        if not idle(ctx) then return end
+        startPractice(ctx, "runner", false)
+        base.sent = true
+      end
+      local cars = arcade.cars
+      local id = cars.roundCar()
+      local car = id and be:getObjectByID(id)
+      local placement = car and cars.roundPlacement and cars.roundPlacement()
+      if placement ~= nil and placement ~= s.modePlacement then
+        modeSteps.track(ctx)
+        if id ~= base.id or placement ~= base.placement or car ~= base.object then
+          base.id, base.placement, base.object, base.model = id, placement, car, car:getJBeamFilename()
+          base.token, base.replies = vehicleReader(ctx)
+          base.asked, base.closed, base.read = 0, nil, nil
+        end
+        local placing
+        if type(cars.placing) == "function" then placing = cars.placing() == true end
+        if placing and not base.closed then
+          base.asked = base.asked + 1
+          askVehicle(car, base.token, id, string.format(
+            "string.format('%%q', %d .. '|' .. tostring(v and v.data and v.data.model) .. '|' .. tostring((controller.getState and controller.getState() or {}).%s))",
+            base.asked, modes.KEY))
+        elseif not base.closed then
+          base.closed = ctx.t
+          base.known = placing ~= nil
+        end
+        local number, model, mode = tostring(base.replies[id]):match("^(%d+)|([^|]*)|(.*)$")
+        if number then base.read = {number = tonumber(number), model = model, mode = mode} end
+      end
+      local phase = s.panel.phase
+      if phase ~= "prep" and phase ~= "ready" then return end
+      base.prep = base.prep or ctx.t
+      local missing
+      if not base.id then
+        if ctx.t - base.prep < 30 then return end
+        missing = "no newly placed second car appeared within 30 seconds of preparation"
+      elseif not base.closed then
+        return
+      elseif not base.known then
+        missing = "this build cannot tell when a round car is still being placed"
+      elseif base.asked == 0 then
+        missing = "the second car was first seen after the manager had already put the saved modes back"
+      elseif not base.read or base.read.number ~= base.asked then
+        if ctx.t - base.closed < 5 then return end
+        missing = string.format("the last of %d readings queued before the restore was not answered", base.asked)
+      elseif base.read.model ~= base.model then
+        missing = string.format("the reading was answered by a %s, not by the second car, a %s", tostring(base.read.model), tostring(base.model))
+      end
+      if missing then
+        s.modeBaselineMissing = missing
+        ctx.skip(label, missing)
+      else
+        s.modeBaseline = {id = base.id, placement = base.placement, object = base.object, model = base.model, mode = base.read.mode, reads = base.asked}
+        modeSteps.evidence(ctx).baseline = {id = base.id, placement = base.placement, model = base.model, mode = base.read.mode, reads = base.asked}
+        ctx.pass(label, string.format("%s car %s, placement %s: %s %s in reading %d of %d, the last one queued before the restore",
+          tostring(base.model), tostring(base.id), tostring(base.placement), modes.KEY, tostring(base.read.mode), base.read.number, base.asked))
+      end
+      return true
+    end, function() base = {} end)
+    local second = {}
+    poll("vehicle modes kept across rounds", 47, "Waiting for a mode capture from the second placed car, then comparing it with the car's own behaviour before the restore and reading the modes file again.", function(ctx)
+      local s, label = ctx.state, "vehicle modes kept across rounds"
+      local watch = s.modesWatch
+      if not (s.modeModel and watch) then
+        ctx.skip(label, "the first car had no recorded modes")
+        return true
+      end
+      modeSteps.track(ctx)
+      local driven = s.modeDriven
+      local default = modes.gameDefault()
+      local baseline = s.modeBaseline
+      local unproven = not driven and "no nondefault mode was driven on the first car, so a restore cannot be told from the default"
+        or driven.saved ~= driven.value and "the first round ended with " .. tostring(driven.saved) .. " saved, not the switched " .. tostring(driven.value)
+        or not driven.before and "a car left from the first round still reported " .. tostring(driven.value) .. " before the second round"
+        or default ~= driven.default and "the game's default gearbox behaviour is now " .. tostring(default) .. ", not the " .. tostring(driven.default) .. " the first car started with"
+        or not baseline and "the second car's own gearbox behaviour before the restore is not known: " .. tostring(s.modeBaselineMissing or "it was not read")
+      if unproven then
+        ctx.skip(label, unproven)
+        return true
+      end
+      local id, placement, car = placedRound(ctx)
+      if car and (id ~= baseline.id or placement ~= baseline.placement or car ~= baseline.object) then
+        ctx.skip(label, string.format("round car %s, placement %s, is not the car that was read before the restore (car %s, placement %s)",
+          tostring(id), tostring(placement), tostring(baseline.id), tostring(baseline.placement)))
+        return true
+      end
+      if not car then
+        second = {}
+        if ctx.elapsed() < 30 then return end
+        ctx.skip(label, "the second car was not placed")
+        return true
+      end
+      if id ~= second.id or placement ~= second.placement then
+        second = {id = id, placement = placement, since = ctx.t}
+      end
+      local model = car:getJBeamFilename()
+      local captures, last = modes.captures(watch, id, placement)
+      local captured
+      if captures > 0 then captured = modes.settings(model, last) end
+      if not captured then
+        if ctx.t - second.since < 15 then return end
+        if captures == 0 then
+          ctx.check(label, false, "no mode capture arrived from the second round car " .. tostring(id) .. ", placement " .. tostring(placement) ..
+            ", within 15 seconds of its placement")
+        elseif captured == nil then
+          ctx.skip(label, "the second car's captures could not be inspected")
+        elseif model == s.modeModel then
+          ctx.check(label, false, string.format("%d captures from the second %s held no carry-over settings, although the first one did", captures, tostring(model)))
+        else
+          ctx.skip(label, "the second round car (" .. tostring(model) .. ") reported no carry-over settings")
+        end
+        return true
+      end
+      local mode = modes.captured(last)
+      if mode == nil then
+        ctx.skip(label, "the second round car (" .. tostring(model) .. ") reports no gearbox behaviour, so the restore cannot be read from it")
+        return true
+      end
+      local firstEntry, secondEntry = modes.saved(s.modeModel), modes.saved(model)
+      local problem
+      if mode ~= driven.value then
+        problem = string.format("the second car reports %s %s, not the restored %s", modes.KEY, tostring(mode), tostring(driven.value))
+      elseif firstEntry == nil or not modes.same(firstEntry, s.modeEntry) then
+        problem = "the saved " .. tostring(s.modeModel) .. " entry changed"
+      elseif secondEntry == nil or not modes.same(secondEntry, captured) then
+        problem = "the saved " .. tostring(model) .. " entry differs from the second car's captured settings"
+      elseif model == s.modeModel and not modes.same(captured, s.modeEntry) then
+        problem = "the second car's settings differ from the first car's"
+      end
+      if not problem then
+        local unchanged = modes.OTHER[baseline.mode] ~= driven.value and (baseline.mode == driven.value and string.format(
+            "the second car, a %s, already reported %s before the restore, so the restore cannot be told from the car's own behaviour",
+            tostring(baseline.model), tostring(baseline.mode))
+          or "the second car, a " .. tostring(baseline.model) .. ", reported no gearbox behaviour before the restore")
+        if unchanged then
+          ctx.skip(label, unchanged)
+          return true
+        end
+        modeSteps.evidence(ctx).restored = {id = id, placement = placement, model = model, mode = mode, captures = captures}
+      end
+      ctx.check(label, problem == nil, string.format("%s after %d captures from the second round car %s (%s), placement %s; its own %s before the restore was %s; before the round %s",
+        problem or (modes.KEY .. " " .. tostring(mode) .. " restored and entries kept"), captures, tostring(id), tostring(model),
+        tostring(placement), modes.KEY, tostring(baseline.mode), driven.before))
+      return true
+    end, function() second = {} end)
+  end
+
+  function modeSteps.restore()
+    run("restore saved vehicle modes", "Putting the cars this check switched back to their own gearbox behaviour, removing the capture watch and returning the manager to your saved vehicle modes.", function(ctx)
+      local s = ctx.state
+      s.modeDriven = nil
+      if s.modeUndo then
+        modes.undrive(s.modeUndo)
+        s.modeUndo = nil
+      end
+      if s.modesWatch then
+        modes.unwatch(s.modesWatch)
+        s.modesWatch = nil
+      end
+      if s.modesTest then
+        modes.leaveTest()
+        s.modesTest = nil
+      end
+    end)
+  end
+
+  function modeSteps.required()
+    run("required mode observations", "Checking that this run itself observed the switch, the save, the second car before the restore and the restored mode.", function(ctx)
+      local label, e = "vehicle mode restore observed", ctx.state.modeEvidence or {}
+      local missing = {}
+      for _, part in ipairs({{"driven", "the switch on the first car"}, {"saved", "the saved switched mode"},
+        {"baseline", "the second car's own behaviour before the restore"}, {"restored", "the restored mode on the second car"}}) do
+        if not e[part[1]] then missing[#missing + 1] = part[2] end
+      end
+      if #missing > 0 then
+        ctx.check(label, false, "not observed in this run: " .. table.concat(missing, "; "))
+        return
+      end
+      local d, saved, before, after = e.driven, e.saved, e.baseline, e.restored
+      local consistent = d.value ~= d.default and saved.mode == d.value and before.mode ~= d.value and after.mode == d.value
+        and before.id == after.id and before.placement == after.placement and after.placement ~= saved.placement
+      ctx.check(label, consistent, string.format(
+        "first car %s (%s), placement %s: %s %s switched to %s, saved as %s after %d captures; second car %s (%s), placement %s: %s in %d readings before the restore, %s after it in %d captures",
+        tostring(d.id), tostring(d.model), tostring(d.placement), modes.KEY, tostring(d.default), tostring(d.value), tostring(saved.mode), saved.captures,
+        tostring(after.id), tostring(after.model), tostring(after.placement), tostring(before.mode), before.reads, tostring(after.mode), after.captures))
+    end)
+  end
+
+  areas_.cars = function()
+    group = "#110 cars first round"
+    run("check existing build", "Checking for an existing evolving build to use in two practices.", function(ctx)
+      ctx.state.hasBuild = type(ctx.state.panel.build) == "table"
+      if not ctx.state.hasBuild then ctx.skip("evolving rebuild", "an existing evolving build is required") end
+    end)
+    modeSteps.watch()
     settings(function(s)
       return {carMode = s.hasBuild and "evolving" or "random", explodeOnCatch = true, catchHoldSeconds = 3,
         helicopter = false, trafficPerPlayer = 0, weather = "clear", weatherChanges = false}
@@ -2247,107 +2642,13 @@ return function(helpers, areas, options)
         arcade.ui({action = "apply"})
       end)
     end)
-    local function placedRound(ctx)
-      local ids = placedRoundCar(ctx)
-      local car = ids and be:getObjectByID(ids[1])
-      local placement = car and arcade.cars.roundPlacement()
-      if placement == nil then return end
-      return ids[1], placement, car
-    end
-    local drive = {}
-    poll("drive a nondefault mode", 32, "Reading the first car's own gearbox behaviour from a mode capture, then switching it to the other one through the car's controller.", function(ctx)
-      local s, label = ctx.state, "nondefault mode driven"
-      local watch = s.modesWatch
-      if not watch then
-        ctx.skip(label, "the mode captures of this run were not being watched")
-        return true
-      end
-      local id, placement, car = placedRound(ctx)
-      if car then
-        if id ~= drive.id or placement ~= drive.placement then drive.id, drive.placement, drive.sent = id, placement, nil end
-        local captures, last = modes.captures(watch, id, placement)
-        local current = modes.captured(last)
-        if captures > 0 and not drive.value then
-          local default = modes.gameDefault()
-          if not modes.OTHER[current] then
-            ctx.skip(label, "the first round car reports no gearbox behaviour to switch")
-            return true
-          elseif default ~= current then
-            ctx.skip(label, default == nil and "the game's default gearbox behaviour could not be read, so what a new car starts with is not known"
-              or string.format("the first round car's own gearbox behaviour %s differs from the game's default %s, so what a new car starts with is not known",
-                tostring(current), tostring(default)))
-            return true
-          end
-          drive.default, drive.value = current, modes.OTHER[current]
-        end
-        if drive.value and captures > 0 then
-          if current == drive.value then
-            s.modeDriven = {default = drive.default, value = drive.value}
-            ctx.pass(label, string.format("%s switched from %s to %s on round car %s, placement %s, and captured from that car",
-              modes.KEY, drive.default, drive.value, tostring(id), tostring(placement)))
-            return true
-          elseif not drive.sent then
-            drive.sent = true
-            car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, drive.value))
-          end
-        end
-      end
-      if ctx.elapsed() < 30 then return end
-      ctx.skip(label, not car and "the first round car was not placed" or drive.value and "the first round car did not take the switched gearbox behaviour"
-        or "no mode capture arrived from the first round car")
-      return true
-    end, function() drive = {} end)
+    modeSteps.drive()
     run("mark catch", "Listening for the car explosion on a real catch. Stay still after GO.", function(ctx)
       ctx.listen("cnr_roundEnd", function(data) ctx.state.carRoundEnd = data end)
       ctx.state.expectedRoundEnd = true
     end)
     go()
-    local first = {}
-    poll("vehicle modes saved", 22, "Waiting up to 20 seconds for a mode capture from the first practice car to reach the modes file.", function(ctx)
-      local s, label = ctx.state, "vehicle modes saved"
-      local watch = s.modesWatch
-      if not watch then
-        ctx.skip(label, "the mode captures of this run were not being watched")
-        return true
-      end
-      local id, placement, car = placedRound(ctx)
-      if not car then
-        first.since = nil
-      elseif id ~= first.id or placement ~= first.placement or not first.since then
-        first = {id = id, placement = placement, model = car:getJBeamFilename(), since = ctx.t}
-      end
-      local captures, last = modes.captures(watch, first.id, first.placement)
-      local captured, entry
-      if captures > 0 then captured = modes.settings(first.model, last) end
-      if captured then entry = modes.saved(first.model) end
-      local driven = s.modeDriven
-      local lasting = not driven or modes.captured(last) == driven.value
-      if captured and entry ~= nil and modes.same(entry, captured) and lasting then
-        s.modeModel, s.modeEntry, s.modePlacement = first.model, entry, first.placement
-        ctx.pass(label, string.format("%s: new entry equal to the settings of %d captures from round car %s, placement %s",
-          first.model, captures, tostring(first.id), tostring(first.placement)))
-        return true
-      end
-      if ctx.elapsed() < 20 and not s.carRoundEnd then return end
-      if captures == 0 then
-        if car and not s.carRoundEnd and ctx.t - first.since >= 10 then
-          ctx.check(label, false, string.format("no mode capture arrived from round car %s, placement %s, although it stood placed for %.0f seconds",
-            tostring(first.id), tostring(first.placement), ctx.t - first.since))
-        else
-          ctx.skip(label, "the first round car was not placed long enough for a mode capture")
-        end
-      elseif captured == nil then
-        ctx.skip(label, "captures arrived without a matching saved entry, and their settings could not be inspected")
-      elseif captured == false then
-        ctx.skip(label, "the first round car reported no carry-over settings")
-      elseif entry ~= nil and modes.same(entry, captured) then
-        ctx.skip(label, "the first round car no longer reports the switched gearbox behaviour " .. tostring(driven.value))
-      else
-        ctx.check(label, false, string.format("%d captures with carry-over settings arrived from round car %s, but %s has %s for %s",
-          captures, tostring(first.id), MODES_TEST_FILE, entry == nil and "no entry" or "other values", tostring(first.model)))
-      end
-      return true
-    end, function() first = {} end)
+    modeSteps.saved()
     poll("wait for catch", 242, "Stay still while the AI cops try to catch the runner, for up to four minutes.", function(ctx)
       local ended = ctx.state.carRoundEnd
       if ended and ended.reason == "caught" and ended.explode == true then
@@ -2365,121 +2666,24 @@ return function(helpers, areas, options)
     finishRound("stop")
 
     group = "#110 cars second round"
-    local resetToken, resetReplies, nextReset
-    poll("start second round from the default mode", 12, "Discarding the first round's captures and putting the car you sit in back to its own gearbox behaviour, so that only a restore can bring the switched one back.", function(ctx)
-      local driven = ctx.state.modeDriven
-      if not driven then return true end
-      local car = be:getPlayerVehicle(0)
-      if not car then
-        driven.before = "no car is left to carry the switched behaviour over"
-        return true
-      end
-      local id = car:getID()
-      if resetReplies[id] == true then
-        driven.before = "car " .. tostring(id) .. " was read back without " .. tostring(driven.value)
-        return true
-      end
-      if ctx.elapsed() >= 10 then return true end
-      if ctx.t < nextReset then return end
-      nextReset = ctx.t + 0.5
-      askVehicle(car, resetToken, id, string.format("(controller.getState() or {}).%s ~= %q", modes.KEY, driven.value),
-        string.format("controller.setState({%s = %q}) ", modes.KEY, driven.default))
-    end, function(ctx)
-      local s = ctx.state
-      if s.modesWatch then s.modesWatch.captures = {} end
-      local entry = s.modeModel and modes.saved(s.modeModel)
-      if entry then s.modeEntry = entry end
-      if s.modeDriven then
-        s.modeDriven.before = nil
-        s.modeDriven.saved = modes.captured(entry)
-      end
-      resetToken, resetReplies = vehicleReader(ctx)
-      nextReset = 0
-    end)
-    practice("runner", false)
-    local second = {}
-    poll("vehicle modes kept across rounds", 47, "Waiting for the second placed car and a mode capture from it, then reading the modes file again.", function(ctx)
-      local s, label = ctx.state, "vehicle modes kept across rounds"
-      local watch = s.modesWatch
-      if not (s.modeModel and watch) then
-        ctx.skip(label, "the first car had no recorded modes")
-        return true
-      end
-      local driven = s.modeDriven
-      local default = modes.gameDefault()
-      local unproven = not driven and "no nondefault mode was driven on the first car, so a restore cannot be told from the default"
-        or driven.saved ~= driven.value and "the first round ended with " .. tostring(driven.saved) .. " saved, not the switched " .. tostring(driven.value)
-        or not driven.before and "the car left from the first round still reported " .. tostring(driven.value) .. " before the second round"
-        or default ~= driven.default and "the game's default gearbox behaviour is now " .. tostring(default) .. ", not the " .. tostring(driven.default) .. " the first car started with"
-      if unproven then
-        ctx.skip(label, unproven)
-        return true
-      end
-      local id, placement, car = placedRound(ctx)
-      if not car or placement == s.modePlacement then
-        second = {}
-        if ctx.elapsed() < 30 then return end
-        ctx.skip(label, car and "the second round did not place its car anew" or "the second car was not placed")
-        return true
-      end
-      if id ~= second.id or placement ~= second.placement then
-        second = {id = id, placement = placement, since = ctx.t}
-      end
-      local model = car:getJBeamFilename()
-      local captures, last = modes.captures(watch, id, placement)
-      local captured
-      if captures > 0 then captured = modes.settings(model, last) end
-      if not captured then
-        if ctx.t - second.since < 15 then return end
-        if captures == 0 then
-          ctx.check(label, false, "no mode capture arrived from the second round car " .. tostring(id) .. ", placement " .. tostring(placement) ..
-            ", within 15 seconds of its placement")
-        elseif captured == nil then
-          ctx.skip(label, "the second car's captures could not be inspected")
-        elseif model == s.modeModel then
-          ctx.check(label, false, string.format("%d captures from the second %s held no carry-over settings, although the first one did", captures, tostring(model)))
-        else
-          ctx.skip(label, "the second round car (" .. tostring(model) .. ") reported no carry-over settings")
-        end
-        return true
-      end
-      local mode = modes.captured(last)
-      if mode == nil then
-        ctx.skip(label, "the second round car (" .. tostring(model) .. ") reports no gearbox behaviour, so the restore cannot be read from it")
-        return true
-      end
-      local firstEntry, secondEntry = modes.saved(s.modeModel), modes.saved(model)
-      local problem
-      if mode ~= driven.value then
-        problem = string.format("the second car reports %s %s, not the restored %s", modes.KEY, tostring(mode), tostring(driven.value))
-      elseif firstEntry == nil or not modes.same(firstEntry, s.modeEntry) then
-        problem = "the saved " .. tostring(s.modeModel) .. " entry changed"
-      elseif secondEntry == nil or not modes.same(secondEntry, captured) then
-        problem = "the saved " .. tostring(model) .. " entry differs from the second car's captured settings"
-      elseif model == s.modeModel and not modes.same(captured, s.modeEntry) then
-        problem = "the second car's settings differ from the first car's"
-      end
-      ctx.check(label, problem == nil, string.format("%s after %d captures from the second round car %s (%s), placement %s; before the round %s",
-        problem or (modes.KEY .. " " .. tostring(mode) .. " restored and entries kept"), captures, tostring(id), tostring(model),
-        tostring(placement), driven.before))
-      return true
-    end, function() second = {} end)
+    modeSteps.second()
     finishRound("stop")
-    run("restore saved vehicle modes", "Putting your car back to its own gearbox behaviour, removing the capture watch and returning the manager to your saved vehicle modes.", function(ctx)
-      local s = ctx.state
-      if s.modeDriven then
-        modes.undrive(s.modeDriven)
-        s.modeDriven = nil
-      end
-      if s.modesWatch then
-        modes.unwatch(s.modesWatch)
-        s.modesWatch = nil
-      end
-      if s.modesTest then
-        modes.leaveTest()
-        s.modesTest = nil
-      end
-    end)
+    modeSteps.restore()
+  end
+
+  areas_.modes = function()
+    group = "#110 vehicle modes first round"
+    modeSteps.watch()
+    settings(function() return {helicopter = false, trafficPerPlayer = 0, weather = "clear", weatherChanges = false} end)
+    practice("runner", false)
+    modeSteps.drive()
+    modeSteps.saved()
+    finishRound("stop")
+    group = "#110 vehicle modes second round"
+    modeSteps.second()
+    finishRound("stop")
+    modeSteps.restore()
+    modeSteps.required()
   end
 
   areas_.sight = function()

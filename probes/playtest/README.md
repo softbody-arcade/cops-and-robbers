@@ -29,8 +29,9 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_all")
 | `cnr_night` | #12 dark and lit sight spots, plus #110 automatic headlights and the cop light bar |
 | `cnr_traffic` | #110 freeze before GO, release, headlights at night and cleanup for three traffic cars |
 | `cnr_locks` | #110 action filters, the bound Reset button and unlock after the round |
-| `cnr_cars` | #110 placement, freeze, paint, evolving rebuild, saved modes and explosion on catch |
+| `cnr_cars` | #110 placement, freeze, paint, evolving rebuild, saved modes across two practices and explosion on catch |
 | `cnr_mapchange` | #73 mission cleanup after leaving for Gridmap; runs after the restore |
+| `cnr_vehicle_modes` | #110 saved vehicle modes across two runner practices, unattended; not part of `cnr_all`, whose cars area runs the same steps |
 
 `cnr_lib` is the shared code the suites above load; it is not a suite and refuses to run on its own. On West Coast USA the suites place your car (and the AI cars they need) at fixed spots, wait until everything stands still, and check what they can themselves, so you only look and listen: the daylight sight checks (look back at the runner, turn to the side, look at the runner behind an embankment; the suite reads the sight lines, and checks that the frozen AI stays put), rain under a garage roof and in the open (you answer whether the rain is quiet, then whether it comes back), and the helicopter at dusk (you start downtown next to the tallest tower with the AI runner 80 m ahead). Night sight asks nothing: the suite places a frozen AI cop at a distance where only lit or lamp-on sight can reach, toggles your headlights, and checks the cop's sight lines; under the street lamp the cop starts facing away and is then turned toward you. It records a SKIP when the computed ranges leave no such distance, when the line of sight is blocked, or when a check cannot start from out of sight. On West Coast USA the rig area first moves you into the right-hand lane of the drag strip and spawns the truck 25 m ahead of you; it then tries to couple the spawned trailer to the truck itself and gets you into the truck, then asks you to drive a little so the rig stands at an angle; only if the coupling does not happen within ten seconds does it ask you to hitch by hand. Either way the suite checks that truck and trailer stand at least 10 degrees apart before the round. On any other level the suites keep the old prompts and ask you to drive to a suitable spot.
 
@@ -122,6 +123,20 @@ The issuer sets the chase limit below one server tick and gives AI cop 1 upward 
 The extra issuer normally runs at 20 fps in the background. During the drive the suite raises an active background cap below 60 fps to 60 and turns off the issuer’s optional helicopter model to keep its synchronous mesh preparation outside the 250 ms sampling window. Cleanup restores both settings. The issuer reports the lowest speed sent before it received the result, the time to the first packet at or below 2 m/s, and the time to the result, both measured from local release receipt. For the actual speeds used by the detector, read the server’s release and first post-release sample lines. A physics or client frame stall can delay a genuine stop packet past the server’s deadline.
 
 The bystander records its original car’s model, parts, tuning and paint, observes it disappear, then checks the restored car and rendered lobby at least five seconds after unpark. Any Practice freeze, result or crash notice delivered to the bystander fails the check. The server applies the fixture settings to this Practice round’s in-memory snapshot. Later rounds use the host configuration.
+
+## Vehicle modes across two practices (#110)
+
+Run `cnr_vehicle_modes` as the host on an idle test server. It asks nothing and never presses GO: it starts two runner practices, stops each during preparation, and restores the host settings it changed.
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_vehicle_modes")
+```
+
+The suite keeps its vehicle modes in `settings/cnr_vehicle_modes.playtest.json` and never writes `settings/cnr_vehicle_modes.json`. On the first practice car it reads the gearbox behaviour from a mode capture, switches it to the other one and waits for that value in a capture and in the saved entry. Before the second practice it puts the cars it switched back and reads them back. From the moment the second car is registered it reads that car's own gearbox behaviour and model on every frame until the manager stops placing it, which is when the saved modes are put back. Only the last reading queued before that counts. A capture from the same car and placement must then show the switched behaviour.
+
+The last check, `vehicle mode restore observed`, fails unless this run itself observed all four: the switch, the save, the second car's own behaviour before the restore, and the restored behaviour after it. A second car that already reports the switched behaviour before the restore is recorded as a SKIP on the restore check and fails this last one, because the restore cannot be told from the car's own behaviour. Run it again; with a random car the second practice usually starts from the game's default.
+
+Cleanup addresses the cars the suite switched by their original vehicle object and placement, and leaves any other car you sit in alone. To run the offline checks, run `lua tests/playtest_suites_test.lua`. They include a manager that never restores, a second car of another model that starts at the switched behaviour, a reading answered by another vehicle, and a car replaced under the same ID.
 
 ## Engine handle identity (#110)
 

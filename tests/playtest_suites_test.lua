@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_110_identity", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -477,6 +477,37 @@ for i, stepName in ipairs(allNames) do
   if stepName:find("#73 map change", 1, true) and not firstMap then firstMap = i end
 end
 assert(lastRestore < firstMap, "cnr_all runs the map change last, after the restore")
+do
+  local steps = loadSuite("cnr_vehicle_modes", setmetatable({}, {__index = _G}))
+  local list = names(steps)
+  assert(list[1] == "preflight / connected and idle" and list[#list] == "restore / restore host settings",
+    "cnr_vehicle_modes starts with the preflight and ends with the restore")
+  local own = {}
+  for _, step in ipairs(steps) do
+    assert(not step.ask, "cnr_vehicle_modes runs unattended, without the question " .. step.name)
+    for _, word in ipairs({"paint", "catch", "explo", "evolving", "frozen", " / go"}) do
+      assert(not step.name:lower():find(word, 1, true), "cnr_vehicle_modes has no " .. word .. " step: " .. step.name)
+    end
+    if step.name:find("^#110 vehicle modes") then own[#own + 1] = step.name end
+  end
+  local first, second = "#110 vehicle modes first round", "#110 vehicle modes second round"
+  local expected = {
+    first .. " / watch vehicle modes", first .. " / " .. first .. " settings", first .. " / practice prep",
+    first .. " / drive a nondefault mode", first .. " / vehicle modes saved", first .. " / stop round", first .. " / back to idle after stop",
+    second .. " / start second round from the default mode", second .. " / second practice before the restore",
+    second .. " / vehicle modes kept across rounds", second .. " / stop round", second .. " / back to idle after stop",
+    second .. " / restore saved vehicle modes", second .. " / required mode observations",
+  }
+  assert(table.concat(own, "\n") == table.concat(expected, "\n"), "cnr_vehicle_modes runs the two-round mode steps and nothing else:\n" .. table.concat(own, "\n"))
+  local carSteps = {}
+  for _, name in ipairs(names(loadSuite("cnr_cars", setmetatable({}, {__index = _G})))) do carSteps[name] = true end
+  for _, label in ipairs({"watch vehicle modes", "drive a nondefault mode", "vehicle modes saved"}) do
+    assert(carSteps["#110 cars first round / " .. label], "cnr_cars keeps the shared step " .. label)
+  end
+  for _, label in ipairs({"start second round from the default mode", "second practice before the restore", "vehicle modes kept across rounds", "restore saved vehicle modes"}) do
+    assert(carSteps["#110 cars second round / " .. label], "cnr_cars keeps the shared step " .. label)
+  end
+end
 local libOk, libError = pcall(loadSuite, "cnr_lib", setmetatable({}, {__index = _G}))
 assert(not libOk and tostring(libError):find("library", 1, true), "cnr_lib explains that it is a library")
 
@@ -2073,7 +2104,11 @@ local function gapCtx()
   local ctx = {state = {}, t = 0, notes = {}, checks = {}, passes = {}, fails = {}, skips = {}, said = {}, sent = {}, listeners = {}, started = 0}
   ctx.note = function(text) ctx.notes[#ctx.notes + 1] = text end
   ctx.check = function(name, ok, detail) ctx.checks[#ctx.checks + 1] = {name = name, ok = ok, detail = detail} end
-  ctx.pass = function(name, detail) ctx.passes[#ctx.passes + 1] = name end
+  ctx.passDetails = {}
+  ctx.pass = function(name, detail)
+    ctx.passes[#ctx.passes + 1] = name
+    ctx.passDetails[#ctx.passes] = detail
+  end
   ctx.fail = function(name, why) ctx.fails[#ctx.fails + 1] = tostring(name) .. ": " .. tostring(why) end
   ctx.skip = function(name, why) ctx.skips[#ctx.skips + 1] = tostring(name) .. ": " .. tostring(why) end
   ctx.say = function(text) ctx.said[#ctx.said + 1] = text end
@@ -3848,7 +3883,13 @@ end
 
 local function verdicts(ctx, label)
   local out = {pass = 0, fail = 0, skip = 0, details = {}}
-  for _, name in ipairs(ctx.passes) do if name == label then out.pass = out.pass + 1 end end
+  for index, name in ipairs(ctx.passes) do
+    if name == label then
+      out.pass = out.pass + 1
+      local detail = ctx.passDetails and ctx.passDetails[index]
+      if detail ~= nil then out.details[#out.details + 1] = tostring(detail) end
+    end
+  end
   for _, check in ipairs(ctx.checks) do
     if check.name == label then
       if check.ok then out.pass = out.pass + 1 else out.fail = out.fail + 1 end
@@ -4011,6 +4052,8 @@ do
   local NO_GEARBOX_MODE = {controller = {escConfigKey = "sport"}}
   local REALISTIC_COVET = copyTable(COVET)
   REALISTIC_COVET.controller.grb_bhv = "realistic"
+  local restoreProof = {BASE = "second car read before the restore", REQUIRED = "vehicle mode restore observed",
+    REALISTIC_PICKUP = {controller = {grb_bhv = "realistic", escConfigKey = "comfort"}}}
   local PLAIN = {controller = {rpm = 900}, powertrain = {speed = 3}}
   local SWITCHED = copyTable(COVET)
   SWITCHED.controller.grb_bhv = "realistic"
@@ -4045,7 +4088,7 @@ do
     w.decode = decode
     local function touch(path) w.touched[path] = (w.touched[path] or 0) + 1 end
     local function newCar(id, model, template, traits)
-      local car = {id = id, model = model, state = copyTable(template), traits = traits or {}}
+      local car = {id = id, model = model, state = copyTable(template), traits = traits or {}, commands = {}}
       car.getID = function() return id end
       car.getJBeamFilename = function() return model end
       local function part(name)
@@ -4061,8 +4104,20 @@ do
         }
       end
       car.queueLuaCommand = function(_, text)
+        car.commands[#car.commands + 1] = text
         evalIn(text, {controller = part("controller"), powertrain = part("powertrain"), serialize = carModes.literal, tostring = tostring,
-          obj = {getId = function() return id end, queueGameEngineLua = function(_, ge) evalIn(ge, geEnv, "ge") end}}, "vehicle")
+          string = string, v = {data = {model = car.traits.vmModel or model}},
+          obj = {getId = function() return id end, queueGameEngineLua = function(_, ge)
+            if ge:find("cnrReleaseVehicleReading", 1, true) then
+              car.readings = (car.readings or 0) + 1
+              if car.traits.mute == true or (car.traits.mute and car.readings > car.traits.mute) then return end
+            end
+            evalIn(ge, geEnv, "ge")
+          end}}, "vehicle")
+        if car.traits.throwOnce and text:find("setState", 1, true) then
+          car.traits.throwOnce = nil
+          error("the engine refused the command")
+        end
       end
       return car
     end
@@ -4114,7 +4169,8 @@ do
           end,
           roundCar = function() return w.roundCar end,
           roundPlacement = function() return w.placement end,
-          pending = function() return w.pending end,
+          pending = function() return w.pending or w.placingLeft ~= nil end,
+          placing = not options.noPlacing and function() return w.placingLeft ~= nil end or nil,
         },
         vehicleModes = original,
         ui = function() end,
@@ -4129,42 +4185,83 @@ do
     }, {__index = _G})
     env.arcade.cars.load()
     w.loads, w.touched = {}, {}
-    w.env, w.original = env, original
+    w.env, w.original, w.newCar = env, original, newCar
     w.activeFile = function() return activeFile end
     function w.startRound(spec)
       w.round = w.round + 1
       if not (options.samePlacement and w.round > 1) then w.placements = w.placements + 1 end
       local previous = w.player
-      local car = newCar(spec.id or 11, spec.model or "covet", spec.state or COVET, {deaf = spec.deaf, ignore = spec.ignore})
+      local car = newCar(spec.id or 11, spec.model or "covet", spec.state or COVET,
+        {deaf = spec.deaf, ignore = spec.ignore, mute = spec.mute, vmModel = spec.vmModel, throwOnce = spec.throwOnce})
       local carried = options.carryOver and previous and previous.state.controller and previous.state.controller.grb_bhv
       if carried and car.state.controller and car.state.controller.grb_bhv then car.state.controller.grb_bhv = carried end
       w.cars, w.player = {[car.id] = car}, car
       w.active, w.roundModel, w.roundCar, w.placement = true, car.model, car.id, w.placements
       w.captures, w.sinceCapture, w.pending = spec.captures ~= false, 0, spec.pending == true
-      local restore = not options.restoreDisabled and carModes.restoreCommand(carModes.forModel(state, car.model))
-      if restore then car:queueLuaCommand(restore) end
+      local function restore()
+        local command = not options.restoreDisabled and carModes.restoreCommand(carModes.forModel(state, car.model))
+        w.restores = (w.restores or 0) + (command and 1 or 0)
+        if command then car:queueLuaCommand(command) end
+      end
+      local frames = spec.placingFrames or options.placingFrames or 2
+      if frames > 0 then
+        w.placingLeft, w.restore = frames, restore
+      else
+        w.placingLeft = nil
+        restore()
+      end
     end
     function w.reply(data, id, placement)
       env.arcade.vehicleModes(copyTable(data), id, placement)
     end
     function w.endRound()
-      w.active, w.roundModel, w.roundCar, w.placement = false, nil, nil, nil
+      w.active, w.roundModel, w.roundCar, w.placement, w.placingLeft = false, nil, nil, nil, nil
       if options.noLeftover then w.cars, w.player = {}, nil end
     end
     function w.frame(ctx)
       if options.onFrame then options.onFrame(ctx, w) end
-      if not (w.active and w.captures) then return end
+      if w.placingLeft then
+        w.placingLeft = w.placingLeft - 1
+        if w.placingLeft <= 0 then
+          w.placingLeft = nil
+          w.restore()
+        end
+      end
+      if not (w.active and w.captures) or w.placingLeft then return end
       w.sinceCapture = w.sinceCapture + 0.5
       if w.sinceCapture >= 3 then
         w.sinceCapture = 0
         w.player:queueLuaCommand(carModes.capture(w.placement))
       end
     end
-    local suite = loadSuite("cnr_cars", env)
+    local suite = loadSuite(options.suite or "cnr_cars", env)
     local ctx = gapCtx()
     ctx.state.panel = {phase = "idle", build = {}}
     local function step(name) return gapStep(suite, name) end
     w.step, w.suite = step, suite
+    local send = ctx.send
+    ctx.send = function(channel, payload)
+      send(channel, payload)
+      if channel ~= "cnr_panel" or type(payload) ~= "table" or payload.action ~= "command" then return end
+      if payload.text == "test runner" then
+        local spec = w.round == 0 and (options.first or {}) or (options.second or {})
+        if spec.round ~= false then w.startRound(spec) end
+        ctx.state.panel.phase = "prep"
+      elseif payload.text == "stop" then
+        w.endRound()
+        ctx.state.panel.phase = "idle"
+      end
+    end
+    if options.suite then
+      for _, each in ipairs(suite) do
+        if each.name:find("^#110 vehicle modes") and not each.name:find(" settings$") then
+          if options.before and options.before[each.name] then options.before[each.name](ctx, w) end
+          drive(each, ctx, w.frame)
+        end
+      end
+      suite.cleanup(ctx)
+      return ctx, w
+    end
     drive(step("#110 cars first round / check existing build"), ctx)
     drive(step("#110 cars first round / watch vehicle modes"), ctx)
     w.afterWatch = {player = w.files[FILE], test = w.files[TEST], legacy = w.files[LEGACY], wrapped = env.arcade.vehicleModes ~= original,
@@ -4186,10 +4283,11 @@ do
     drive(step("#110 cars second round / start second round from the default mode"), ctx, w.frame)
     w.beforeSecond = w.player and w.player.state.controller and w.player.state.controller.grb_bhv
     if options.beforeSecond then options.beforeSecond(ctx, w) end
-    local second = options.second or {}
-    if second.round ~= false then w.startRound(second) end
+    drive(step("#110 cars second round / second practice before the restore"), ctx, w.frame)
+    if options.afterBaseline then options.afterBaseline(ctx, w) end
     drive(step("#110 cars second round / " .. KEPT), ctx, w.frame)
     w.endRound()
+    ctx.state.panel.phase = "idle"
     suite.cleanup(ctx, true)
     if not options.skipRestoreStep then
       drive(step("#110 cars second round / restore saved vehicle modes"), ctx)
@@ -4227,6 +4325,12 @@ do
     and written.byModel.pickup == nil, "the first-round entry holds this run's switched mode, not the player's file")
   assert(w.beforeSecond == "arcade", "the car left from the first round is put back to its own behaviour before the second round")
   untouched(w, stale, "a completed run")
+  do
+    local firstRead = only(ctx, restoreProof.BASE, "pass", "the second car read while the manager was still placing it").detail
+    assert(firstRead:find("covet car 11, placement 2: grb_bhv arcade in reading 2 of 2", 1, true), "the reading names the car, placement and behaviour: " .. firstRead)
+    assert(keptDetail:find("its own grb_bhv before the restore was arcade", 1, true), "the pass names the behaviour before the restore: " .. keptDetail)
+    assert(w.restores == 1, "the simulated manager restored exactly once, for the second car")
+  end
 
   ctx, w = modesRun({player = nil})
   only(ctx, SAVED, "pass", "a first capture without a player file")
@@ -4280,7 +4384,7 @@ do
     if world.round == 1 and world.player.state.controller.grb_bhv == "realistic" and not world.replaced then
       world.replaced = true
       world.player:queueLuaCommand(carModes.capture(world.placement))
-      world.startRound({})
+      world.startRound({placingFrames = 0})
       world.restoredAtPlacement = world.player.state.controller.grb_bhv
     end
   end})
@@ -4465,6 +4569,196 @@ do
   assert(reloads == 1 and w.files[FILE] == stale and w.touched[FILE] == nil and w.files[TEST] == nil
     and w.env.arcade.vehicleModes == w.original, "cleanup after an arcade reload leaves the new manager on the player's file")
   noFails(ctx, "cleanup after reload")
+
+  ;(function()
+  local ctx, w
+  local BASE, REQUIRED, REALISTIC_PICKUP = restoreProof.BASE, restoreProof.REQUIRED, restoreProof.REALISTIC_PICKUP
+  ctx, w = modesRun({player = stale, restoreDisabled = true, second = {model = "pickup", id = 12, state = REALISTIC_PICKUP}})
+  assert((w.restores or 0) == 0, "no restore happens in this run")
+  local alreadyThere = only(ctx, BASE, "pass", "another model that starts at the switched behaviour").detail
+  assert(alreadyThere:find("pickup car 12, placement 2: grb_bhv realistic", 1, true), "the reading shows the car's own behaviour: " .. alreadyThere)
+  local same = only(ctx, KEPT, "skip", "another model that starts at the switched behaviour while the restore is disabled").detail
+  assert(same:find("a pickup, already reported realistic before the restore", 1, true), "the skip names the car's own behaviour: " .. same)
+
+  ctx, w = modesRun({player = stale, second = {model = "pickup", id = 12, state = REALISTIC_PICKUP}})
+  only(ctx, KEPT, "skip", "a restore that cannot be told from the second car's own behaviour")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, second = {state = REALISTIC_COVET}})
+  only(ctx, KEPT, "skip", "the same model starting at the switched behaviour while the restore is disabled")
+
+  ctx, w = modesRun({player = stale, second = {placingFrames = 0}})
+  only(ctx, BASE, "skip", "a second car first seen after the restore")
+  only(ctx, KEPT, "skip", "a restore without a reading before it")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, second = {placingFrames = 0, model = "pickup", id = 12, state = REALISTIC_PICKUP}})
+  neverPasses(ctx, KEPT, "a car at the switched behaviour that was never read before the restore")
+
+  ctx, w = modesRun({player = stale, noPlacing = true})
+  only(ctx, BASE, "skip", "a build that cannot tell when a car is still being placed")
+  only(ctx, KEPT, "skip", "a restore on a build without the placing state")
+
+  ctx, w = modesRun({player = stale, second = {mute = true}})
+  only(ctx, BASE, "skip", "readings that are never answered")
+  only(ctx, KEPT, "skip", "a restore after unanswered readings")
+
+  ctx, w = modesRun({player = stale, second = {mute = 1}})
+  local unanswered = only(ctx, BASE, "skip", "a last reading before the restore that is never answered").detail
+  assert(unanswered:find("the last of 2 readings queued before the restore was not answered", 1, true), "the skip counts the readings: " .. unanswered)
+  only(ctx, KEPT, "skip", "a restore after an earlier reading only")
+
+  ctx, w = modesRun({player = stale, second = {state = NO_GEARBOX_MODE}})
+  local missingBefore = only(ctx, KEPT, "skip", "a second car that reports a gearbox behaviour only after the restore").detail
+  assert(missingBefore:find("reported no gearbox behaviour before the restore", 1, true), "the skip names the missing reading: " .. missingBefore)
+
+  ctx, w = modesRun({player = stale, betweenRounds = function(_, world)
+    local other = world.newCar(11, "covet", REALISTIC_COVET)
+    world.cars[11], world.player, world.bystander = other, other, other
+  end, beforeSecond = function(_, world) world.bystanderCommands = #world.bystander.commands end})
+  assert(w.bystanderCommands == 0, "another vehicle that took the switched car's ID between the rounds is left untouched")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, second = {model = "pickup", id = 12, state = REALISTIC_PICKUP, vmModel = "covet"}})
+  local stranger = only(ctx, BASE, "skip", "a reading answered by the vehicle Lua of another model").detail
+  assert(stranger:find("answered by a covet, not by the second car, a pickup", 1, true), "the skip names both models: " .. stranger)
+  only(ctx, KEPT, "skip", "a reading that does not come from the second car")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, afterBaseline = function(_, world)
+    local impostor = world.newCar(11, "covet", REALISTIC_COVET)
+    world.cars[11], world.player = impostor, impostor
+  end})
+  only(ctx, BASE, "pass", "a reading before the second car is replaced")
+  only(ctx, KEPT, "skip", "another vehicle that took the second car's ID after the reading")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, afterBaseline = function(_, world)
+    world.startRound({state = REALISTIC_COVET, placingFrames = 0})
+  end})
+  only(ctx, KEPT, "skip", "a second car placed anew after the reading")
+
+  ctx, w = modesRun({player = stale, restoreDisabled = true, afterBaseline = function(_, world)
+    world.placements = world.placements + 1
+    world.placement = world.placements
+    world.player.state.controller.grb_bhv = "realistic"
+  end})
+  local again = only(ctx, KEPT, "skip", "the same car placed again after the reading").detail
+  assert(again:find("is not the car that was read before the restore", 1, true), "the skip names the new placement: " .. again)
+
+  ctx, w = modesRun({player = stale, stopAfterWatch = true})
+  w.startRound({})
+  local driveStep = w.step("#110 cars first round / drive a nondefault mode")
+  ctx.started = ctx.t
+  driveStep.enter(ctx)
+  local polls = 0
+  while w.player.state.controller.grb_bhv ~= "realistic" do
+    polls = polls + 1
+    assert(polls < 40 and driveStep.poll(ctx) ~= true, "the switch is sent before the step ends")
+    if w.player.state.controller.grb_bhv ~= "realistic" then w.frame(ctx) end
+    ctx.t = ctx.t + 0.5
+  end
+  assert(verdicts(ctx, DRIVEN).pass == 0, "the interruption comes before the switch is observed")
+  w.suite.cleanup(ctx)
+  assert(w.player.state.controller.grb_bhv == "arcade", "a run interrupted between the switch and its capture puts the car back")
+  noFails(ctx, "interrupted switch")
+
+  ctx, w = modesRun({player = stale, stopAfterWatch = true})
+  w.startRound({throwOnce = true})
+  drive(w.step("#110 cars first round / drive a nondefault mode"), ctx, w.frame)
+  assert(#ctx.fails == 1 and ctx.fails[1]:find("refused the command", 1, true) and w.player.state.controller.grb_bhv == "realistic",
+    "the switch reaches the car although the engine call raises")
+  w.suite.cleanup(ctx)
+  assert(w.player.state.controller.grb_bhv == "arcade", "the undo is recorded before the switch is sent, so a failing send is still undone")
+
+  ctx, w = modesRun({player = stale, stopAfterDrive = true})
+  local switched = w.player
+  local bystander = w.newCar(99, "pickup", REALISTIC_PICKUP)
+  w.cars[99], w.player = bystander, bystander
+  w.suite.cleanup(ctx)
+  assert(switched.state.controller.grb_bhv == "arcade", "the car this check switched is put back although the player sits in another car")
+  assert(bystander.state.controller.grb_bhv == "realistic" and #bystander.commands == 0, "an unrelated seated car is left untouched")
+
+  ctx, w = modesRun({player = stale, stopAfterDrive = true})
+  local impostor = w.newCar(11, "covet", REALISTIC_COVET)
+  w.cars[11], w.player = impostor, impostor
+  w.suite.cleanup(ctx)
+  assert(impostor.state.controller.grb_bhv == "realistic" and #impostor.commands == 0, "another vehicle that took the switched car's ID is left untouched")
+
+  ctx, w = modesRun({player = stale, stopAfterDrive = true})
+  local sent = #w.player.commands
+  w.placement = w.placement + 100
+  w.suite.cleanup(ctx)
+  assert(w.player.state.controller.grb_bhv == "realistic" and #w.player.commands == sent,
+    "the same car under a later placement this check never saw is left to the manager")
+
+  ctx, w = modesRun({player = stale, stopAfterDrive = true})
+  w.endRound()
+  w.startRound({id = 13, placingFrames = 0})
+  assert(w.player.state.controller.grb_bhv == "realistic", "a new car takes the switched behaviour from the check's own file")
+  w.player:queueLuaCommand(carModes.capture(w.placement))
+  w.suite.cleanup(ctx)
+  assert(w.player.state.controller.grb_bhv == "arcade", "a car that took the switched behaviour from the check's file is put back as well")
+
+  ctx, w = modesRun({player = stale, betweenRounds = function(_, world)
+    local other = world.newCar(99, "pickup", REALISTIC_PICKUP)
+    world.switched, world.bystander = world.player, other
+    world.cars[99], world.player = other, other
+  end, beforeSecond = function(_, world)
+    world.switchedBefore, world.bystanderCommands = world.switched.state.controller.grb_bhv, #world.bystander.commands
+  end})
+  assert(w.switchedBefore == "arcade", "the car this check switched is put back before the second round although the player sits elsewhere")
+  assert(w.bystanderCommands == 0 and w.bystander.state.controller.grb_bhv == "realistic", "an unrelated seated car is left untouched before the second round")
+  only(ctx, KEPT, "pass", "a restore after the player changed seats between the rounds")
+
+  local FOCUSED = "cnr_vehicle_modes"
+  ctx, w = modesRun({player = stale, suite = FOCUSED})
+  noFails(ctx, "the focused modes suite")
+  only(ctx, DRIVEN, "pass", "the focused suite's switch")
+  only(ctx, SAVED, "pass", "the focused suite's save")
+  only(ctx, BASE, "pass", "the focused suite's reading before the restore")
+  only(ctx, KEPT, "pass", "the focused suite's restore")
+  local observed = only(ctx, REQUIRED, "pass", "the focused suite's required observations").detail
+  assert(observed:find("first car 11 (covet), placement 1: grb_bhv arcade switched to realistic, saved as realistic", 1, true),
+    "the required check reports the first car's actual modes: " .. observed)
+  assert(observed:find("second car 11 (covet), placement 2: arcade in 2 readings before the restore, realistic after it", 1, true),
+    "the required check reports the second car's actual modes: " .. observed)
+  assert(w.round == 2 and w.restores == 1, "the focused suite runs two practices and one restore")
+  untouched(w, stale, "the focused modes suite")
+
+  ctx, w = modesRun({player = stale, suite = FOCUSED, second = {model = "pickup", id = 12, state = PICKUP}})
+  observed = only(ctx, REQUIRED, "pass", "the focused suite with another second model").detail
+  assert(observed:find("second car 12 (pickup), placement 2: arcade in 2 readings before the restore, realistic after it", 1, true),
+    "the required check reports the other model: " .. observed)
+
+  ctx, w = modesRun({player = stale, suite = FOCUSED, restoreDisabled = true})
+  only(ctx, KEPT, "fail", "the focused suite with the restore disabled")
+  observed = only(ctx, REQUIRED, "fail", "required observations with the restore disabled").detail
+  assert(observed:find("not observed in this run: the restored mode on the second car", 1, true), "the failure names what is missing: " .. observed)
+  untouched(w, stale, "the focused suite with the restore disabled")
+
+  ctx, w = modesRun({player = stale, suite = FOCUSED, restoreDisabled = true, second = {model = "pickup", id = 12, state = REALISTIC_PICKUP}})
+  only(ctx, KEPT, "skip", "the focused suite with a second model already at the switched behaviour")
+  only(ctx, REQUIRED, "fail", "a skipped restore check in the focused suite")
+
+  ctx, w = modesRun({player = stale, suite = FOCUSED, first = {state = NO_GEARBOX_MODE}, second = {state = NO_GEARBOX_MODE}})
+  observed = only(ctx, REQUIRED, "fail", "the focused suite on cars without a gearbox behaviour").detail
+  assert(observed:find("the switch on the first car", 1, true), "the failure names the missing switch: " .. observed)
+
+  for _, doctored in ipairs({
+    function(e) e.baseline.mode = "realistic" end,
+    function(e) e.restored.mode = "arcade" end,
+    function(e) e.saved.mode = "arcade" end,
+    function(e) e.baseline.placement = 1 end,
+    function(e) e.baseline.id = 12 end,
+    function(e) e.restored.placement, e.baseline.placement = 1, 1 end,
+    function(e) e.driven.value = "arcade" e.saved.mode = "arcade" e.restored.mode = "arcade" e.baseline.mode = "realistic" end,
+  }) do
+    ctx, w = modesRun({player = stale, suite = FOCUSED, before = {["#110 vehicle modes second round / required mode observations"] = function(c)
+      doctored(c.state.modeEvidence)
+    end}})
+    only(ctx, REQUIRED, "fail", "required observations that contradict each other")
+  end
+
+  ctx, w = modesRun({player = stale, suite = FOCUSED, second = {placingFrames = 0}})
+  observed = only(ctx, REQUIRED, "fail", "the focused suite without a reading before the restore").detail
+  assert(observed:find("the second car's own behaviour before the restore", 1, true), "the failure names the missing reading: " .. observed)
+  end)()
 
   local newer = modesFile({covet = SWITCHED, van = {controller = {escConfigKey = "sport"}}}, SWITCHED)
 
