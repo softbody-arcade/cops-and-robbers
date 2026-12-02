@@ -18,14 +18,16 @@ local function listen(ctx)
     if d.on then s.parked = true else s.unparkedAt = ctx.t end
   end)
   assert(not _G.cnr178Hud, "HUD reader already installed")
-  s.hudToken = tostring({})
-  s.hudReader = function(token, sampledAt, lobby, escaped, crash)
+  s.hudToken = ctx.launch or tostring({})
+  s.hudReader = function(token, sampledAt, lobby, escaped, crash, hud, announce, hidden)
     if token ~= s.hudToken then return end
     s.lastHudAt, s.lobby = sampledAt, lobby
+    s.hud, s.announce, s.hidden = hud, announce, hidden
     s.escaped = s.escaped or escaped
     s.crashVisible = s.crashVisible or crash
   end
   _G.cnr178Hud = s.hudReader
+  copsAndRobbers.ui({action="hello"})
 end
 
 local function readHud(ctx)
@@ -41,8 +43,26 @@ local function readHud(ctx)
       visible(".hud-lobby .status", "You're sitting out")
     const escaped = visible(".hud-result .cnr-hud-title", "ESCAPED")
     const crash = visible(".hud-notices .notice span", %s)
-    window.bngApi.engineLua(%s + [lobby, escaped, crash].join(",") + ") end")
+    window.bngApi.engineLua(%s + [lobby, escaped, crash, visible(".cnr-hud"),
+      visible(".cnr-fit-box .announce"), visible(".hud-tab")].join(",") + ") end")
   })()]], jsonEncode(NOTICE), jsonEncode(prefix)))
+end
+
+local function hudReady(ctx)
+  local s = ctx.state
+  readHud(ctx)
+  if s.hidden and not s.unhid then
+    s.unhid = true
+    copsAndRobbers.ui({action="setting", key="hudHidden", value=false})
+  end
+  return s.lobby and s.hud and s.announce
+end
+
+local function readiness(ctx, detail)
+  local s = ctx.state
+  local msg = string.format("%s UI reply=%s HUD=%s announcements=%s lobby=%s hidden=%s", detail,
+    tostring(s.lastHudAt ~= nil), tostring(s.hud), tostring(s.announce), tostring(s.lobby), tostring(s.hidden))
+  if s.lastDiagnostic ~= msg then ctx.note(msg); s.lastDiagnostic = msg end
 end
 
 -- Compare the installed parts and tuning independently of a regenerated object ID
@@ -76,9 +96,50 @@ local function velocity(car, z)
   car:applyClusterVelocityScaleAdd(car:getRefNodeId(), 0, 0, 0, z)
 end
 
+local function observerCar(s)
+  if s.fixtureId then
+    local fixture = be:getObjectByID(s.fixtureId)
+    if fixture == s.fixture then return fixture end
+    return
+  end
+  local personal = require("copsAndRobbers/spectator").personalCar()
+  if personal then return personal end
+  -- A seated car is absent from personalCar() until BeamMP acknowledges its spawn.
+  local seated = getPlayerVehicle(0)
+  if seated and seated:getJBeamFilename() ~= "unicycle" and not MPVehicleGE.getVehicleByGameID(seated:getID()) then
+    return seated
+  end
+  local car = assert(core_vehicles.spawnNewVehicle("covet", {autoEnterVehicle=false}), "observer fixture spawn failed")
+  s.fixtureId, s.fixture = car:getID(), car
+  return car
+end
+
+local function removeFixture(s)
+  local car = be:getObjectByID(s.fixtureId)
+  if car and car == s.fixture then car:delete(); return true end
+  -- The spectator restores the saved config on a new object. Identical player
+  -- cars can share every visible part, so only delete our tagged copy.
+  for id in pairs(MPVehicleGE.getOwnMap()) do
+    local data = core_vehicle_manager.getVehicleData(tonumber(id))
+    if data and data.config and data.config.cnr178Fixture == s.hudToken then
+      local restored = be:getObjectByID(tonumber(id))
+      if restored then restored:delete(); return true end
+    end
+  end
+end
+
 local function cleanup(ctx)
   local s = ctx.state
   if _G.cnr178Hud == s.hudReader then _G.cnr178Hud = nil end
+  if s.unhid then copsAndRobbers.ui({action="setting", key="hudHidden", value=true}) end
+  if s.fixtureId and not removeFixture(s) and s.parked then
+    core_jobsystem.create(function(job)
+      for _ = 1, 120 do
+        job.sleep(1)
+        if removeFixture(s) then return end
+      end
+    end)
+  end
   if s.practiceRequest then command(ctx, "stop", s.practiceRequest) end
 end
 
@@ -91,11 +152,16 @@ return function(h)
   step("you", "Record the original car", "Reading the bystander's owned car and checking the visible lobby.", 60,
     listen, function(ctx)
       local s = ctx.state
-      readHud(ctx)
-      local car = require("copsAndRobbers/spectator").personalCar()
-      if not car or not MPVehicleGE.isOwn(car:getID()) or not s.lobby then return end
-      local cfg = configuration(car)
-      if not cfg then return end
+      local visible = hudReady(ctx)
+      local car = observerCar(s)
+      local owned = car and MPVehicleGE.isOwn(car:getID())
+      local registered = car and MPVehicleGE.getVehicleByGameID(car:getID()) ~= nil
+      local cfg = owned and registered and configuration(car)
+      readiness(ctx, string.format("car=%s id=%s owned=%s registered=%s config=%s",
+        car and car:getJBeamFilename() or "missing", tostring(car and car:getID()), tostring(owned),
+        tostring(registered), tostring(type(cfg) == "table")))
+      if not cfg or not visible then return end
+      if s.fixtureId then core_vehicle_manager.getVehicleData(s.fixtureId).config.cnr178Fixture = s.hudToken end
       assert(not s.escaped and not s.crashVisible, "previous result or crash notice still visible")
       s.original, s.originalId = deepcopy(cfg), car:getID()
       ctx.signal("original-ready")
@@ -110,7 +176,11 @@ return function(h)
       ctx.send("cnr_panel", {action="snapshot"})
     end, function(ctx)
       local s = ctx.state
-      if not s.panel or not ctx.signaled("you", "original-ready") then return end
+      local visible = hudReady(ctx)
+      local ready = ctx.signaled("you", "original-ready")
+      readiness(ctx, "panel=" .. tostring(s.panel and s.panel.phase) .. " original-ready=" .. tostring(ready))
+      if not s.panel or not ready or not visible then return end
+      assert(not s.escaped and not s.crashVisible, "previous issuer result or crash notice still visible")
       assert(s.panel.phase == "idle", "issuer must start in the idle lobby")
       s.practiceRequest = ctx.launch
       command(ctx, "test runner", s.practiceRequest, "crash-expiry")
@@ -182,7 +252,7 @@ return function(h)
       assert(#s.crashes == 0 and #s.freezes == 0 and #s.ends == 0, "bystander received a Practice effect")
       assert(not s.crashVisible and not s.escaped, "Practice HUD leaked to the bystander")
       if not s.unparkedAt or (s.lastHudAt or 0) < s.unparkedAt + 5 then return end
-      if s.lobby and ownsMatchingCar(s.original) then
+      if s.lobby and s.hud and s.announce and ownsMatchingCar(s.original) then
         ctx.pass(OBSERVER_CHECK)
         return true
       end

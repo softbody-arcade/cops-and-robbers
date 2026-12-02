@@ -145,13 +145,28 @@ do
     be = {getObjectByID=function(_, id) return cars[id] end, queueJS=function() end},
     jsonEncode = function(value) return string.format("%q", value) end,
     deepcopy = function(cfg) return {model=cfg.model, parts={engine=cfg.parts.engine}, vars={}, paints={}} end,
-    require = function() return {personalCar=function() return cars[5] end} end,
+    require = function() return {personalCar=function() return owned[5] and cars[5] end} end,
   }, {__index=_G})
   env._G = env
   local function car(id, engine, isOwn)
     cars[id] = {getID=function() return id end, getJBeamFilename=function() return "pickup" end}
     owned[id], configs[id] = isOwn, {parts={engine=engine}}
   end
+  local hidden = false
+  env.copsAndRobbers = {ui=function(msg)
+    if msg.action == "hello" then return end
+    assert(msg.action == "setting" and msg.key == "hudHidden")
+    hidden = msg.value
+  end}
+  env.getPlayerVehicle = function() return cars[5] end
+  env.MPVehicleGE.getVehicleByGameID = function(id) return owned[id] and {} or nil end
+  local spawned = 0
+  env.core_vehicles = {spawnNewVehicle=function(model, options)
+    assert(model == "covet" and options.autoEnterVehicle == false)
+    spawned = spawned + 1
+    car(12, "fixture", false)
+    return cars[12]
+  end}
   car(5, "original", true)
   local steps = loadSuite("cnr_178_practice_crash", env)
   local original, parking, restored
@@ -161,11 +176,11 @@ do
     if step.name == steps.required.you[1] then restored = step end
   end
   local listeners = {}
-  local c = {role="you", state={}, t=1, signal=function() end, pass=function() end,
+  local c = {role="you", state={}, t=1, note=function() end, signal=function() end, pass=function() end,
     listen=function(event, fn) listeners[event] = fn end}
   original.enter(c)
   local function hud(lobby, escaped, crash)
-    env.cnr178Hud(c.state.hudToken, c.t, lobby, escaped, crash)
+    env.cnr178Hud(c.state.hudToken, c.t, lobby, escaped, crash, true, true)
   end
   hud(true, false, false)
   assert(original.poll(c), "original must be observable before Practice starts")
@@ -205,6 +220,35 @@ do
   assert(issuerCheck.poll(c), "crash and expiry on the first released tick")
   steps.cleanup(c)
   assert(env.cnr178Hud == nil)
+  c.role, c.state = "you", {}
+  original.enter(c)
+  car(5, "pending", false)
+  assert(not original.poll(c) and spawned == 0, "wait for seated car registration")
+  cars[5], cars[9], owned[9] = nil, nil, nil
+  assert(not original.poll(c) and spawned == 1, "spawn once on a fresh observer")
+  assert(not original.poll(c) and spawned == 1, "registration lag must not duplicate fixture")
+  owned[12] = true
+  hidden = true
+  env.cnr178Hud(c.state.hudToken, c.t, false, false, false, true, true, true)
+  assert(not original.poll(c) and hidden == false, "show the collapsed HUD through the settings action")
+  env.cnr178Hud(c.state.hudToken, c.t, true, false, false, true, false, false)
+  assert(not original.poll(c), "a missing announcements app cannot observe leaks")
+  hud(true, false, false)
+  assert(original.poll(c), "registered fixture must become the original")
+  cars[12], owned[12] = nil, nil
+  car(18, "fixture", true)
+  listeners.cnr_parkBystanderCars({on=true})
+  local afterStop
+  env.core_jobsystem = {create=function(fn) afterStop = fn end}
+  steps.cleanup(c)
+  assert(afterStop, "interrupted cleanup waits for unpark")
+  afterStop({sleep=function()
+    car(17, "fixture", true)
+    configs[17] = configs[12]
+    cars[17].delete = function() cars[17] = nil end
+  end})
+  assert(hidden, "restore the original HUD preference")
+  assert(not cars[17] and cars[18], "remove only the marked restored fixture")
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}

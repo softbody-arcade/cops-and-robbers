@@ -8,6 +8,9 @@ end
 local function issuer(server)
   local ge = setmetatable({}, {__index=_G})
   ge._G = ge
+  ge.copsAndRobbers = {ui=function(msg) assertEq(msg.action, "hello") end}
+  ge.be = {queueJS=function() end}
+  ge.jsonEncode = function(value) return string.format("%q", value) end
   local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
   local steps = suite({on=function(_, step) return step end})
   local prepare
@@ -16,7 +19,7 @@ local function issuer(server)
   end
   local listeners = {}
   local ctx = {
-    role="issuer", run="crash-cleanup", launch="extra-client", state={}, t=1,
+    note=function() end, role="issuer", run="crash-cleanup", launch="extra-client", state={}, t=1,
     listen=function(event, fn) listeners[event] = fn end,
     send=function(event, payload) server.call(event, 1, encode(payload)) end,
     signaled=function(role, name) return role == "you" and name == "original-ready" end,
@@ -28,6 +31,8 @@ local function issuer(server)
       local m = server.sent[i]
       if (m.pid == 1 or m.pid == -1) and listeners[m.ev] then listeners[m.ev](decodeJson(m.data)) end
     end
+    assert(not prepare.poll(ctx), "issuer waits for the rendered apps")
+    ge.cnr178Hud(ctx.state.hudToken, ctx.t, true, false, false, true, true)
     assert(prepare.poll(ctx), "suite must send its Practice request from the idle snapshot")
   end
   return start, function() steps.cleanup(ctx) end
