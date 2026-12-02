@@ -96,7 +96,7 @@ function onTab(entry) {
 function mapLabel(id) {
   const names = state.value.mapNames
   const info = names && typeof names === "object" && !Array.isArray(names) ? names[id] : null
-  return mapName(info && typeof info === "object" ? { id, ...info } : { id, pretty: id }, t => $translate.instant(t)) || String(id || "")
+  return mapName(info && typeof info === "object" ? { id, ...info } : { id, pretty: id }, t => $translate?.instant?.(t)) || String(id || "")
 }
 
 const mapItems = computed(() => {

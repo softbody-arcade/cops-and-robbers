@@ -29,3 +29,8 @@ test("nearest sorts stations on different floors at the same XY", function()
   assertEq(r[1].index, 2); assertEq(r[1].meters, 10)
   assertEq(r[2].index, 1); assertEq(r[2].meters, 300)
 end)
+
+test("sub-metre ordering uses 3D distance and exact ties keep input order", function()
+  local r = nearby.nearest({ { x = 50.4, y = 0 }, { x = 0, y = 0, z = 49.8 }, { x = -49.8, y = 0 } }, here, 2)
+  assertEq(r[1].index, 2); assertEq(r[2].index, 3)
+end)

@@ -48,5 +48,6 @@ export function mapName({ id, title, pretty }, translate) {
     const t = translate(title)
     if (t && t !== title && !String(t).startsWith("levels.")) return t
   }
+  if (typeof title === "string" && title && !title.startsWith("levels.")) return title
   return pretty || id
 }
