@@ -25,7 +25,7 @@ local function dae(hidden)
 end
 
 local van, model
-local objects, logs, files, written, reads, events, draws, removed, dirs, unloaded
+local objects, ids, logs, files, written, reads, events, draws, removed, dirs, unloaded
 local FULL, PARTIAL
 local finds, nextId = 0, 0
 local noRegister, failWrite, failRead
@@ -41,7 +41,7 @@ local function newStatic(class)
   function obj:registerObject(name)
     self.name = name
     events[#events + 1] = "register " .. tostring(name)
-    if not noRegister then objects[name] = self end
+    if not noRegister then objects[name], ids[id] = self, self end
   end
   function obj:setPosRot(x, y, z, qx, qy, qz, qw)
     self.posrots[#self.posrots + 1] = { x = x, y = y, z = z, qx = qx, qy = qy, qz = qz, qw = qw }
@@ -50,13 +50,14 @@ local function newStatic(class)
   function obj:delete()
     self.deleted = true
     if self.name and objects[self.name] == self then objects[self.name] = nil end
+    if ids[id] == self then ids[id] = nil end
   end
   return obj
 end
 
 local function load(opts)
   opts = opts or {}
-  objects, logs, written, reads, events, draws, removed, dirs, unloaded = {}, {}, {}, {}, {}, {}, {}, {}, {}
+  objects, ids, logs, written, reads, events, draws, removed, dirs, unloaded = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
   package.loaded["copsAndRobbers/heliModel"] = nil
   model = require("copsAndRobbers/heliModel")
   FULL = dae(model.HIDE)
@@ -74,11 +75,7 @@ local function load(opts)
       finds = finds + 1
       return objects[name]
     end,
-    findObjectById = function(id)
-      for _, obj in pairs(objects) do
-        if obj.getID and obj:getID() == id then return obj end
-      end
-    end,
+    findObjectById = function(id) return ids[id] end,
     MissionGroup = { addObject = function(_, obj) obj.inMission = true end },
   }
   _G.readFile = function(path)
@@ -521,6 +518,104 @@ test("a pending first-use sweep keeps the van another state made once the name w
   assertEq(obj.deleted, nil)
   assertEq(objects[NAME], obj)
   assertEq(a.failed, nil)
+end)
+
+local WARM = NAME .. "_warm"
+
+local function warmHeld()
+  local held = { attempts = 0, occupied = true }
+  local create = _G.createObject
+  _G.createObject = function(class)
+    local obj = create(class)
+    if held.obj then return obj end
+    held.obj = obj
+    local remove = obj.delete
+    function obj:delete()
+      held.attempts = held.attempts + 1
+      if held.occupied then error("scene unloading") end
+      remove(self)
+    end
+    return obj
+  end
+  return held
+end
+
+test("a warm-up object that cannot be deleted is retried by identity about once a second through the flight", function()
+  load()
+  local held = warmHeld()
+  local s = van.new()
+  van.prepare(s)
+  assertEq(held.attempts, 1)
+  assertEq(objects[WARM], held.obj)
+  for i = 0, 24 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+  local flying = objects[NAME]
+  assertEq(created(), 1)
+  assertEq(flying ~= nil and flying ~= held.obj, true)
+  assertEq(held.attempts, 4)
+  assertEq(objects[WARM], held.obj)
+  local logged, message = errors()
+  assertEq(logged, 1)
+  assertEq(message:find("warm-up", 1, true) ~= nil, true, message)
+  held.occupied = false
+  for i = 25, 60 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+  assertEq(held.attempts, 5)
+  assertEq(held.obj.deleted, true)
+  assertEq(objects[WARM], nil)
+  assertEq(objects[NAME], flying)
+  assertEq(flying.deleted, nil)
+  assertEq(created(), 1)
+  assertEq(s.failed, nil)
+  assertEq((errors()), 1)
+end)
+
+test("a pending warm-up delete is kept through a failed van, the round end and the lobby", function()
+  load()
+  local held = warmHeld()
+  local s = van.new()
+  van.prepare(s)
+  noRegister = true
+  for i = 0, 12 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+  noRegister = false
+  assertEq(s.failed, true)
+  assertEq(objects[NAME], nil)
+  assertEq(held.attempts, 3)
+  van.clear(s)
+  assertEq(held.attempts, 3)
+  assertEq(objects[WARM], held.obj)
+  for i = 13, 32 do van.tick(s, nil, i * 0.1, true) end
+  assertEq(held.attempts, 5)
+  assertEq(objects[WARM], held.obj)
+  held.occupied = false
+  for i = 33, 45 do van.tick(s, nil, i * 0.1, true) end
+  assertEq(held.attempts, 6)
+  assertEq(held.obj.deleted, true)
+  assertEq(objects[WARM], nil)
+  local before = created()
+  van.tick(s, flight(0, 0, 100), 4.6, true)
+  assertEq(created(), before + 1)
+  assertEq(objects[NAME] ~= nil, true)
+end)
+
+test("a pending warm-up retry leaves a replacement under the warm-up name alone", function()
+  load()
+  local held = warmHeld()
+  local s = van.new()
+  van.prepare(s)
+  local replacement = newStatic("TSStatic")
+  replacement:registerObject(WARM)
+  for i = 0, 12 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+  van.clear(s)
+  for i = 13, 24 do van.tick(s, nil, i * 0.1, true) end
+  assertEq(held.attempts, 4)
+  assertEq(held.obj.deleted, nil)
+  assertEq(replacement.deleted, nil)
+  assertEq(objects[WARM], replacement)
+  held.occupied = false
+  for i = 25, 60 do van.tick(s, nil, i * 0.1, true) end
+  assertEq(held.attempts, 5)
+  assertEq(held.obj.deleted, true)
+  assertEq(replacement.deleted, nil)
+  assertEq(objects[WARM], replacement)
 end)
 
 local function drawnAt(i, l, s, pos)

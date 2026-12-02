@@ -246,19 +246,31 @@ end
 
 local conditions
 
-local heliState, soundState, vanState
+local heliState, soundState, vanState, heliWorld
 
-local function initHeli(world)
+local function setHeliWorld(world)
+  heliWorld = world
   heli.setWorld(world)
   heliSound.setWorld(world)
   heliVan.setWorld(world)
+end
+
+local function initHeli(world)
+  setHeliWorld(world)
   heliState = heli.new()
   soundState = heliSound.new()
   vanState = heliVan.new()
 end
 
+local function checkHeliWorld()
+  if not heliWorld then return end
+  local m = manager()
+  if not m or m.world ~= heliWorld then setHeliWorld(nil) end
+end
+
 local function setHeli(h)
   if not heliState then return end
+  checkHeliWorld()
   heli.set(heliState, h, clock)
   if type(h) ~= "table" or type(h.phase) ~= "string" then
     hudfeed.heli(nil)
@@ -967,6 +979,7 @@ local coverFailed = false
 
 local function updateHeli(target)
   if not heliState then return end
+  checkHeliWorld()
   if runnerOut and castRayStatic then
     local car = role == "runner" and ownVehicle() or ai.runnerObject()
     if car then
@@ -1142,7 +1155,10 @@ local function ui(msg, changed)
   if action == "setting" then
     if changed then
       hudfeed.settings(prefs)
-      if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
+      if msg.key == "model" and prefs.model and heliState and heliState.phase then
+        checkHeliWorld()
+        heliVan.prepare(vanState)
+      end
     end
   elseif action == "help" then
     hudfeed.help(msg.open == true)

@@ -322,6 +322,7 @@ function M.onExtensionUnloaded()
   for _, name in ipairs(world.pending()) do
     log("E", "arcade", "could not remove scene object: " .. name)
   end
+  world.retire()
   for _, operation in ipairs(apps.pending()) do
     log("E", "arcade", "could not " .. operation.kind .. " layout: " .. operation.layout)
   end

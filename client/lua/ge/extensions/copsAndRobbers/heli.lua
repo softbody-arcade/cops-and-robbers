@@ -490,7 +490,10 @@ function M.lightTick(state, target, night, clock, opts)
       end
     end
   end
-  if not world then return end
+  if not world then
+    forgetLight(state)
+    return
+  end
   if state.failed then
     if leftover(state, clock) then pcall(removeLight, state) end
   else

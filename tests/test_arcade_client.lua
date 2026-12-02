@@ -588,6 +588,108 @@ test("an active game keeps updating after the manager unloads", function()
   assertEq(#errors, 0)
 end)
 
+local PIGEON = { ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>' }
+
+local function heliObjects(env)
+  local names = {}
+  for name in pairs(env.sky.objects) do
+    if name:find("^cnr_heli_") then names[#names + 1] = name end
+  end
+  table.sort(names)
+  return table.concat(names, ",")
+end
+
+local function trackingRound(env)
+  env.fire("cnr_roundSetup", {
+    role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "running", sky = { time = "night" }, heli = { phase = "arriving", seconds = 60, seed = 17 },
+  })
+  env.tick(2, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(0.25, 0.25)
+end
+
+local function recordStaleEffects(env)
+  local seen = { errors = {}, made = {}, files = {} }
+  _G.log = function(level, source, message)
+    if level == "E" then seen.errors[#seen.errors + 1] = source .. ": " .. tostring(message) end
+  end
+  local create, write = createObject, writeFile
+  _G.createObject = function(class)
+    local obj = create(class)
+    seen.made[#seen.made + 1] = obj
+    return obj
+  end
+  _G.writeFile = function(path, data)
+    seen.files[#seen.files + 1] = path
+    return write(path, data)
+  end
+  function seen.helicopter()
+    local names = {}
+    for _, obj in ipairs(seen.made) do
+      local name = env.sky.peekName(obj)
+      if name and name:find("^cnr_heli_") then names[#names + 1] = name end
+    end
+    for _, path in ipairs(seen.files) do
+      if path:find("pigeon_heli_", 1, true) then names[#names + 1] = path end
+    end
+    return table.concat(names, ",")
+  end
+  return seen
+end
+
+test("a game surviving the manager unload during a tracking round recreates no helicopter effect", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  trackingRound(env)
+  assertEq(heliObjects(env), "cnr_heli_light,cnr_heli_sound,cnr_heli_van")
+  surviveManagerUnload(env)
+  assertEq(heliObjects(env), "")
+  local seen = recordStaleEffects(env)
+  env.tick(3, 0.25)
+  env.fire("cnr_heli", { phase = "searching", seconds = 100, seed = 17 })
+  env.tick(3, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(3, 0.25)
+  assertEq(seen.helicopter(), "")
+  assertEq(heliObjects(env), "")
+  assertEq(table.concat(seen.errors, "\n"), "")
+end)
+
+test("a game surviving the manager unload in the lobby starts no helicopter effect in a later round", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  surviveManagerUnload(env)
+  local seen = recordStaleEffects(env)
+  trackingRound(env)
+  env.tick(3, 0.25)
+  assertEq(seen.helicopter(), "")
+  assertEq(heliObjects(env), "")
+  assertEq(table.concat(seen.errors, "\n"), "")
+end)
+
+test("the world service of an unloaded manager makes nothing new and still removes what it holds", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  local world = env.manager.world
+  local kept = assert(world.createObject("TSStatic", "cnr_probe_kept", function() end))
+  local remove = kept.delete
+  kept.delete = function() end
+  surviveManagerUnload(env)
+  assertEq(scenetree.findObject("cnr_probe_kept"), kept)
+  local seen = recordStaleEffects(env)
+  local obj, err = world.createObject("TSStatic", "cnr_probe", function() end)
+  assertEq(obj, nil)
+  assertEq(err, "world service is unloaded")
+  assertEq(world.warmObject("TSStatic", "cnr_probe_warm", function() end), nil)
+  assertEq(world.writeFile("/temp/cnr/probe.txt", "x", { mkdir = "/temp/cnr" }), false)
+  local car = env.addObject(410)
+  world.setVehicle(car, "probe", "probe.on()", "probe.off()")
+  assertEq(#car.commands, 0)
+  assertEq(#seen.made, 0)
+  assertEq(#seen.files, 0)
+  kept.delete = remove
+  assertEq(world.removeObject(kept), true)
+  assertEq(scenetree.findObject("cnr_probe_kept"), nil)
+end)
+
 test("a surviving game unlocks inputs and resets the board when it unloads", function()
   local env = bootClient()
   setupRound(env)

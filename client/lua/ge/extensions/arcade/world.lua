@@ -1,6 +1,8 @@
 local M = {}
 local objects, unresolved, vehicles, files = {}, {}, {}, {}
 local pendingNames = {}
+local retired = false
+local RETIRED = "world service is unloaded"
 
 local function deleteObject(obj)
   return pcall(function() obj:delete() end)
@@ -79,6 +81,7 @@ end
 
 function M.createObject(class, name, setup, opts)
   opts = opts or {}
+  if retired then return nil, RETIRED end
   local allocated, original = pcall(createObject, class)
   if not allocated then return nil, original end
   if not original then return nil, "no " .. class end
@@ -105,10 +108,11 @@ function M.createObject(class, name, setup, opts)
 end
 
 function M.warmObject(class, name, setup)
+  if retired then return end
   local ok, obj = pcall(createObject, class)
   if not ok or not obj then return end
   pcall(register, obj, name, setup)
-  removeUnresolved({ obj = obj, name = name, class = class })
+  if not removeUnresolved({ obj = obj, name = name, class = class }) then return obj end
 end
 
 local function removeNamed(name)
@@ -168,6 +172,7 @@ function M.removeObject(handleOrName)
 end
 
 function M.setVehicle(car, key, command, undo)
+  if retired then return end
   local id = car:getID()
   car:queueLuaCommand(command)
   local entry = vehicles[id]
@@ -270,6 +275,7 @@ end
 
 function M.writeFile(path, text, opts)
   opts = opts or {}
+  if retired then return false end
   local dir, name = path:match("^(.*)/([^/]+)$")
   if not dir or path:find("\\", 1, true) or (opts.dir ~= nil and opts.dir ~= dir) or (opts.mkdir ~= nil and opts.mkdir ~= dir) then
     return false
@@ -316,6 +322,10 @@ function M.leave()
 end
 
 M.reset = M.leave
+
+function M.retire()
+  retired = true
+end
 
 function M.pending()
   local names = {}

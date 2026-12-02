@@ -1,10 +1,10 @@
 local model = require("copsAndRobbers/heliModel")
 
 local M = {}
-local world, swept, warmSwept
+local world, swept, warmSwept, warmPending, warmId, warmAt
 
 function M.setWorld(service)
-  world, swept, warmSwept = service, false, false
+  world, swept, warmSwept, warmPending, warmId, warmAt = service, false, false, nil, nil, nil
 end
 
 M.NAME = "cnr_heli_van"
@@ -91,12 +91,30 @@ local function removeWarm()
 end
 
 local function warm(path)
-  if not removeWarm() then return end
-  world.warmObject("TSStatic", WARM_NAME, function(obj)
+  if warmPending or not removeWarm() then return end
+  warmPending = world.warmObject("TSStatic", WARM_NAME, function(obj)
     obj:setField("shapeName", 0, path)
     obj:setField("collisionType", 0, "None")
     obj:setField("decalType", 0, "None")
   end)
+  if not warmPending then return end
+  local ok, id = pcall(function() return warmPending:getID() end)
+  warmId = ok and id ~= 0 and id or nil
+  log("E", "cnr_heli", "helicopter warm-up object could not be removed")
+end
+
+local function warmGone()
+  if scenetree.findObject(WARM_NAME) == warmPending then return world.removeObject(warmPending) end
+  if warmId and scenetree.findObjectById(warmId) == warmPending then return world.removeObject(warmPending) end
+  return true
+end
+
+local function retryWarm(clock)
+  if not warmPending then return end
+  if warmAt and clock >= warmAt and clock - warmAt < M.LEFTOVER_INTERVAL then return end
+  warmAt = clock
+  local ok, gone = pcall(warmGone)
+  if ok and gone then warmPending, warmId, warmAt = nil, nil, nil end
 end
 
 function M.prepare(s)
@@ -259,6 +277,7 @@ function M.tick(s, f, clock, night, camPos)
   clock = clock or 0
   local dt = s.clock and math.min(M.MAX_STEP, math.max(0, clock - s.clock)) or 0
   s.clock = clock
+  retryWarm(clock)
   if s.failed then
     pcall(leftover, s, clock)
     return

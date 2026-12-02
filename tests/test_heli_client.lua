@@ -3918,6 +3918,88 @@ for _, time in ipairs({ "night", "noon" }) do
   end)
 end
 
+test("a warm-up object that cannot be deleted is retried during the flight and after the round ends", function()
+  local env = bootClient({
+    gameFiles = {
+      ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>',
+    },
+  })
+  local attempts, occupied, warm = 0, true, nil
+  local create = createObject
+  _G.createObject = function(class)
+    local obj = create(class)
+    local remove = obj.delete
+    obj.delete = function(self)
+      if env.sky.peekName(obj) ~= "cnr_heli_van_warm" then return remove(self) end
+      attempts, warm = attempts + 1, obj
+      if occupied then error("scene unloading") end
+      remove(self)
+    end
+    return obj
+  end
+  env.fire("cnr_roundSetup", {
+    role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "running", sky = { time = "night" }, heli = { phase = "arriving", seconds = 60, seed = 17 },
+  })
+  assertEq(attempts, 1)
+  assertEq(env.sky.objects.cnr_heli_van_warm, warm)
+  env.tick(2, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(2, 0.25)
+  local van = assert(env.sky.objects.cnr_heli_van, "no flying van")
+  local flying = attempts
+  assertEq(flying >= 4 and flying <= 6, true, tostring(flying))
+  assertEq(env.sky.objects.cnr_heli_van_warm, warm)
+  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Me", survivedSeconds = 30, runnerId = 1 })
+  assertEq(env.sky.objects.cnr_heli_van, nil)
+  assertEq(scenetree.findObjectById(van:getID()), nil)
+  env.tick(3, 0.25)
+  assertEq(attempts >= flying + 2 and attempts <= flying + 4, true, tostring(attempts))
+  assertEq(env.sky.objects.cnr_heli_van_warm, warm)
+  occupied = false
+  env.tick(1.25, 0.25)
+  assertEq(env.sky.objects.cnr_heli_van_warm, nil)
+  assertEq(scenetree.findObjectById(warm:getID()), nil)
+  local settled = attempts
+  env.tick(3, 0.25)
+  assertEq(attempts, settled)
+end)
+
+test("a pending warm-up object the registry reset has removed is forgotten without touching it", function()
+  local env = bootClient({
+    gameFiles = {
+      ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>',
+    },
+  })
+  local attempts, occupied = 0, true
+  local create = createObject
+  _G.createObject = function(class)
+    local obj = create(class)
+    local remove = obj.delete
+    obj.delete = function(self)
+      if env.sky.peekName(obj) ~= "cnr_heli_van_warm" then return remove(self) end
+      attempts = attempts + 1
+      if occupied then error("scene unloading") end
+      remove(self)
+    end
+    return obj
+  end
+  env.fire("cnr_roundSetup", {
+    role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "running", sky = { time = "night" }, heli = { phase = "tracking", seconds = 100, seed = 17 },
+  })
+  env.tick(0.5, 0.25)
+  assert(env.sky.objects.cnr_heli_van_warm, "warm-up object is not pending")
+  occupied = false
+  arcade.world.reset()
+  assertEq(env.sky.objects.cnr_heli_van_warm, nil)
+  local settled, touches = attempts, env.sky.deadTouches
+  env.tick(3, 0.25)
+  assertEq(attempts, settled)
+  assertEq(env.sky.deadTouches, touches)
+  assert(env.sky.objects.cnr_heli_van, "the van did not come back after the reset")
+end)
+
 local function staleLight()
   local stale = createObject("SpotLight")
   stale:registerObject(LIGHT)
