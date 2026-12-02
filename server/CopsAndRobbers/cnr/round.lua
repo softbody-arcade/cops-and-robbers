@@ -87,8 +87,9 @@ function Round:clear()
   self.resetTrackers = {}
   self.crashDetectors = {}
   self.penalties = {}
-  self.freeResetUntil = nil
+  self.freeResetCop = nil
   self.prevCars = {}
+  self.prevCrashCars = {}
   self.departedCopSight = {}
   self.returnedCopSight = {}
   self.teleportAnnounced = {}
@@ -441,15 +442,16 @@ function Round:tick(now, cars, stations, traffic)
         local untilTime = self.penalties[pid]
         if untilTime and now >= untilTime then
           self.penalties[pid] = nil
+          if self.freeResetCop == pid then self.freeResetCop = nil end
           fx[#fx + 1] = { kind = "penaltyEnd", pid = pid }
-        elseif not untilTime and self.crashDetectors[pid] and self.crashDetectors[pid]:update(now, cars[pid])
+        elseif not untilTime and self.cfg.crashPenaltySeconds > 0 and self.crashDetectors[pid] and self.crashDetectors[pid]:update(now, cars[pid])
           and nearRunner(cars[pid], runnerCar, self.cfg) then
-          local fault, nearest = crash.atFault(self.prevCars[pid], self:otherCars(pid))
+          local fault, nearest = crash.atFault(self.prevCrashCars[pid], self:otherCars(pid))
           if fault then
             local seconds = self.cfg.crashPenaltySeconds
             local cause = nearest and nearest.traffic and "traffic" or nil
             self.penalties[pid] = now + seconds
-            if pid ~= self.runnerId and nearest and nearest == self.prevCars[self.runnerId] then self.freeResetUntil = now + seconds end
+            if nearest and nearest == self.prevCrashCars[self.runnerId] then self.freeResetCop = pid end
             if self.resetTrackers[pid] then self.resetTrackers[pid]:block(now + seconds) end
             fx[#fx + 1] = { kind = "penalty", pid = pid, seconds = seconds, name = self.players[pid], cause = cause }
             self:note(now, "penalty", self.players[pid], seconds, cause)
@@ -486,7 +488,7 @@ function Round:tick(now, cars, stations, traffic)
     if tracker and (self.state == "running" or pid == self.runnerId) then
       local role = pid == self.runnerId and "runner" or "cop"
       local beingCaught = role == "runner" and progress > 0
-      local freeReset = role == "runner" and self.freeResetUntil ~= nil and now < self.freeResetUntil
+      local freeReset = role == "runner" and self.freeResetCop ~= nil
       local allowed, hint = tracker:update(now, cars[pid], { role = role, runnerPos = runnerPos, stations = stations, beingCaught = beingCaught, freeReset = freeReset })
       local p = math.floor(progress * 100 + 1e-9) / 100
       local last = self.lastState[pid]
@@ -514,6 +516,7 @@ function Round:tick(now, cars, stations, traffic)
   end
   self.lastTickAt = now
   self.prevCars = cars
+  self.prevCrashCars = copy(cars)
   self.prevTraffic = traffic
   local limit = self.cfg.roundTimeLimitSeconds
   if caught then
@@ -546,7 +549,7 @@ end
 
 function Round:otherCars(pid)
   local list = {}
-  for other, car in pairs(self.prevCars) do
+  for other, car in pairs(self.prevCrashCars) do
     if other ~= pid then list[#list + 1] = car end
   end
   for _, car in ipairs(self.prevTraffic or {}) do list[#list + 1] = car end
@@ -575,7 +578,13 @@ function Round:aiSightReport(now, issuerPid, aiId, seen)
   sight.report(self.sight, aiId, seen, now)
 end
 
-function Round:forgetVehicleSight(id)
+function Round:forgetCrashSamples(id)
+  self.prevCrashCars[id] = nil
+  if self.crashDetectors[id] then self.crashDetectors[id]:reset() end
+end
+
+function Round:vehicleChanged(id)
+  self:forgetCrashSamples(id)
   if id == self.runnerId then
     for pid in pairs(self.players) do sight.forget(self.sight, pid) end
     self.lastGroundObservers = {}
@@ -681,7 +690,9 @@ function Round:removeCop(pid)
   self.players[pid] = nil
   self.resetTrackers[pid] = nil
   self.crashDetectors[pid] = nil
+  self.prevCrashCars[pid] = nil
   self.penalties[pid] = nil
+  if self.freeResetCop == pid then self.freeResetCop = nil end
   self.lastState[pid] = nil
 end
 
@@ -717,11 +728,9 @@ function Round:vehicleReset(now, pid)
   local tracker = self.resetTrackers[pid]
   if (self.state ~= "headstart" and self.state ~= "running") or not tracker then return {} end
   self.lastState[pid] = nil
-  if tracker:consume(now) then
-    if pid == self.runnerId then self.freeResetUntil = nil end
-    if self.crashDetectors[pid] then self.crashDetectors[pid]:reset() end
-    return {}
-  end
+  self:forgetCrashSamples(pid)
+  if pid == self.runnerId then self.freeResetCop = nil end
+  if tracker:consume(now) then return {} end
   self:note(now, "illegalReset", self.players[pid])
   return { { kind = "broadcast", msg = string.format("%s reset illegally", self.players[pid] or tostring(pid)), tone = "warn" } }
 end
@@ -762,7 +771,7 @@ for _, name in ipairs({ "start", "vehiclePicked", "go", "tick", "playerJoined", 
     issuer = issuer or (self.test and self.issuerId)
     if issuer then
       for _, e in ipairs(fx) do
-        if e.pid == nil and e.to == nil then e.to = issuer end
+        if e.pid == nil or e.kind == "penalty" or e.kind == "penaltyEnd" then e.to = e.to or issuer end
       end
     end
     return fx

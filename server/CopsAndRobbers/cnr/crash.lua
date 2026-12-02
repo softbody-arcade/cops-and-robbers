@@ -17,13 +17,16 @@ function M.atFault(selfCar, others)
     end
   end
   if not nearest then return true, nil end
-  if nearestDist < 1e-6 then return true, nearest end
+  if nearestDist < 1e-6 then return true, nil end
   local dx = (nearest.pos.x - selfCar.pos.x) / nearestDist
   local dy = (nearest.pos.y - selfCar.pos.y) / nearestDist
   local dz = (nearest.pos.z - selfCar.pos.z) / nearestDist
   local selfToward = selfCar.vel.x * dx + selfCar.vel.y * dy + selfCar.vel.z * dz
   local otherToward = -(nearest.vel.x * dx + nearest.vel.y * dy + nearest.vel.z * dz)
-  return selfToward >= otherToward, nearest
+  -- Keep the fault verdict for a car recoiling from an impact. Only credit
+  -- the neighbor as the contact when the gap was actually closing.
+  local closing = selfToward + otherToward > 0
+  return selfToward >= otherToward, closing and nearest or nil
 end
 
 function M.new(cfg)
@@ -49,7 +52,9 @@ function Detector:update(now, car)
   end
   kept[#kept + 1] = { t = now, speed = speed }
   self.history = kept
-  if maxSpeed - speed >= self.cfg.crashSpeedLossKmh then
+  -- Allow for rounding when both sampled speeds are converted from m/s.
+  local loss = maxSpeed - speed
+  if loss > 0 and loss + maxSpeed * 2^-51 >= self.cfg.crashSpeedLossKmh then
     self:reset()
     return true
   end

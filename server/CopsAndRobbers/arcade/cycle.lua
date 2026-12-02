@@ -72,6 +72,8 @@ function M.new(services, manifest)
     if not ok or type(msg) ~= "table" or type(msg.action) ~= "string" then return end
     if msg.action == "open" then
       ctx.panel:push(pid)
+    elseif msg.action == "snapshot" then
+      ctx.messages.send(pid, "cnr_panelState", self:dispatch("panelState"))
     elseif msg.action == "close" then
       transport:close(pid)
     elseif msg.action == "settings" then
