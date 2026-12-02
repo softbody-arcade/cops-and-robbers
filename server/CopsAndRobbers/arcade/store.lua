@@ -147,7 +147,7 @@ local function writeConditional(path, content, expected, archive)
   end
 
   local stagedVerified = not windows
-  local moveAttempted, firstPublicationAttempted = false, false
+  local moveAttempted, publicationAttempted = false, false
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
       if not moveAttempted then
@@ -165,6 +165,9 @@ local function writeConditional(path, content, expected, archive)
     if not recoveryCall or not restored then
       return nil, tostring(err) .. "; recovery incomplete (" .. tostring(restoreErr or restored)
         .. "); " .. recoveryMessage(path, staged, held, stagedVerified)
+    end
+    if publicationAttempted then
+      return nil, tostring(err) .. "; " .. recoveryMessage(path, staged, held, stagedVerified)
     end
     if not stagedVerified then
       if recoveryEntry(staged) then return nil, tostring(err) .. "; " .. recoveryMessage(path, staged, held) end
@@ -209,19 +212,16 @@ local function writeConditional(path, content, expected, archive)
       if source then return os.rename(staged, path) end
       -- A first save has no displaced original. Keep its verified stage until
       -- the primary passes readback, so an uncertain save blocks later writes.
-      firstPublicationAttempted = true
+      publicationAttempted = true
       return windowsStationFile(nil, path, content)
     end
     local function copyPrimary(from, to)
-      firstPublicationAttempted = not source
+      publicationAttempted = true
       return stationHost.copyExclusive(from, to)
     end
     return publishConditional(path, staged, expected ~= false and held, content, copyPrimary)
   end)
   if not called or not published then
-    if firstPublicationAttempted then
-      return nil, tostring(err or published) .. "; " .. recoveryMessage(path, staged, held, true)
-    end
     return abort(err or published)
   end
 

@@ -2052,34 +2052,39 @@ if package.config:sub(1, 1) ~= "\\" then
 end
 
 if package.config:sub(1,1) ~= string.char(92) then
-  for _, interrupted in ipairs({false,true}) do
-    test("a moved first colour file retains staging when helper interruption is " .. tostring(interrupted), function()
-    local env = boot()
-    local path = env.dir .. "data/colors.json"
-    local copy = env.stationHost.copyExclusive
-    env.stationHost.copyExclusive = function(from,to,modeSource)
-      local ok, err, partial = copy(from,to,modeSource)
-      if ok and to == path then
-        assert(os.rename(path,path .. ".host-moved"))
-        if interrupted then return nil, "helper exited 137", false end
-      end
-      return ok, err, partial
+  for _, existing in ipairs({false,true}) do
+    for _, interrupted in ipairs({false,true}) do
+      test("a moved " .. (existing and "replacement" or "first") .. " colour file retains staging when helper interruption is " .. tostring(interrupted), function()
+        local env = existing and bootWithColors() or boot()
+        local path = env.dir .. "data/colors.json"
+        local copy = env.stationHost.copyExclusive
+        env.stationHost.copyExclusive = function(from,to,modeSource)
+          local ok, err, partial = copy(from,to,modeSource)
+          if ok and to == path then
+            assert(os.rename(path,path .. ".host-moved"))
+            if interrupted then return nil, "helper exited 137", false end
+          end
+          return ok, err, partial
+        end
+        env.call("cnr_color",1,'{"hex":"#f80"}')
+        local mine = decodeJson(sentTo(env,"cnr_myColor",1))
+        local staged = readFileAt(path .. ".station-save")
+        local held = readFileAt(path .. ".station-save-original")
+        local moved = readFileAt(path .. ".host-moved")
+        env.stationHost.copyExclusive = copy
+        env.call("cnr_color",1,'{"hex":"#abc"}')
+        local retry = decodeJson(sentTo(env,"cnr_myColor",1))
+        local primary = readFileAt(path)
+        env.cleanup()
+        assertEq(mine.error,"Could not save colors.json")
+        assertEq(held,nil)
+        if existing then assertEq(mine.hex, "#112233") end
+        assertEq(staged,moved)
+        assertEq(decodeJson(staged)["name:Reinder"],"#ff8800")
+        assertEq(retry.error,"Could not save colors.json")
+        assertEq(primary,existing and mixedColors or nil)
+      end)
     end
-    env.call("cnr_color",1,'{"hex":"#f80"}')
-    local mine = decodeJson(sentTo(env,"cnr_myColor",1))
-    local staged = readFileAt(path .. ".station-save")
-    local moved = readFileAt(path .. ".host-moved")
-    env.stationHost.copyExclusive = copy
-    env.call("cnr_color",1,'{"hex":"#abc"}')
-    local retry = decodeJson(sentTo(env,"cnr_myColor",1))
-    local primary = readFileAt(path)
-    env.cleanup()
-    assertEq(mine.error,"Could not save colors.json")
-    assertEq(staged,moved)
-    assertEq(decodeJson(staged)["name:Reinder"],"#ff8800")
-    assertEq(retry.error,"Could not save colors.json")
-    assertEq(primary,nil)
-  end)
   end
 end
 
