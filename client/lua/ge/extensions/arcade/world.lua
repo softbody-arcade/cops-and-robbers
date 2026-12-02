@@ -10,61 +10,64 @@ local function findByName(name)
   return pcall(function() return scenetree.findObject(name) end)
 end
 
-local function findById(id)
-  return pcall(function() return scenetree.findObjectById(id) end)
+local function objectId(obj)
+  return pcall(function() return obj:getID() end)
 end
 
-local function lookupUnresolved(entry)
-  if not entry.name then return true, nil end
-  return findByName(entry.name)
+local function matchesEntry(entry, obj)
+  return obj ~= nil and (obj == entry.obj or obj == entry.registered)
 end
 
-local function same(a, b)
-  local ok, equal = pcall(function() return a == b end)
-  return not ok or equal
-end
-
-local function isUnresolvedObject(entry, obj)
-  return same(obj, entry.obj) or (obj ~= nil and same(obj, entry.registered))
+local function findOwned(entry, checkName)
+  local named
+  if checkName and entry.name then
+    named = scenetree.findObject(entry.name)
+    if matchesEntry(entry, named) then return true, named end
+  end
+  return entry.id ~= nil and matchesEntry(entry, scenetree.findObjectById(entry.id)), named
 end
 
 local function removeUnresolved(entry)
-  if entry.deleted then
-    local checked, obj = lookupUnresolved(entry)
-    if not checked then return false, nil, obj end
-    if not isUnresolvedObject(entry, obj) then
+  if unresolved[entry.obj] and (entry.deleteReturned or entry.id) then
+    local checked, alive, named = pcall(findOwned, entry, true)
+    if not checked then return false, nil, alive end
+    if not alive then
       unresolved[entry.obj] = nil
-      return true, obj
+      return true, named
     end
   end
 
+  if not entry.id then
+    local ok, id = objectId(entry.obj)
+    if (not ok or not id or id == 0) and entry.registered and not rawequal(entry.registered, entry.obj) then
+      ok, id = objectId(entry.registered)
+    end
+    if ok and id ~= 0 then entry.id = id end
+  end
   local deleted, deleteErr = deleteObject(entry.obj)
-  entry.deleted = deleted
-  local checked, obj = lookupUnresolved(entry)
-  local gone = entry.deleted and checked and not isUnresolvedObject(entry, obj)
+  entry.deleteReturned = deleted
+  local checked, alive, named = pcall(findOwned, entry, true)
+  local gone = deleted and checked and not alive
   unresolved[entry.obj] = not gone and entry or nil
-  if not checked then return false, nil, obj end
+  if not checked then return false, nil, alive end
   if not deleted then return false, nil, deleteErr end
-  return gone, obj
+  return gone, named
 end
 
-local function removeRecorded(id, entry)
-  local checked, obj = findById(id)
-  if checked and not same(obj, entry.obj) then
-    objects[id] = nil
+local function removeRecorded(entry)
+  local checked, alive = pcall(findOwned, entry)
+  local deleted, deleteErr = true, nil
+  if checked and alive then
+    deleted, deleteErr = deleteObject(entry.obj)
+    checked, alive = pcall(findOwned, entry)
+  end
+  if deleted and checked and not alive then
+    objects[entry.obj] = nil
     return true
   end
-  local deleted, deleteErr
-  if checked then
-    deleted, deleteErr = deleteObject(entry.obj)
-    checked, obj = findById(id)
-    if deleted and checked and not same(obj, entry.obj) then
-      objects[id] = nil
-      return true
-    end
-  end
   entry.pending = true
-  if not checked then return false, obj end
+  objects[entry.obj] = entry
+  if not checked then return false, alive end
   return false, deleteErr
 end
 
@@ -91,7 +94,8 @@ function M.createObject(class, name, setup, opts)
         error(opts.checkMessage or "object did not register", 0)
       end
       scenetree.MissionGroup:addObject(obj)
-      objects[obj:getID()] = { obj = obj, name = name, class = class }
+      local id = assert(obj:getID(), "missing object id")
+      objects[obj] = { obj = obj, id = id, name = name, class = class }
     end)
   end
   if ok then return obj end
@@ -108,9 +112,9 @@ function M.warmObject(class, name, setup)
 end
 
 local function removeNamed(name)
-  for id, entry in pairs(objects) do
+  for _, entry in pairs(objects) do
     if entry.name == name then
-      local gone, err = removeRecorded(id, entry)
+      local gone, err = removeRecorded(entry)
       if not gone then return false, err end
     end
   end
@@ -133,32 +137,30 @@ local function removeNamed(name)
   return gone and not remaining, err
 end
 
+local function entryForHandle(registry, handle)
+  if registry[handle] then return registry[handle] end
+  for _, entry in pairs(registry) do
+    local compared, matches = pcall(matchesEntry, entry, handle)
+    if compared and matches then return entry end
+  end
+end
+
 function M.removeObject(handleOrName)
   if type(handleOrName) == "string" then return removeNamed(handleOrName) end
   if not handleOrName then return true end
 
-  local pending = unresolved[handleOrName]
+  local pending = entryForHandle(unresolved, handleOrName)
   if pending then
     local gone, _, err = removeUnresolved(pending)
     return gone, err
   end
-  for id, entry in pairs(objects) do
-    if entry.obj == handleOrName then return removeRecorded(id, entry) end
-  end
+  local recorded = entryForHandle(objects, handleOrName)
+  if recorded then return removeRecorded(recorded) end
 
-  local ok, id = pcall(function() return handleOrName:getID() end)
+  local ok, id = objectId(handleOrName)
   if ok and id == nil then return true end
   if ok and id ~= 0 then
-    local recorded = objects[id]
-    if recorded then
-      local checked, obj = findById(id)
-      if not checked then return false, obj end
-      if obj ~= handleOrName then return true end
-    end
-    local entry = { obj = handleOrName }
-    local gone, err = removeRecorded(id, entry)
-    if not gone then objects[id] = entry end
-    return gone, err
+    return removeRecorded({ obj = handleOrName, id = id })
   end
   local named, name = pcall(function() return handleOrName:getName() end)
   local gone, _, err = removeUnresolved({ obj = handleOrName, name = named and name or nil })
@@ -220,39 +222,48 @@ end
 local function fileEntry(dir, pattern, glob)
   local folder = files[dir]
   if not folder then
-    folder = { patterns = {}, provisional = {} }
+    folder = { patterns = {}, provisional = {}, revision = 0 }
     files[dir] = folder
   end
-  local entry = folder.patterns[pattern]
-  if not entry then
-    entry = { globs = {} }
-    folder.patterns[pattern] = entry
+  local globs = folder.patterns[pattern]
+  if not globs then
+    globs = {}
+    folder.patterns[pattern] = globs
   end
-  entry.globs[glob] = true
+  local entry = globs[glob]
+  if not entry then
+    entry = {}
+    globs[glob] = entry
+  end
   return folder, entry
 end
 
-local function keepCurrent(folder, entry, pattern, keep)
-  entry.keep = keep
-  for name in pairs(folder.provisional) do
-    if name:find(pattern) then folder.provisional[name] = nil end
-  end
+local function nextRevision(folder)
+  folder.revision = folder.revision + 1
+  return folder.revision
 end
 
 local function isKept(folder, name)
   if folder.provisional[name] then return true end
-  for _, entry in pairs(folder.patterns) do
-    if entry.keep == name then return true end
+  for _, globs in pairs(folder.patterns) do
+    for _, entry in pairs(globs) do
+      if entry.keep == name then return true end
+    end
   end
   return false
 end
 
 local function sweep(dir, glob, pattern, folder)
   if not (FS and FS.findFiles and FS.removeFile) then return end
+  local entry = folder.patterns[pattern][glob]
   for _, path in ipairs(FS:findFiles(dir .. "/", glob, 0, true, false) or {}) do
     local parent, name = path:match("^(.*)/([^/]+)$")
-    if parent == dir and not path:find("\\", 1, true) and name:find(pattern) and not isKept(folder, name) then
-      FS:removeFile(path)
+    if parent == dir and not path:find("\\", 1, true) and name:find(pattern) then
+      local provisional = folder.provisional[name]
+      if provisional and entry.revision and provisional < entry.revision then
+        folder.provisional[name] = nil
+      end
+      if not isKept(folder, name) then FS:removeFile(path) end
     end
   end
 end
@@ -276,21 +287,21 @@ function M.writeFile(path, text, opts)
   local pattern = opts.pattern or "^" .. name:gsub("(%W)", "%%%1") .. "$"
   local folder, entry = fileEntry(dir, pattern, opts.pattern and "*" or name)
   if opts.pattern then
-    if opts.keep then keepCurrent(folder, entry, pattern, name) end
+    if opts.keep then entry.keep, entry.revision = name, nextRevision(folder) end
   else
-    folder.provisional[name] = opts.keep or nil
+    folder.provisional[name] = opts.keep and nextRevision(folder) or nil
   end
   return true
 end
 
 function M.sweepFiles(dir, glob, pattern, keep)
   local folder, entry = fileEntry(dir, pattern, glob)
-  if keep then keepCurrent(folder, entry, pattern, keep) end
+  if keep then entry.keep, entry.revision = keep, nextRevision(folder) end
   pcall(sweep, dir, glob, pattern, folder)
 end
 
 function M.leave()
-  for id, entry in pairs(objects) do removeRecorded(id, entry) end
+  for _, entry in pairs(objects) do removeRecorded(entry) end
   for _, entry in pairs(unresolved) do removeUnresolved(entry) end
   for name in pairs(pendingNames) do removeNamed(name) end
   for id, entry in pairs(vehicles) do
@@ -298,8 +309,8 @@ function M.leave()
     vehicles[id] = nil
   end
   for dir, folder in pairs(files) do
-    for pattern, entry in pairs(folder.patterns) do
-      for glob in pairs(entry.globs) do pcall(sweep, dir, glob, pattern, folder) end
+    for pattern, globs in pairs(folder.patterns) do
+      for glob in pairs(globs) do pcall(sweep, dir, glob, pattern, folder) end
     end
   end
 end
