@@ -2,6 +2,7 @@ local hud = require("copsAndRobbers/hud")
 local sky = require("arcade/sky")
 local groundingWeather = require("copsAndRobbers/groundingWeather")
 local apps = require("copsAndRobbers/apps")
+local game = require("copsAndRobbers/game")
 local units = require("arcade/units")
 
 local M = {}
@@ -211,9 +212,12 @@ local function push(clock, info)
       forecast.heli = "(helicopter returns)"
     end
   end
+  local parts = info.infoParts
+  local sighting = info.lastSighting
+  if sighting then parts = game.directionTo(sighting.pos, "Runner seen") end
   guihooks.trigger("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
-    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = info.infoParts, infoSeenAt = info.infoSeenAt, units = units.read(), infoTag = info.infoTag,
+    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = parts, infoSeenAt = sighting and sighting.at, units = units.read(), infoTag = info.infoTag,
     timer = info.timer, flash = flash, prep = prep, events = events, resetFlashUntil = resetFlashUntil,
     change = change, applying = applying, releaseAt = releaseAt, heli = heli, forecast = forecast,
     result = result, rules = rules, lobby = lobby, color = color, settings = prefs, warnings = M.warnings(), apps = appsOpen, helpOpen = helpOpen,

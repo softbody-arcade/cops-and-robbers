@@ -797,6 +797,45 @@ test("a last-seen route point shows its age, counting up without a new ping", fu
   assertEq(env.hud().status.info.age, "2 min ago")
 end)
 
+test("one lost sighting follows the cop, survives losing the car and expires with the role", function()
+  for _, nextRole in ipairs({ "runner", "spectator" }) do
+    local env = bootClient()
+    env.fire("cnr_mode", {})
+    copInChase(env)
+    env.veh.pos = vec3(0, 0, 0)
+    env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
+    local function expect(seconds, distance, bearing, age)
+      env.tick(seconds)
+      local info = env.hud().status.info
+      assertEq(info.dist, distance); assertEq(info.after, bearing); assertEq(info.age, age)
+    end
+    expect(0.2, "640 m", "N", "0 s ago")
+    env.objects[300].pos = vec3(1000, 1000, 0)
+    expect(2, "640 m", "N", "2 s ago")
+    env.veh.pos = vec3(0, 700, 0)
+    expect(2, "60 m", "S", "4 s ago")
+    local getCar = getPlayerVehicle
+    _G.getPlayerVehicle = function() return nil end
+    env.tick(2)
+    assertEq(env.hud().status.info, nil)
+    _G.getPlayerVehicle = getCar
+    expect(2, "60 m", "S", "8 s ago")
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    if nextRole == "runner" then
+      local setup = copy(SETUP)
+      setup.role, setup.phase = "runner", "running"
+      env.fire("cnr_roundSetup", setup)
+    else
+      env.fire("cnr_spectate", { phase = "running" })
+    end
+    env.tick(0.2)
+    local hud = env.hud()
+    assertEq(hud.status and hud.status.info, nil)
+    if nextRole == "runner" then assertEq(hud.status.role, "runner")
+    else assertEq(type(hud.spectate), "table") end
+  end
+end)
+
 test("a live route point and an ended round show no age", function()
   local env = bootClient()
   copInChase(env)
@@ -2041,6 +2080,17 @@ test("station list gives the nearest three and whether one can be removed", func
   assertEq(s.count, 0); assertEq(#s.nearest, 0); assertEq(s.canRemove, false)
   env.fire("cnr_stationList", {})
   assertEq(env.lastTrigger("CnRStations").count, 0)
+end)
+
+test("a station just outside the inclusive 3D removal radius still displays 50 m", function()
+  local env = bootClient()
+  env.veh.pos = vec3(0, 0, 0)
+  for _, z in ipairs({ 50, 50.4 }) do
+    env.fire("cnr_stationList", { stations = { { x = 0, y = 0, z = z } } })
+    local response = env.lastTrigger("CnRStations")
+    assertEq(response.nearest[1].meters, 50)
+    assertEq(response.canRemove, z == 50)
+  end
 end)
 
 test("station list without a car of your own has nothing nearby", function()

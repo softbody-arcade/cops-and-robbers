@@ -53,7 +53,7 @@ local penaltyActive = false
 local statusActive = false
 local chaseStart
 local infoParts
-local infoSeenAt
+local lastSighting
 local pendingPlacement
 local personalCarId
 local parkingBystander, nextCarCleanup, pendingAISetup, drivingPractice
@@ -157,7 +157,7 @@ end
 local function startStatus()
   statusActive = true
   chaseStart = clock
-  infoParts, infoTag, infoSeenAt = nil, nil, nil
+  infoParts, infoTag, lastSighting = nil, nil, nil
 end
 
 local function watchCenter()
@@ -303,6 +303,7 @@ local function onRoundSetup(data)
   routeDrawn = false
   active = true
   role = d.role
+  lastSighting = nil
   runnerId = d.runnerId
   runnerShown = d.runnerShown ~= false
   hidingBuiltAt = -math.huge
@@ -551,9 +552,10 @@ end
 
 local function onLastSeen(data)
   local d = jsonDecode(data) or {}
+  if not active or role ~= "cop" then return end
   local never, always = prefs.route == "never", prefs.route == "always"
   infoTag = d.live and "LIVE" or nil
-  infoSeenAt = nil
+  lastSighting = nil
   if never and routeDrawn then
     game.clearRoute()
     routeDrawn = false
@@ -564,22 +566,21 @@ local function onLastSeen(data)
       game.clearRoute()
       routeDrawn = false
     end
-    infoTag, infoParts, infoSeenAt = "IN SIGHT", nil, nil
+    infoTag, infoParts = "IN SIGHT", nil
     return
   end
   if inSight then infoTag = "IN SIGHT" end
+  infoParts = nil
   if not d.pos then return end
   local target = vec3(d.pos.x, d.pos.y, d.pos.z)
   if not never and core_groundMarkers then
     pcall(core_groundMarkers.setPath, target)
     routeDrawn = true
   end
-  local veh = ownVehicle()
-  if veh then
-    local here = veh:getPosition()
-    local meters = math.floor(here:distance(target) + 0.5)
-    infoParts = { before = d.live and "Runner" or "Runner seen", meters = meters, after = game.compass(here, target) }
-    infoSeenAt = not d.live and clock or nil
+  if d.live then
+    infoParts = game.directionTo(target, "Runner")
+  else
+    lastSighting = { pos = target, at = clock }
   end
 end
 
@@ -687,7 +688,7 @@ local function endRound(leaving)
   statusActive = false
   infoParts = nil
   infoTag = nil
-  infoSeenAt = nil
+  lastSighting = nil
   spotted, nearestParts = nil, nil
   runnerId = nil
   evolving = false
@@ -790,7 +791,7 @@ local function onStationList(data)
   local result = {}
   for i, n in ipairs(near) do result[i] = { meters = n.meters } end
   guihooks.trigger("CnRStations", {
-    map = d.map, count = #list, nearest = result, canRemove = result[1] ~= nil and result[1].meters <= 50,
+    map = d.map, count = #list, nearest = result, canRemove = near[1] ~= nil and near[1].distanceSquared <= 50 * 50,
   })
 end
 
@@ -1097,7 +1098,7 @@ local function onUpdate(dtReal, dtSim)
   if active or spectating then inputs.enforceEditLock() end
   hudfeed.update(clock, {
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
-    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, infoSeenAt = infoSeenAt, infoTag = infoTag,
+    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, lastSighting = lastSighting, infoTag = infoTag,
     timer = timerEnd and { label = timerLabel, endsAt = timerEnd } or nil,
     spectate = spectating and { name = spectator.watchedName(ai.nameOf) } or nil,
     heliOn = heliOn,
