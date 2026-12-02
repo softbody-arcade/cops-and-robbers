@@ -92,7 +92,7 @@ local function windowsStationFile(source, destination, content)
   return true
 end
 
-local function publishConditional(path, staged, held, content)
+local function publishConditional(path, staged, held, content, copyPrimary)
   local workspace = staged .. "-publish"
   if FS.Exists(workspace) then return nil, "pending station file: " .. workspace end
   if not stationHost.claimDirectory(workspace) then return nil, "could not claim " .. workspace end
@@ -103,14 +103,16 @@ local function publishConditional(path, staged, held, content)
     owned = copied or partial
     if not copied then return nil, copyErr end
     if store.read(candidate) ~= content then return nil, "staged station data changed" end
-    return store.copyVerified(candidate, path, content, stationHost.copyExclusive)
+    return store.copyVerified(candidate, path, content, copyPrimary)
   end)
-  if owned then
-    local removed, removeErr = os.remove(candidate)
-    if not removed then return nil, removeErr end
-  end
-  local cleared, clearErr = os.remove(workspace)
-  if not cleared then return nil, clearErr end
+  local cleaned, cleared, clearErr = pcall(function()
+    if owned then
+      local removed, removeErr = os.remove(candidate)
+      if not removed then return nil, removeErr end
+    end
+    return os.remove(workspace)
+  end)
+  if not cleaned or not cleared then return called and published, tostring(clearErr or cleared) end
   if not called or not published then return nil, tostring(err or published) end
   return true
 end
@@ -145,7 +147,7 @@ local function writeConditional(path, content, expected, archive)
   end
 
   local stagedVerified = not windows
-  local moveAttempted = false
+  local moveAttempted, firstPublicationAttempted = false, false
   local function abort(err)
     local recoveryCall, restored, restoreErr = pcall(function()
       if not moveAttempted then
@@ -203,22 +205,54 @@ local function writeConditional(path, content, expected, archive)
       if not copied then return nil, archiveErr end
       if store.read(held) ~= expected then return nil, "station file changed during backup" end
     end
-    if windows then return os.rename(staged, path) end
-    return publishConditional(path, staged, expected ~= false and held, content)
+    if windows then
+      if source then return os.rename(staged, path) end
+      -- A first save has no displaced original. Keep its verified stage until
+      -- the primary passes readback, so an uncertain save blocks later writes.
+      firstPublicationAttempted = true
+      return windowsStationFile(nil, path, content)
+    end
+    local function copyPrimary(from, to)
+      firstPublicationAttempted = not source
+      return stationHost.copyExclusive(from, to)
+    end
+    return publishConditional(path, staged, expected ~= false and held, content, copyPrimary)
   end)
-  if not called or not published then return abort(err or published) end
+  if not called or not published then
+    if firstPublicationAttempted then
+      return nil, tostring(err or published) .. "; " .. recoveryMessage(path, staged, held, true)
+    end
+    return abort(err or published)
+  end
 
+  local function recoveryError(reason, confirmed)
+    return nil, tostring(reason) .. "; " .. recoveryMessage(path, staged, held, stagedVerified), confirmed
+  end
+  local function verificationError(file, wanted, mismatch)
+    local inspected, bytes, readErr = pcall(store.read, file)
+    if not inspected then return tostring(bytes) end
+    if bytes ~= wanted then return readErr or mismatch end
+  end
+  if windows then
+    local problem = verificationError(path, content, "published file differs from the intended bytes")
+    if problem then return recoveryError(problem) end
+  end
+  if source then
+    local problem = verificationError(held, expected, "displaced station file changed during replacement")
+    if problem then return recoveryError(problem) end
+  end
+
+  if err then return recoveryError(err, true) end
   local cleaned, ok, cleanErr = pcall(function()
-    if expected ~= false then
-      if store.read(held) ~= expected then return nil, "displaced station file changed during replacement" end
+    if source then
       local removed, err = os.remove(held)
       if not removed then return nil, err end
     end
-    if windows then return true end
+    if windows and source then return true end
     return os.remove(staged)
   end)
   if not cleaned or not ok then
-    return nil, tostring(cleanErr or ok) .. "; " .. recoveryMessage(path, staged, held, stagedVerified)
+    return recoveryError(cleanErr or ok, true)
   end
   return true
 end
@@ -283,11 +317,11 @@ function store.write(path, content, expected, archive)
 end
 
 function store.writeJson(path, value, expected, archive)
-  local ok, saved, err = pcall(function()
+  local ok, saved, err, published = pcall(function()
     return store.write(path, Util.JsonPrettify(Util.JsonEncode(value)), expected, archive)
   end)
   if not ok then return nil, tostring(saved) end
-  return saved, err
+  return saved, err, published
 end
 
 local function readBackup(path)
