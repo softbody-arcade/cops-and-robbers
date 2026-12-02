@@ -165,13 +165,121 @@ test("the crash fixture refuses client-supplied host settings", function()
   server.cleanup()
 end)
 
+test("the one-tick crash waits for BeamMP movement before GO when local and published speeds diverge", function()
+  local server = serverBoot.boot()
+  local start = issuer(server)
+  start()
+  server.call("cnr_vehiclePicked", 1, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
+  server.call("cnr_myVehicle", 1, '{"vid":0}')
+  server.vehicles[1][1] = "AI cop 1"
+  server.call("cnr_aiVehicles", 1, '{"ai":[{"id":-10,"vid":1,"instance":1}]}')
+  local function tick()
+    server.clock = server.clock + 0.25
+    server.call("cnr_tick")
+  end
+  local sent = 0
+  local function transmit(data, gameId)
+    sent = sent + 1
+    if gameId == 7 then server.vidPositions["1-1"] = {pos={50,0,0}, vel=decodeJson(data).vel} end
+  end
+  local ge = setmetatable({positionGE={sendVehiclePosRot=transmit}, jsonDecode=decodeJson}, {__index=_G})
+  ge._G = ge
+  ge.MPGameNetwork = {launcherConnected=function() return true end}
+  ge.MPVehicleGE = {isOwn=function(id) return id == 7 end, getServerVehicleID=function() return "1-1" end}
+  local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
+  local captured, release, targetSpeed
+  local cop = {getID=function() return 7 end, getRefNodeId=function() return 0 end,
+    applyClusterVelocityScaleAdd=function(_, _, _, _, _, z) targetSpeed=z end,
+    getVelocity=function() return {z=22} end}
+  ge.require = function() return {objects=function() return {{id=-10, reported=true, obj=cop}} end} end
+  local ctx = {role="issuer", t=0, state={practiceRequest="extra-client", requestedPrep=true,
+    panel={phase="prep", can={go=true}}, ends={}}, signaled=function() return true end,
+    listen=function(event, fn) assertEq(event,"cnr_release"); release=fn end, note=function() end,
+    send=function(event, payload) assertEq(event,"cnr_panel"); captured=payload end}
+  local steps = suite({on=function(_,step) return step end})
+  local step
+  for _, candidate in ipairs(steps) do
+    if candidate.name == "Crash AI cop 1 on expiry" then step = candidate end
+  end
+  assert(step, "missing crash step")
+  step.enter(ctx)
+  step.poll(ctx)
+  for i=1,10 do
+    ctx.t=i / 10
+    ge.positionGE.sendVehiclePosRot('{"vel":[0,0,22]}',8)
+    ge.positionGE.sendVehiclePosRot('{"vel":[0,0,1]}',7)
+    step.poll(ctx)
+  end
+  assertEq(captured,nil,"local speed and another car's packets cannot arm GO")
+  for i=11,20 do
+    ctx.t=i / 10
+    ge.positionGE.sendVehiclePosRot('{"vel":[0,0,22]}',7)
+    step.poll(ctx)
+  end
+  assert(not server.logHas("Crash fixture sample"), "no prep diagnostics")
+  assertEq(sent,30,"forward every original position packet")
+  panel(server,1,captured)
+  local rawPosition, copReads = MP.GetPositionRaw, 0
+  MP.GetPositionRaw = function(pid, vid)
+    if pid == 1 and vid == 1 then copReads = copReads + 1 end
+    return rawPosition(pid, vid)
+  end
+  tick()
+  local releaseData = decodeJson(assert(server.lastSent("cnr_release")).data)
+  assert(server.logHas("Crash fixture sample: release tick=" .. releaseData.practiceTick .. " AI cop 1 speed=79.2 km/h"))
+  release(releaseData)
+  assertEq(targetSpeed,0,"stop on the release callback")
+  ge.positionGE.sendVehiclePosRot('{"vel":[0,0,0]}',7)
+  tick()
+  local freeze = decodeJson(assert(server.lastSent("cnr_penalty")).data)
+  local result = decodeJson(assert(server.lastSent("cnr_roundEnd")).data)
+  assertEq(freeze.aiId,-10)
+  assertEq(freeze.practiceTick,releaseData.practiceTick+1)
+  assertEq(result.practiceTick,freeze.practiceTick)
+  assert(server.logHas("Crash fixture sample: first post-release tick=" .. freeze.practiceTick .. " AI cop 1 speed=0.0 km/h"))
+  assertEq(result.reason,"escaped")
+  assertEq(copReads,2,"read the cop once per detector tick, including diagnostics")
+  steps.cleanup(ctx)
+  assertEq(ge.positionGE.sendVehiclePosRot,transmit,"restore normal BeamMP sender")
+  server.cleanup()
+end)
+
+test("missing crash-fixture samples are explicit and ordinary Practice emits no sample diagnostics", function()
+  for _, tagged in ipairs({true,false}) do
+    local server = serverBoot.boot({config=encode({runnerCountdownSeconds=0, headStartSeconds=0})})
+    if tagged then
+      local start = issuer(server)
+      start()
+    else
+      server.panel(1, "test runner")
+    end
+    server.call("cnr_vehiclePicked", 1, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
+    server.go()
+    for _=1,3 do
+      server.clock = server.clock + 0.25
+      server.call("cnr_tick")
+    end
+    local lines = {}
+    for _, line in ipairs(server.logs) do
+      if line:find("Crash fixture sample",1,true) then lines[#lines+1] = line end
+    end
+    assert(server.lastSent("cnr_release"), "both Practices must reach release")
+    assertEq(#lines,tagged and 2 or 0)
+    if tagged then
+      assert(lines[1]:find("release tick=1 AI cop 1 speed=missing",1,true))
+      assert(lines[2]:find("first post-release tick=2 AI cop 1 speed=missing",1,true))
+    end
+    server.cleanup()
+  end
+end)
+
 test("the crash suite's delayed GO cannot release a replacement normal round", function()
   local server = serverBoot.boot()
   local start, stop = issuer(server)
   start()
   local suite = dofile("probes/playtest/suites/cnr_178_practice_crash.lua")
   local captured
-  local ctx = {role="issuer", t=1, state={practiceRequest="extra-client", movingSince=0,
+  local ctx = {role="issuer", t=1, note=function() end, state={practiceRequest="extra-client", movingSince=0, lastPacketAt=1, packetSpeed=22,
     cop={getRefNodeId=function() return 0 end, applyClusterVelocityScaleAdd=function() end,
       getVelocity=function() return {z=22} end}}, signaled=function() return true end,
     send=function(event, payload) assertEq(event,"cnr_panel"); captured=payload end}

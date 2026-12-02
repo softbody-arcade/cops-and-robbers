@@ -1414,7 +1414,22 @@ function M.new(ctx)
     local runner = positions[current.runnerId]
     local startPos = current.startGrid and current.startGrid[1] and current.startGrid[1].pos
     ctx.conditions:tickLightning(current.sky, runner and runner.pos, startPos, current.test and current.issuerId or -1)
-    game:applyEffects(current:tick(tickAt, positions, game.stations, ctx.traffic:cars()))
+    -- Round:tick clears the round on expiry. Remember whether the previous
+    -- detector sample was the release, then log the same positions tick used.
+    local afterRelease = self.crashFixtureTick and current.releasedAt and current.lastTickAt == current.releasedAt
+    local effects = current:tick(tickAt, positions, game.stations, ctx.traffic:cars())
+    if self.crashFixtureTick then
+      local phase = afterRelease and "first post-release"
+      for _, effect in ipairs(effects) do
+        if effect.kind == "release" then phase = "release"; break end
+      end
+      if phase then
+        local cop = positions[round.AI_FIRST]
+        local speed = cop and string.format("%.1f km/h", vec.speedKmh(cop.vel)) or "missing"
+        log(string.format("Crash fixture sample: %s tick=%d AI cop 1 speed=%s", phase, self.crashFixtureTick, speed))
+      end
+    end
+    game:applyEffects(effects)
   end
 
   return game
