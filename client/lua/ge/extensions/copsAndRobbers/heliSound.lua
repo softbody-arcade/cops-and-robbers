@@ -51,13 +51,17 @@ local function remove()
   swept = true
 end
 
-local function removeLeftover(s)
+local function tryRemove(s)
   local ok, err = pcall(remove)
-  s.cleanupPending = not ok
   if not ok and not s.failed and not s.cleanupLogged then
     s.cleanupLogged = true
     log("E", "cnr_heli", "helicopter sound cleanup failed: " .. tostring(err))
   end
+  return ok
+end
+
+local function removeLeftover(s)
+  s.cleanupPending = not tryRemove(s)
 end
 
 local function leftover(s, clock)
@@ -65,6 +69,13 @@ local function leftover(s, clock)
   if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return end
   s.leftoverAt = clock
   removeLeftover(s)
+end
+
+local function sweepStale(s, clock)
+  local at = s.leftoverAt
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
+  s.leftoverAt = clock
+  return tryRemove(s)
 end
 
 local function create(p)
@@ -139,8 +150,8 @@ local function step(s, pos, level, clock, dt, camPos, castRay)
   local obj
   if swept then
     obj = scenetree.findObject(M.NAME)
-  else
-    remove()
+  elseif not sweepStale(s, clock) then
+    return
   end
   if obj then
     obj:setPosition(p)

@@ -455,6 +455,74 @@ test("a failing call removes it and logs once; clear deletes it and resets", fun
   assertEq(#logs, before + 1)
 end)
 
+local function staleVan()
+  local stale = plant()
+  local held = { attempts = 0, occupied = true, obj = stale }
+  local remove = stale.delete
+  function stale:delete()
+    held.attempts = held.attempts + 1
+    if held.occupied then error("scene unloading") end
+    remove(self)
+  end
+  return held
+end
+
+local function errors()
+  local n, last = 0, nil
+  for _, l in ipairs(logs) do
+    if l.level == "E" then n, last = n + 1, l.msg end
+  end
+  return n, last
+end
+
+for _, first in ipairs({ "flying", "idle" }) do
+  test("a stale van that cannot be deleted on a first " .. first .. " tick is retried about once a second and the van flies in the same round", function()
+    load()
+    local held = staleVan()
+    local s = van.new()
+    if first == "idle" then van.tick(s, nil, 0, true) end
+    for i = first == "idle" and 1 or 0, 24 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+    assertEq(held.attempts, 3)
+    assertEq(created(), 0)
+    assertEq(objects[NAME], held.obj)
+    assertEq(#held.obj.posrots, 0)
+    assertEq(s.failed, nil)
+    local logged, message = errors()
+    assertEq(logged, 1)
+    assertEq(message:find("scene unloading", 1, true) ~= nil, true, message)
+    held.occupied = false
+    for i = 25, 40 do van.tick(s, flight(0, 0, 100), i * 0.1, true) end
+    assertEq(held.obj.deleted, true)
+    assertEq(held.attempts, 4)
+    assertEq(created(), 1)
+    local obj = objects[NAME]
+    assertEq(obj ~= nil and obj ~= held.obj, true)
+    assertEq(obj.deleted, nil)
+    assertEq(#obj.posrots, 11)
+    assertEq(s.failed, nil)
+    assertEq((errors()), 1)
+  end)
+end
+
+test("a pending first-use sweep keeps the van another state made once the name was free", function()
+  load()
+  local held = staleVan()
+  local a, b = van.new(), van.new()
+  van.tick(a, flight(0, 0, 100), 0, true)
+  assertEq(held.attempts, 1)
+  held.occupied = false
+  van.tick(b, flight(0, 0, 100), 0.1, true)
+  assertEq(held.obj.deleted, true)
+  assertEq(created(), 1)
+  local obj = objects[NAME]
+  for i = 2, 30 do van.tick(a, flight(0, 0, 100), i * 0.1, true) end
+  assertEq(held.attempts, 2)
+  assertEq(created(), 1)
+  assertEq(obj.deleted, nil)
+  assertEq(objects[NAME], obj)
+  assertEq(a.failed, nil)
+end)
+
 local function drawnAt(i, l, s, pos)
   local x, y, z = model.place(s.pose, pos, l.x, l.y, l.z)
   local d = draws[i]

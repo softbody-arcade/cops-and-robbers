@@ -174,13 +174,24 @@ local function lightError(state, msg)
   log("E", "cnr_heli", msg)
 end
 
+local function sweepStale(state, clock)
+  local at = state.leftoverAt
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
+  state.leftoverAt = clock
+  local ok, err = pcall(removeLight, state)
+  if not ok and not state.sweepLogged then
+    state.sweepLogged = true
+    log("E", "cnr_heli", "searchlight cleanup failed: " .. tostring(err))
+  end
+  return ok
+end
+
 local function setUpLight(obj)
   for _, f in ipairs(FIELDS) do obj:setField(f[1], 0, tostring(f[2])) end
   pcall(applyField, obj, "flareType", M.FLARE_TYPE)
 end
 
 local function createLight(state)
-  if not swept then removeLight(state) end
   local checkMessage = "searchlight did not register"
   local obj, err = world.createObject("SpotLight", M.LIGHT_NAME, setUpLight, { checkMessage = checkMessage })
   if not obj then
@@ -432,13 +443,14 @@ end
 
 local function tickLight(state, target, phase, last, night, clock, opts)
   if state.light and not scenetree.findObject(M.LIGHT_NAME) then forgetLight(state) end
+  local clean = swept or state.light ~= nil or sweepStale(state, clock)
   if not target then
     if leftover(state, clock) then removeLight(state) end
     return
   end
   local car = target:getPosition()
   local f = state.flight
-  local desired = isUp(phase) and night and f ~= nil
+  local desired = clean and isUp(phase) and night and f ~= nil
   if phase ~= last and not (isUp(phase) and isUp(last)) then
     if isUp(phase) and (last == "arriving" or flyingAway(last)) then
       if desired then startApproach(state, clock) end
@@ -459,7 +471,7 @@ local function tickLight(state, target, phase, last, night, clock, opts)
       startFadeIn(state, clock)
     end
   end
-  if f then f.daylight = isUp(phase) and not night end
+  if f then f.daylight = isUp(phase) and not (clean and night) end
   if state.light and not (state.flight and advance(state, car, clock)) then removeLight(state) end
   if state.light then beamTick(state, clock, opts) end
 end
@@ -509,7 +521,7 @@ function M.clear(state)
   state.flightLogged = nil
   state.aimSwitch, state.aimRetarget, state.sweepZ, state.sweepRayAt, state.sweepRayFor = nil, nil, nil, nil, nil
   state.sweepRayJump = nil
-  state.lightLogged = nil
+  state.lightLogged, state.sweepLogged = nil, nil
   M.resetCover(state)
 end
 

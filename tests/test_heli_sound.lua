@@ -565,4 +565,60 @@ test("clear deletes it at once and resets", function()
   assertEq(#logs, logged + 1)
 end)
 
+local function staleEmitter()
+  local stale = newEmitter("SFXEmitter")
+  stale:registerObject(NAME)
+  local held = { attempts = 0, occupied = true, obj = stale }
+  local remove = stale.delete
+  function stale:delete()
+    held.attempts = held.attempts + 1
+    if held.occupied then error("scene unloading") end
+    remove(self)
+  end
+  return held
+end
+
+test("a stale emitter that cannot be deleted at first use is retried about once a second and the rotor plays in the same round", function()
+  load()
+  local held = staleEmitter()
+  local s = sound.new()
+  run(s, 0, 45, P, 1)
+  assertEq(held.attempts, 3)
+  assertEq(#made, 0)
+  assertEq(objects[NAME], held.obj)
+  assertEq(s.failed, nil)
+  assertEq(#logs, 1)
+  assertEq(logs[1].level, "E")
+  assertEq(logs[1].msg:find("scene unloading", 1, true) ~= nil, true, logs[1].msg)
+  held.occupied = false
+  run(s, 46, 110, P, 1)
+  assertEq(held.obj.deleted, true)
+  assertEq(held.attempts, 4)
+  assertEq(#made, 1)
+  assertEq(objects[NAME], made[1])
+  assertEq(made[1].playing, true)
+  assertEq(made[1].deleted, nil)
+  assertEq(written(made[1]), 1)
+  assertEq(s.failed, nil)
+  assertEq(#logs, 1)
+end)
+
+test("a pending first-use sweep keeps the emitter another state made once the name was free", function()
+  load()
+  local held = staleEmitter()
+  local a, b = sound.new(), sound.new()
+  sound.tick(a, P, 1, 0)
+  assertEq(held.attempts, 1)
+  held.occupied = false
+  sound.tick(b, P, 1, STEP)
+  assertEq(held.obj.deleted, true)
+  assertEq(#made, 1)
+  run(a, 2, 60, P, 1)
+  assertEq(held.attempts, 2)
+  assertEq(#made, 1)
+  assertEq(made[1].deleted, nil)
+  assertEq(objects[NAME], made[1])
+  assertEq(a.failed, nil)
+end)
+
 _G.vec3, _G.log, _G.createObject, _G.Sim, _G.scenetree = saved.vec3, saved.log, saved.createObject, saved.Sim, saved.scenetree

@@ -30,7 +30,7 @@ local palettes = {}
 
 local function reset(s)
   s.made, s.flight, s.pose, s.clock, s.leftoverAt = nil, nil, nil, nil, nil
-  s.failed, s.logged, s.lightsFailed = nil, nil, nil
+  s.failed, s.logged, s.lightsFailed, s.cleanupLogged = nil, nil, nil, nil
   return s
 end
 
@@ -126,10 +126,15 @@ end
 
 local function leftover(s, clock)
   local at = s.leftoverAt
-  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return end
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
   s.leftoverAt = clock
   removeWarm()
-  remove()
+  local ok, err = pcall(remove)
+  if not ok and not s.failed and not s.cleanupLogged then
+    s.cleanupLogged = true
+    log("E", "cnr_heli", "helicopter model cleanup failed: " .. tostring(err))
+  end
+  return ok
 end
 
 local function create(s)
@@ -232,8 +237,8 @@ local function step(s, f, clock, dt, night, camPos)
   local obj
   if swept then
     obj = scenetree.findObject(M.NAME)
-  else
-    remove()
+  elseif not leftover(s, clock) then
+    return
   end
   if not obj then obj = create(s) end
   s.made = true
