@@ -924,15 +924,20 @@ function M.new(ctx)
     return { online = online, practice = practice, active = current:isActive() and not current.test or false }
   end
 
-  function gameCommands.go(pid)
-    game:applyEffects(game.current:go(now(), pid))
+  local function matchesPracticeRequest(current, pid, request)
+    return request == nil or (current:isActive() and current.test and current.issuerId == pid
+      and current.practiceRequest == request)
+  end
+
+  function gameCommands.go(pid, _, msg)
+    local current = game.current
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
+    game:applyEffects(current:go(now(), pid))
   end
 
   function gameCommands.stop(pid, _, msg)
-    local practiceRequest = msg.practiceRequest
     local current = game.current
-    if practiceRequest ~= nil and not (current.test and current.issuerId == pid
-      and current.practiceRequest == practiceRequest) then return end
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
     local wasActive = current:isActive()
     game:applyEffects(current:stop(now(), pid))
     if not wasActive then send(-1, "cnr_roundEnd", { reason = "cancelled" }) end

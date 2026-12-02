@@ -151,3 +151,27 @@ test("the crash fixture refuses client-supplied host settings", function()
   assertEq(server.lastSent("cnr_pickVehicle"),nil)
   server.cleanup()
 end)
+
+test("the crash suite's delayed GO cannot release a replacement normal round", function()
+  local server = serverBoot.boot()
+  local start, stop = issuer(server)
+  start()
+  local suite = dofile("probes/playtest/suites/cnr_178_practice_crash.lua")
+  local captured
+  local ctx = {role="issuer", t=1, state={practiceRequest="extra-client", movingSince=0,
+    cop={getRefNodeId=function() return 0 end, applyClusterVelocityScaleAdd=function() end,
+      getVelocity=function() return {z=22} end}}, signaled=function() return true end,
+    send=function(event, payload) assertEq(event,"cnr_panel"); captured=payload end}
+  for _,step in ipairs(suite({on=function(_,step) return step end})) do
+    if step.name == "Crash AI cop 1 on expiry" then step.poll(ctx) end
+  end
+  assertEq(captured.text,"go")
+  stop()
+  server.startRound()
+  server.sent = {}
+  panel(server,1,captured)
+  assertEq(server.lastSent("cnr_countdown"),nil)
+  server.go()
+  assert(server.lastSent("cnr_countdown"),"ordinary GO should release the replacement")
+  server.cleanup()
+end)

@@ -155,7 +155,7 @@ return function(h)
       s.movingSince = s.movingSince or ctx.t
       if not s.go and ctx.t - s.movingSince >= 0.5 then
         s.go = true
-        command(ctx, "go")
+        command(ctx, "go", s.practiceRequest)
       end
     end)
 
