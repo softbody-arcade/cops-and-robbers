@@ -6,7 +6,7 @@ Use an arcade-base checkout containing the shared playtest runner from arcade-ba
 "<arcade-base>/probes/playtest/install.sh" --suites "<cops-and-robbers>/probes/playtest/suites" "<BeamNG user folder>/current"
 ```
 
-The local test server must run a build with the `arcade` extension (`feature/client-split` or later). Each suite switches `carMode` from `evolving` to `random` when needed and restores the original setting with the other host settings.
+The local test server must run a build with the `arcade` extension (`feature/client-split` or later). The area suites switch `carMode` from `evolving` to `random` when needed and restore the original setting with the other host settings.
 
 Join the server on West Coast USA as host, stop any running round, and add the Arcade Playtest app to the HUD. Run one of these lines in the GE console.
 
@@ -122,3 +122,17 @@ The issuer sets the chase limit below one server tick and gives AI cop 1 upward 
 The extra issuer normally runs at 20 fps in the background. During the drive the suite raises an active background cap below 60 fps to 60 and turns off the issuer’s optional helicopter model to keep its synchronous mesh preparation outside the 250 ms sampling window. Cleanup restores both settings. The issuer reports the lowest speed sent before it received the result, the time to the first packet at or below 2 m/s, and the time to the result, both measured from local release receipt. For the actual speeds used by the detector, read the server’s release and first post-release sample lines. A physics or client frame stall can delay a genuine stop packet past the server’s deadline.
 
 The bystander records its original car’s model, parts, tuning and paint, observes it disappear, then checks the restored car and rendered lobby at least five seconds after unpark. Any Practice freeze, result or crash notice delivered to the bystander fails the check. The server applies the fixture settings to this Practice round’s in-memory snapshot. Later rounds use the host configuration.
+
+## Engine handle identity (#110)
+
+Run `cnr_110_identity` on the build under review with the level loaded, the round idle, the player seated in a car and room for one extra Covet. Start the single-client suite from the GE console.
+
+```lua
+extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_110_identity")
+```
+
+The report has ten checks. For each of a SpotLight and an upcast SFXEmitter, the suite compares the creation handle with scene lookups by ID and by name using Lua `==`. Both fixtures live in a fresh instance of the production `arcade/world.lua` module. In the same callback, the suite resets that registry and immediately checks that both names and both IDs are absent. A reset check needs matching handles from both lookups before reset. The runner also cleans up fixtures when setup fails or the suite stops.
+
+The vehicle check spawns a named Covet with automatic entry disabled. It compares the spawn return with `getObjectByID` (used by `arcade/cars.lua`), `be:getObjectByID`, and the two scene lookups. The cleanup callback verifies the run-specific ownership marker before deleting a remaining fixture. An occupied fixture name stops setup. The report is in `settings/arcade-playtest/cnr_110_identity.txt` under the BeamNG user folder. Record the build and all ten results when using it as live evidence.
+
+These observations cover the lifetime of the three fixtures. The engine controls ID allocation. Comparing a stale handle with a replacement would require separately observing the engine reuse the same numeric ID.
