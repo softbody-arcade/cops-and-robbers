@@ -57,75 +57,86 @@ function modes.useTest()
   end
 end
 
-function modes.leaveTest()
-  local placement = arcade.cars.roundPlacement and arcade.cars.roundPlacement()
-  if placement ~= nil then
-    local forward = arcade.vehicleModes
-    arcade.vehicleModes = function(data, id, from, ...)
-      if from == placement then return end
-      return forward(data, id, from, ...)
+function modes.ownsManager(watch)
+  return arcade == watch.host and arcade.cars == watch.manager
+end
+
+function modes.leaveTest(watch)
+  if not modes.ownsManager(watch) then return end
+  local placement = watch.manager.roundPlacement and watch.manager.roundPlacement()
+  if arcade.vehicleModes == watch.wrapper then
+    local original = watch.original
+    if placement == nil or placement ~= watch.placement then
+      arcade.vehicleModes = original
+    else
+      arcade.vehicleModes = function(data, id, from, ...)
+        if from ~= placement then return original(data, id, from, ...) end
+      end
     end
   end
-  local file = arcade.cars.load()
+  local file = watch.manager.load()
   restoreFile(MODES_TEST_FILE, {})
   assert(file == MODES_FILE, "the manager did not return to " .. MODES_FILE)
 end
 
-function modes.track(record, id, placement, object)
-  if id == nil or placement == nil or object == nil then return end
-  for _, car in ipairs(record.cars) do
-    if car.id == id and car.placement == placement and car.object == object then return end
-  end
-  record.cars[#record.cars + 1] = {id = id, placement = placement, object = object}
+function modes.change(watch, id, placement, object, original, target)
+  local change = {id = id, placement = placement, object = object, original = original, target = target}
+  watch.changes[id] = change
+  return change
 end
 
-function modes.trackRound(record)
-  local cars = arcade and arcade.cars
-  local id = cars and cars.roundCar and cars.roundCar()
-  if id == nil or not cars.roundPlacement then return end
-  modes.track(record, id, cars.roundPlacement(), be:getObjectByID(id))
+function modes.current(watch, change)
+  if not modes.ownsManager(watch) or be:getObjectByID(change.id) ~= change.object then return false end
+  return watch.changes[change.id] == change and (watch.manager.roundCar() ~= change.id or watch.manager.roundPlacement() == change.placement)
 end
 
-function modes.ours(record)
-  local cars = arcade and arcade.cars
-  local roundCar = cars and cars.roundCar and cars.roundCar()
-  local roundPlacement = cars and cars.roundPlacement and cars.roundPlacement()
-  local found = {}
-  for _, car in ipairs(record.cars) do
-    local current = be:getObjectByID(car.id)
-    if current ~= nil and current == car.object and (car.id ~= roundCar or car.placement == roundPlacement) then found[car.id] = current end
-  end
-  return found
+function modes.undoCommand(change)
+  return string.format("if (controller.getState() or {}).%s == %q then controller.setState({%s = %q}) end ",
+    modes.KEY, change.target, modes.KEY, change.original)
 end
 
-function modes.undrive(record)
-  for _, car in pairs(modes.ours(record)) do
-    car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, record.default))
+function modes.baselineReading(replies, id)
+  local number, model, mode = tostring(replies[id]):match("^(%d+)|([^|]*)|(.*)$")
+  if number then return {number = tonumber(number), model = model, mode = mode} end
+end
+
+function modes.undrive(watch)
+  for _, change in pairs(watch.changes) do
+    if modes.current(watch, change) then
+      if change.replies then
+        local read = modes.baselineReading(change.replies, change.id)
+        if read and read.number == change.lastRead and read.model == change.model then change.original = read.mode end
+      end
+      if modes.OTHER[change.original] == change.target then change.object:queueLuaCommand(modes.undoCommand(change)) end
+    end
   end
 end
 
 function modes.watch()
   local original = arcade.vehicleModes
   assert(type(original) == "function", "arcade.vehicleModes is unavailable")
-  local watch = {original = original, captures = {}}
+  local watch = {original = original, host = arcade, manager = arcade.cars, captures = {}, changes = {}}
   watch.wrapper = function(data, id, placement, ...)
-    watch.captures[#watch.captures + 1] = {id = id, placement = placement, data = data}
-    if watch.record then modes.trackRound(watch.record) end
+    if modes.ownsManager(watch) and id ~= nil and id == watch.manager.roundCar() and placement == watch.manager.roundPlacement() then
+      local object = be:getObjectByID(id)
+      local change = watch.changes[id]
+      if change and (placement ~= change.placement or object ~= change.object) then watch.changes[id] = nil end
+      watch.captures[#watch.captures + 1] = {id = id, placement = placement, object = object, data = data}
+    end
     return original(data, id, placement, ...)
   end
+  modes.useTest()
   arcade.vehicleModes = watch.wrapper
   return watch
 end
 
-function modes.unwatch(watch)
-  if arcade and arcade.vehicleModes == watch.wrapper then arcade.vehicleModes = watch.original end
-end
-
-function modes.captures(watch, id, placement)
+function modes.captures(watch, id, placement, object)
   local count, last = 0, nil
   if id == nil or placement == nil then return count end
   for _, capture in ipairs(watch.captures) do
-    if capture.id == id and capture.placement == placement then count, last = count + 1, capture.data end
+    if capture.id == id and capture.placement == placement and (not object or capture.object == object) then
+      count, last = count + 1, capture.data
+    end
   end
   return count, last
 end
@@ -321,7 +332,9 @@ local function cleanup(ctx, continuing)
   undo("stopSightObservations", function(unsubscribe) unsubscribe() end)
   undo("originalSend", function(fn) require("copsAndRobbers/game").sendServer = fn end)
   undo("probeLoaded", function(name) extensions.unload(name) end)
-  undo("vehicleProbe", function(previous) _G.cnrReleaseVehicleReading = previous.value end)
+  undo("vehicleProbe", function(reader)
+    if _G.cnrReleaseVehicleReading == reader.callback then _G.cnrReleaseVehicleReading = reader.value end
+  end)
   undo("unloaded", function()
     extensions.load("arcade")
     require("copsAndRobbers/hudfeed").connect(true)
@@ -329,7 +342,21 @@ local function cleanup(ctx, continuing)
   end)
   undo("helpBackup", restoreHelp)
   undo("reloadRoute", function(value) arcade.ui({action = "setting", key = "route", value = value}) end)
-  undo("round", function() command(ctx, "stop") end)
+  local watch = s.modesWatch
+  if not continuing then
+    s.modeDriven = nil
+    undo("modeUndo", modes.undrive)
+  end
+  undo("round", function()
+    if watch then
+      if not modes.ownsManager(watch) then return end
+      local placement = watch.manager.roundPlacement and watch.manager.roundPlacement()
+      if placement and watch.placement and placement ~= watch.placement then return end
+      watch.placement = placement
+    end
+    command(ctx, "stop")
+  end)
+  if not continuing then undo("modesWatch", modes.leaveTest) end
   undo("panelLayout", restorePanel)
   undo("localSettings", function(values)
     for key, value in pairs(values) do arcade.ui({action = "setting", key = key, value = value}) end
@@ -343,10 +370,6 @@ local function cleanup(ctx, continuing)
     if vehicle and vehicle:getID() == id then vehicle:delete() end
   end)
   if continuing then return end
-  s.modeDriven = nil
-  undo("modeUndo", modes.undrive)
-  undo("modesWatch", modes.unwatch)
-  undo("modesTest", modes.leaveTest)
   if not s.rigComplete then
     local tracked = false
     for _, key in ipairs({"spawnedTrailerId", "spawnedTruckId"}) do
@@ -1029,9 +1052,10 @@ return function(helpers, areas, options)
   local function vehicleReader(ctx)
     local token, replies = tostring({}), {}
     if not ctx.state.vehicleProbe then ctx.state.vehicleProbe = {value = _G.cnrReleaseVehicleReading} end
-    _G.cnrReleaseVehicleReading = function(key, id, value)
+    ctx.state.vehicleProbe.callback = function(key, id, value)
       if key == token then replies[id] = value end
     end
+    _G.cnrReleaseVehicleReading = ctx.state.vehicleProbe.callback
     return token, replies
   end
 
@@ -2229,11 +2253,9 @@ return function(helpers, areas, options)
     local car = ids and be:getObjectByID(ids[1])
     local placement = car and arcade.cars.roundPlacement()
     if placement == nil then return end
+    local watch = ctx.state.modesWatch
+    if watch and modes.ownsManager(watch) then watch.placement = placement end
     return ids[1], placement, car
-  end
-
-  function modeSteps.track(ctx)
-    if ctx.state.modeUndo then modes.trackRound(ctx.state.modeUndo) end
   end
 
   function modeSteps.evidence(ctx)
@@ -2246,12 +2268,6 @@ return function(helpers, areas, options)
       local s = ctx.state
       modes.recoverLegacy(ctx)
       s.modeEvidence = {}
-      s.modesTest = true
-      local ok, err = pcall(modes.useTest)
-      if not ok then
-        s.modesTest = nil
-        error(err, 0)
-      end
       s.modesWatch = modes.watch()
     end)
   end
@@ -2265,14 +2281,29 @@ return function(helpers, areas, options)
         ctx.skip(label, "the mode captures of this run were not being watched")
         return true
       end
-      modeSteps.track(ctx)
+      if not modes.ownsManager(watch) then
+        ctx.skip(label, "the manager changed during the gearbox check")
+        return true
+      end
       local id, placement, car = placedRound(ctx)
-      if car then
-        if id ~= drive.id or placement ~= drive.placement then drive.id, drive.placement, drive.sent = id, placement, nil end
-        local captures, last = modes.captures(watch, id, placement)
-        local current = modes.captured(last)
-        if captures > 0 and not drive.value then
-          local default = modes.gameDefault()
+      if drive.change then
+        local change = drive.change
+        local captures, last = modes.captures(watch, change.id, change.placement, change.object)
+        if captures > drive.captures and modes.captured(last) == change.target then
+          s.modeDriven = {default = change.original, value = change.target}
+          modeSteps.evidence(ctx).driven = {id = change.id, placement = change.placement, model = drive.model,
+            default = change.original, value = change.target}
+          ctx.pass(label, string.format("%s switched from %s to %s on round car %s, placement %s, and captured from that car",
+            modes.KEY, change.original, change.target, tostring(change.id), tostring(change.placement)))
+          return true
+        elseif car and (id ~= change.id or placement ~= change.placement or car ~= change.object) then
+          ctx.skip(label, "the first car was replaced before its gearbox switch was observed")
+          return true
+        end
+      elseif car then
+        local captures, last = modes.captures(watch, id, placement, car)
+        if captures > 0 then
+          local current, default = modes.captured(last), modes.gameDefault()
           if not modes.OTHER[current] then
             ctx.skip(label, "the first round car reports no gearbox behaviour to switch")
             return true
@@ -2282,26 +2313,14 @@ return function(helpers, areas, options)
                 tostring(current), tostring(default)))
             return true
           end
-          drive.default, drive.value = current, modes.OTHER[current]
-        end
-        if drive.value and captures > 0 then
-          if current == drive.value then
-            s.modeDriven = {default = drive.default, value = drive.value}
-            modeSteps.evidence(ctx).driven = {id = id, placement = placement, model = car:getJBeamFilename(), default = drive.default, value = drive.value}
-            ctx.pass(label, string.format("%s switched from %s to %s on round car %s, placement %s, and captured from that car",
-              modes.KEY, drive.default, drive.value, tostring(id), tostring(placement)))
-            return true
-          elseif not drive.sent then
-            s.modeUndo = s.modeUndo or {default = drive.default, value = drive.value, cars = {}}
-            watch.record = s.modeUndo
-            modes.track(s.modeUndo, id, placement, car)
-            drive.sent = true
-            car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, drive.value))
-          end
+          drive.change = modes.change(watch, id, placement, car, current, modes.OTHER[current])
+          drive.model, drive.captures = car:getJBeamFilename(), captures
+          s.modeUndo = watch
+          car:queueLuaCommand(string.format("controller.setState({%s = %q})", modes.KEY, drive.change.target))
         end
       end
       if ctx.elapsed() < 30 then return end
-      ctx.skip(label, not car and "the first round car was not placed" or drive.value and "the first round car did not take the switched gearbox behaviour"
+      ctx.skip(label, not car and "the first round car was not placed" or drive.change and "the first round car did not take the switched gearbox behaviour"
         or "no mode capture arrived from the first round car")
       return true
     end, function() drive = {} end)
@@ -2316,7 +2335,6 @@ return function(helpers, areas, options)
         ctx.skip(label, "the mode captures of this run were not being watched")
         return true
       end
-      modeSteps.track(ctx)
       local id, placement, car = placedRound(ctx)
       if not car then
         first.since = nil
@@ -2364,9 +2382,8 @@ return function(helpers, areas, options)
       local driven = ctx.state.modeDriven
       if not driven then return true end
       local waiting = 0
-      for id, object in pairs(reset.cars) do
-        local current = be:getObjectByID(id)
-        if current == nil or current ~= object then
+      for id, change in pairs(reset.cars) do
+        if not modes.current(ctx.state.modesWatch, change) then
           reset.cars[id] = nil
           reset.gone = reset.gone + 1
         elseif reset.replies[id] ~= true then
@@ -2375,17 +2392,20 @@ return function(helpers, areas, options)
       end
       if waiting == 0 then
         local read = 0
-        for _ in pairs(reset.cars) do read = read + 1 end
+        for id in pairs(reset.cars) do
+          ctx.state.modesWatch.changes[id] = nil
+          read = read + 1
+        end
         driven.before = string.format("%d switched cars were read back without %s and %d were gone", read, tostring(driven.value), reset.gone)
         return true
       end
       if ctx.elapsed() >= 10 then return true end
       if ctx.t < reset.next then return end
       reset.next = ctx.t + 0.5
-      for id, object in pairs(reset.cars) do
+      for id, change in pairs(reset.cars) do
         if reset.replies[id] ~= true then
-          askVehicle(object, reset.token, id, string.format("(controller.getState() or {}).%s ~= %q", modes.KEY, driven.value),
-            string.format("controller.setState({%s = %q}) ", modes.KEY, driven.default))
+          askVehicle(change.object, reset.token, id, string.format("(controller.getState() or {}).%s == %q", modes.KEY, change.original),
+            modes.undoCommand(change))
         end
       end
     end, function(ctx)
@@ -2398,7 +2418,10 @@ return function(helpers, areas, options)
         s.modeDriven.saved = modes.captured(entry)
       end
       s.modeBaseline, s.modeBaselineMissing = nil, nil
-      reset = {next = 0, gone = 0, cars = s.modeUndo and modes.ours(s.modeUndo) or {}}
+      reset = {next = 0, gone = 0, cars = {}}
+      if s.modeUndo then
+        for id, change in pairs(s.modeUndo.changes) do reset.cars[id] = change end
+      end
       reset.token, reset.replies = vehicleReader(ctx)
     end)
     local base
@@ -2414,16 +2437,26 @@ return function(helpers, areas, options)
       local car = id and be:getObjectByID(id)
       local placement = car and cars.roundPlacement and cars.roundPlacement()
       if placement ~= nil and placement ~= s.modePlacement then
-        modeSteps.track(ctx)
+        if s.modesWatch and modes.ownsManager(s.modesWatch) then s.modesWatch.placement = placement end
         if id ~= base.id or placement ~= base.placement or car ~= base.object then
           base.id, base.placement, base.object, base.model = id, placement, car, car:getJBeamFilename()
           base.token, base.replies = vehicleReader(ctx)
           base.asked, base.closed, base.read = 0, nil, nil
+          base.change = nil
+          local saved = base.saved
+          local target = saved and modes.captured((saved.byModel or {})[base.model] or saved.last)
+          target = target or (s.modeDriven and s.modeDriven.value)
+          if modes.OTHER[target] and modes.ownsManager(s.modesWatch) then
+            base.change = modes.change(s.modesWatch, id, placement, car, nil, target)
+            base.change.model, base.change.replies = base.model, base.replies
+            s.modeUndo = s.modesWatch
+          end
         end
         local placing
         if type(cars.placing) == "function" then placing = cars.placing() == true end
         if placing and not base.closed then
           base.asked = base.asked + 1
+          if base.change then base.change.lastRead = base.asked end
           askVehicle(car, base.token, id, string.format(
             "string.format('%%q', %d .. '|' .. tostring(v and v.data and v.data.model) .. '|' .. tostring((controller.getState and controller.getState() or {}).%s))",
             base.asked, modes.KEY))
@@ -2431,8 +2464,7 @@ return function(helpers, areas, options)
           base.closed = ctx.t
           base.known = placing ~= nil
         end
-        local number, model, mode = tostring(base.replies[id]):match("^(%d+)|([^|]*)|(.*)$")
-        if number then base.read = {number = tonumber(number), model = model, mode = mode} end
+        base.read = modes.baselineReading(base.replies, id)
       end
       local phase = s.panel.phase
       if phase ~= "prep" and phase ~= "ready" then return end
@@ -2463,7 +2495,10 @@ return function(helpers, areas, options)
           tostring(base.model), tostring(base.id), tostring(base.placement), modes.KEY, tostring(base.read.mode), base.read.number, base.asked))
       end
       return true
-    end, function() base = {} end)
+    end, function(ctx)
+      local watch = ctx.state.modesWatch
+      base = {saved = watch and modes.ownsManager(watch) and jsonReadFile(MODES_TEST_FILE)}
+    end)
     local second = {}
     poll("vehicle modes kept across rounds", 47, "Waiting for a mode capture from the second placed car, then comparing it with the car's own behaviour before the restore and reading the modes file again.", function(ctx)
       local s, label = ctx.state, "vehicle modes kept across rounds"
@@ -2472,7 +2507,6 @@ return function(helpers, areas, options)
         ctx.skip(label, "the first car had no recorded modes")
         return true
       end
-      modeSteps.track(ctx)
       local driven = s.modeDriven
       local default = modes.gameDefault()
       local baseline = s.modeBaseline
@@ -2561,12 +2595,8 @@ return function(helpers, areas, options)
         s.modeUndo = nil
       end
       if s.modesWatch then
-        modes.unwatch(s.modesWatch)
+        modes.leaveTest(s.modesWatch)
         s.modesWatch = nil
-      end
-      if s.modesTest then
-        modes.leaveTest()
-        s.modesTest = nil
       end
     end)
   end
@@ -2585,6 +2615,7 @@ return function(helpers, areas, options)
       end
       local d, saved, before, after = e.driven, e.saved, e.baseline, e.restored
       local consistent = d.value ~= d.default and saved.mode == d.value and before.mode ~= d.value and after.mode == d.value
+        and d.id == saved.id and d.placement == saved.placement
         and before.id == after.id and before.placement == after.placement and after.placement ~= saved.placement
       ctx.check(label, consistent, string.format(
         "first car %s (%s), placement %s: %s %s switched to %s, saved as %s after %d captures; second car %s (%s), placement %s: %s in %d readings before the restore, %s after it in %d captures",

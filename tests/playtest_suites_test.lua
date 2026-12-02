@@ -4420,6 +4420,10 @@ do
   only(ctx, SAVED, "pass", "a switched mode saved before the car fell back")
   only(ctx, KEPT, "skip", "a first round that ended with the default saved again")
 
+  ctx, w = modesRun({player = stale, afterSaved = fallBack, second = {state = REALISTIC_COVET}})
+  assert(w.player.state.controller.grb_bhv == "realistic",
+    "cleanup undoes a restore of arcade on a second car whose measured original was realistic")
+
   ctx, w = modesRun({player = stale, afterSaved = function(_, world)
     world.player.state.controller.escConfigKey = "comfort"
     world.player:queueLuaCommand(carModes.capture(world.placement))
@@ -4546,6 +4550,14 @@ do
   untouched(w, stale, "a run interrupted right after the watch started")
   noFails(ctx, "interrupted watch")
 
+  ctx, w = modesRun({player = stale, stopAfterWatch = true})
+  drive(w.step("#110 cars first round / practice prep"), ctx, w.frame)
+  ctx.send = function() end
+  w.suite.cleanup(ctx)
+  w.reply(COVET, w.roundCar, w.placement)
+  assert(w.files[FILE] == stale and w.touched[FILE] == nil,
+    "an interrupted practice awaiting its stop cannot save to the normal file before the first drive poll")
+
   ctx, w = modesRun({player = stale, stopAfterDrive = true})
   only(ctx, DRIVEN, "pass", "a switched mode before an interruption")
   assert(w.player.state.controller.grb_bhv == "realistic" and w.active, "the interruption comes mid-round with the switched mode on the car")
@@ -4562,13 +4574,32 @@ do
   assert(w.touched[FILE] == 1 and w.decode(w.files[FILE]).byModel.pickup, "the next round's car is saved to the player's file as usual")
   noFails(ctx, "interrupted round")
 
-  ctx, w = modesRun({player = stale, stopAfterWatch = true})
-  local reloads = 0
-  w.env.arcade = {cars = {load = function(file) reloads = reloads + 1 return file or FILE end}, vehicleModes = w.original, ui = function() end}
-  w.suite.cleanup(ctx)
-  assert(reloads == 1 and w.files[FILE] == stale and w.touched[FILE] == nil and w.files[TEST] == nil
-    and w.env.arcade.vehicleModes == w.original, "cleanup after an arcade reload leaves the new manager on the player's file")
-  noFails(ctx, "cleanup after reload")
+  do
+    ctx, w = modesRun({player = stale, stopAfterDrive = true})
+    local switched, oldManager = w.player, w.env.arcade
+    local foreign = function(...) return w.original(...) end
+    w.step("#110 cars second round / start second round from the default mode").enter(ctx)
+    _G.cnrReleaseVehicleReading = foreign
+    w.env.arcade = {cars = {load = oldManager.cars.load, roundCar = oldManager.cars.roundCar,
+      roundPlacement = oldManager.cars.roundPlacement}, vehicleModes = foreign, ui = function() end}
+    w.endRound()
+    w.env.arcade.cars.load()
+    w.startRound({id = 12, model = "pickup", placingFrames = 0})
+    w.cars[11] = switched
+    w.files[TEST] = "private contents from the new manager"
+    local loads, independentPlacement = #w.loads, w.placement
+    ctx.state.round = true
+    w.suite.cleanup(ctx)
+    w.player:queueLuaCommand(carModes.capture(independentPlacement))
+    assert(w.touched[FILE] == 1 and w.decode(w.files[FILE]).byModel.pickup.controller,
+      "the independent placement's capture reaches the normal file after stale cleanup")
+    assert(#w.loads == loads and w.env.arcade.vehicleModes == foreign and w.files[TEST] == "private contents from the new manager",
+      "stale cleanup preserves the new manager's hooks and files")
+    assert(_G.cnrReleaseVehicleReading == foreign, "stale cleanup preserves a replacement vehicle-reading hook")
+    _G.cnrReleaseVehicleReading = nil
+    assert(switched.state.controller.grb_bhv == "realistic", "stale cleanup cannot change vehicles under a new manager")
+    noFails(ctx, "cleanup after reload")
+  end
 
   ;(function()
   local ctx, w
@@ -4686,14 +4717,30 @@ do
   w.suite.cleanup(ctx)
   assert(w.player.state.controller.grb_bhv == "realistic" and #w.player.commands == sent,
     "the same car under a later placement this check never saw is left to the manager")
+  w.player:queueLuaCommand(carModes.capture(w.placement))
+  assert(w.touched[FILE] == 1, "cleanup lets captures from the unobserved later placement reach the normal file")
 
   ctx, w = modesRun({player = stale, stopAfterDrive = true})
   w.endRound()
-  w.startRound({id = 13, placingFrames = 0})
-  assert(w.player.state.controller.grb_bhv == "realistic", "a new car takes the switched behaviour from the check's own file")
+  w.startRound({id = 13, state = REALISTIC_COVET, placingFrames = 0})
   w.player:queueLuaCommand(carModes.capture(w.placement))
   w.suite.cleanup(ctx)
-  assert(w.player.state.controller.grb_bhv == "arcade", "a car that took the switched behaviour from the check's file is put back as well")
+  assert(w.player.state.controller.grb_bhv == "realistic", "a capture alone cannot establish what to undo on a new car")
+
+  ctx, w = modesRun({player = stale, second = {id = 13}, afterBaseline = function(c, world)
+    assert(world.player.state.controller.grb_bhv == "realistic", "the manager applied the test file to the second car")
+    world.suite.cleanup(c)
+    assert(world.player.state.controller.grb_bhv == "arcade", "interrupted cleanup restores the second car's measured original mode")
+  end})
+
+  ctx, w = modesRun({player = stale, second = {id = 13}, onFrame = function(c, world)
+    if world.round ~= 2 or world.placingLeft ~= 1 then return end
+    world.restore()
+    world.placingLeft = nil
+    assert(world.player.state.controller.grb_bhv == "realistic", "the restore reached the car between baseline polls")
+    world.suite.cleanup(c)
+    assert(world.player.state.controller.grb_bhv == "arcade", "cleanup uses the last answered pre-restore reading during an interruption")
+  end})
 
   ctx, w = modesRun({player = stale, betweenRounds = function(_, world)
     local other = world.newCar(99, "pickup", REALISTIC_PICKUP)
@@ -4707,6 +4754,18 @@ do
   only(ctx, KEPT, "pass", "a restore after the player changed seats between the rounds")
 
   local FOCUSED = "cnr_vehicle_modes"
+  ctx, w = modesRun({player = stale, suite = FOCUSED, first = {ignore = {grb_bhv = true}}, onFrame = function(_, world)
+    if world.round ~= 1 then return end
+    for _, command in ipairs(world.player.commands) do
+      if command:find("controller.setState", 1, true) then
+        world.startRound({state = REALISTIC_COVET, ignore = {grb_bhv = true}, placingFrames = 0})
+        return
+      end
+    end
+  end})
+  only(ctx, DRIVEN, "skip", "a different placement already at the target after the first car ignored the switch")
+  only(ctx, REQUIRED, "fail", "a restore without a switch observed on the commanded car")
+
   ctx, w = modesRun({player = stale, suite = FOCUSED})
   noFails(ctx, "the focused modes suite")
   only(ctx, DRIVEN, "pass", "the focused suite's switch")
@@ -4735,6 +4794,8 @@ do
   ctx, w = modesRun({player = stale, suite = FOCUSED, restoreDisabled = true, second = {model = "pickup", id = 12, state = REALISTIC_PICKUP}})
   only(ctx, KEPT, "skip", "the focused suite with a second model already at the switched behaviour")
   only(ctx, REQUIRED, "fail", "a skipped restore check in the focused suite")
+  assert(w.player.state.controller.grb_bhv == "realistic",
+    "cleanup preserves the second car's own realistic gearbox when the restore was disabled")
 
   ctx, w = modesRun({player = stale, suite = FOCUSED, first = {state = NO_GEARBOX_MODE}, second = {state = NO_GEARBOX_MODE}})
   observed = only(ctx, REQUIRED, "fail", "the focused suite on cars without a gearbox behaviour").detail
@@ -4744,6 +4805,8 @@ do
     function(e) e.baseline.mode = "realistic" end,
     function(e) e.restored.mode = "arcade" end,
     function(e) e.saved.mode = "arcade" end,
+    function(e) e.saved.placement = 9 end,
+    function(e) e.saved.id = 12 end,
     function(e) e.baseline.placement = 1 end,
     function(e) e.baseline.id = 12 end,
     function(e) e.restored.placement, e.baseline.placement = 1, 1 end,
