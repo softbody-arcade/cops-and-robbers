@@ -3841,6 +3841,372 @@ do
   assert(seen == false, "aborted How to play check restores the in-memory preference")
 end
 
+local function evalIn(text, env, name)
+  if setfenv then return setfenv(assert(loadstring(text, name)), env)() end
+  return assert(load(text, name, "t", env))()
+end
+
+local function verdicts(ctx, label)
+  local out = {pass = 0, fail = 0, skip = 0, details = {}}
+  for _, name in ipairs(ctx.passes) do if name == label then out.pass = out.pass + 1 end end
+  for _, check in ipairs(ctx.checks) do
+    if check.name == label then
+      if check.ok then out.pass = out.pass + 1 else out.fail = out.fail + 1 end
+      out.details[#out.details + 1] = tostring(check.detail)
+    end
+  end
+  for _, text in ipairs(ctx.fails) do
+    if text:find(label, 1, true) then out.fail = out.fail + 1 out.details[#out.details + 1] = text end
+  end
+  for _, text in ipairs(ctx.skips) do
+    if text:sub(1, #label + 1) == label .. ":" then out.skip = out.skip + 1 out.details[#out.details + 1] = text end
+  end
+  out.detail = table.concat(out.details, " | ")
+  return out
+end
+
+local function only(ctx, label, kind, what)
+  local seen = verdicts(ctx, label)
+  for _, other in ipairs({"pass", "fail", "skip"}) do
+    assert(seen[other] == (other == kind and 1 or 0),
+      what .. ": expected one " .. kind .. " for \"" .. label .. "\", got pass=" .. seen.pass .. " fail=" .. seen.fail .. " skip=" .. seen.skip .. " (" .. seen.detail .. ")")
+  end
+  return seen
+end
+
+do
+  local KEPT, released, REMOVED = "round car kept on unload", "round car released on unload", "disposable round car removed on unload"
+  local function unloadRun(options)
+    options = options or {}
+    local w = {cars = {}, scene = {cnr_heli_light = {}, cnr_heli_sound = {}, cnr_heli_van = {}}, traffic = {}, loaded = true,
+      disposable = {}, vehicle = options.vehicle or {freezeState = false, lightbar = 0}}
+    local env
+    local function addCar(id)
+      local car = {getID = function() return id end}
+      car.queueLuaCommand = function(_, text)
+        if options.silent then return end
+        local vehicleEnv = {tostring = tostring, cnrOrig = w.vehicle.cnrOrig,
+          electrics = {values = {freezeState = w.vehicle.freezeState, lightbar = w.vehicle.lightbar}},
+          obj = {queueGameEngineLua = function(_, ge) evalIn(ge, _G, "ge") end}}
+        evalIn(text, vehicleEnv, "vehicle")
+      end
+      w.cars[id] = car
+      return car
+    end
+    local roundCar = options.roundCar ~= false and addCar(50) or nil
+    w.roundCar = options.registered ~= false and 50 or nil
+    if roundCar and options.disposable then w.disposable[roundCar] = true end
+    local aiCar = addCar(60)
+    w.traffic[70] = {isAi = true}
+    addCar(70)
+    env = setmetatable({
+      extensions = {
+        unload = function(name)
+          assert(name == "arcade", "the reload check unloads arcade")
+          w.loaded, w.scene, w.traffic = false, {}, {}
+          w.cars[60], w.cars[70] = nil, nil
+          if options.loseCar or options.disposable then w.cars[50] = nil end
+        end,
+        load = function(name) assert(name == "arcade") w.loaded = true end,
+        isExtensionLoaded = function() return w.loaded end,
+      },
+      scenetree = {findObject = function(name) return w.scene[name] end,
+        getAllObjects = function()
+          local list = {}
+          for name in pairs(w.scene) do list[#list + 1] = name end
+          return list
+        end},
+      gameplay_traffic = {getTrafficData = function() return w.traffic end},
+      be = {getObjectByID = function(_, id) return w.cars[id] end},
+      arcade = {cars = {roundCar = function() return w.roundCar end,
+        isDisposable = function(car) return w.disposable[car] == true end}},
+      require = function(name)
+        if name == "copsAndRobbers/ai" then return {objects = function() return {{obj = aiCar, role = "runner", id = 1}} end} end
+        if name == "copsAndRobbers/hudfeed" then return {connect = function() end} end
+        return require(name)
+      end,
+    }, {__index = _G})
+    local suite = loadSuite("cnr_reload", env)
+    local ctx = gapCtx()
+    ctx.state.panel = {phase = "running"}
+    assert(drive(gapStep(suite, "#110 reload / unload with helicopter and traffic"), ctx), "the unload step completes")
+    assert(not w.loaded and ctx.state.unloaded, "the fixture unloaded arcade")
+    assert(drive(gapStep(suite, "#110 reload / inspect effects after unload"), ctx), "the inspection completes")
+    local read = gapStep(suite, "#110 reload / " .. released)
+    w.readActive = read.active(ctx)
+    drive(read, ctx, options.duringRead and function(c) options.duringRead(c, w) end)
+    suite.cleanup(ctx)
+    assert(w.loaded and rawget(_G, "cnrReleaseVehicleReading") == nil, "cleanup reloads arcade and removes the vehicle reader")
+    return ctx, w
+  end
+
+  local ctx, w = unloadRun()
+  only(ctx, KEPT, "pass", "a surviving round car")
+  only(ctx, released, "pass", "a surviving, released round car")
+  assert(w.readActive, "the release reading runs for a surviving round car")
+
+  ctx = unloadRun({loseCar = true})
+  only(ctx, KEPT, "fail", "a known round car that disappears on unload")
+  assert(verdicts(ctx, released).pass == 0 and verdicts(ctx, released).skip == 0,
+    "a lost round car is never recorded as a skipped or passed release")
+
+  ctx = unloadRun({duringRead = function(_, world) world.cars[50] = nil end, silent = true})
+  only(ctx, KEPT, "pass", "a round car present at the inspection")
+  only(ctx, released, "fail", "a round car that disappears before it could be read")
+
+  ctx, w = unloadRun({registered = false})
+  only(ctx, KEPT, "skip", "an unload without a registered round car")
+  assert(not w.readActive and verdicts(ctx, released).pass == 0, "nothing is read or passed without a known round car")
+
+  ctx, w = unloadRun({roundCar = false})
+  only(ctx, KEPT, "skip", "a registered round car that was already gone before unload")
+  assert(not w.readActive and verdicts(ctx, released).pass == 0, "a car missing before unload proves nothing about the unload")
+
+  ctx, w = unloadRun({disposable = true})
+  only(ctx, REMOVED, "pass", "a disposable round car removed on unload")
+  assert(not w.readActive and verdicts(ctx, KEPT).pass + verdicts(ctx, KEPT).fail + verdicts(ctx, KEPT).skip == 0,
+    "a disposable round car is checked for removal only")
+
+  ctx = unloadRun({silent = true})
+  only(ctx, released, "skip", "a surviving round car whose vehicle Lua never answers")
+
+  for _, state in ipairs({{freezeState = true, lightbar = 0}, {freezeState = false, lightbar = 2}, {freezeState = false, lightbar = 0, cnrOrig = {}}}) do
+    ctx = unloadRun({vehicle = state})
+    only(ctx, KEPT, "pass", "a kept round car")
+    only(ctx, released, "fail", "a kept round car that is still frozen, patched or lit")
+  end
+end
+
+do
+  local SAVED, KEPT = "vehicle modes saved", "vehicle modes kept across rounds"
+  local FILE = "/settings/cnr_vehicle_modes.json"
+  local BACKUP = "/settings/cnr_vehicle_modes.playtest-backup.json"
+  local carModes = dofile("client/lua/ge/extensions/arcade/carModes.lua")
+  local SPORT = {controller = {escConfigKey = "sport", gearboxMode = "arcade", rpm = 3000}, powertrain = {transfercase_mode = "4wd", speed = 12}}
+  local COMFORT = {controller = {escConfigKey = "comfort", gearboxMode = "realistic"}}
+  local PLAIN = {controller = {rpm = 900}, powertrain = {speed = 3}}
+  local function staleFile()
+    return carModes.literal({byModel = {covet = COMFORT, pickup = {powertrain = {transfercase_mode = "2wd"}}}, last = COMFORT})
+  end
+
+  local function modesRun(options)
+    options = options or {}
+    local w = {files = {[FILE] = options.stale, [BACKUP] = options.leftover}, cars = {}, loads = 0, active = false, pending = false,
+      sinceCapture = 0, round = 0}
+    local state = carModes.new()
+    local env
+    local function decode(text)
+      local ok, value = pcall(evalIn, "return " .. text, {}, "modes")
+      return ok and value or nil
+    end
+    w.decode = decode
+    local original = function(data)
+      if not w.active or not w.roundModel then return end
+      if carModes.remember(state, w.roundModel, data) and not options.saveBroken then
+        env.jsonWriteFile(FILE, {byModel = state.byModel, last = state.last})
+      end
+    end
+    env = setmetatable({
+      FS = {fileExists = function(_, path) return w.files[path] ~= nil end, removeFile = function(_, path) w.files[path] = nil end},
+      readFile = function(path) return w.files[path] end,
+      writeFile = function(path, text) w.files[path] = text end,
+      jsonReadFile = function(path) return w.files[path] and decode(w.files[path]) or nil end,
+      jsonWriteFile = function(path, value) w.files[path] = carModes.literal(value) end,
+      serialize = carModes.literal,
+      be = {getObjectByID = function(_, id) return w.cars[id] end},
+      arcade = {
+        cars = {
+          load = function()
+            w.loads = w.loads + 1
+            state = carModes.new(env.jsonReadFile(FILE))
+          end,
+          roundCar = function() return w.roundCar end,
+          pending = function() return w.pending end,
+        },
+        vehicleModes = original,
+        ui = function() end,
+      },
+      require = function(name)
+        if name == "arcade/carModes" then
+          if options.noModule then error("module 'arcade/carModes' not found") end
+          return carModes
+        end
+        return require(name)
+      end,
+    }, {__index = _G})
+    env.arcade.cars.load()
+    w.env, w.original = env, original
+    function w.startRound(model, id, vehicleState, captures)
+      w.round = w.round + 1
+      w.active, w.roundModel, w.roundCar, w.vehicleState, w.captures, w.sinceCapture = true, model, id, vehicleState, captures, 0
+      w.cars[id] = {getID = function() return id end, getJBeamFilename = function() return model end}
+    end
+    function w.capture(data)
+      env.arcade.vehicleModes(copyTable(data or w.vehicleState))
+    end
+    function w.endRound()
+      if w.roundCar then w.cars[w.roundCar] = nil end
+      w.active, w.roundModel, w.roundCar = false, nil, nil
+    end
+    function w.frame(ctx)
+      if options.onFrame then options.onFrame(ctx, w) end
+      if not (w.active and w.captures) then return end
+      w.sinceCapture = w.sinceCapture + 0.5
+      if w.sinceCapture >= 3 then
+        w.sinceCapture = 0
+        w.capture()
+      end
+    end
+    local suite = loadSuite("cnr_cars", env)
+    local ctx = gapCtx()
+    ctx.state.panel = {phase = "idle", build = {}}
+    local function step(name) return gapStep(suite, name) end
+    w.step, w.suite = step, suite
+    drive(step("#110 cars first round / check existing build"), ctx)
+    w.afterBackup = {file = w.files[FILE], backup = w.files[BACKUP]}
+    drive(step("#110 cars first round / watch vehicle modes"), ctx)
+    w.afterWatch = {file = w.files[FILE], backup = w.files[BACKUP], wrapped = env.arcade.vehicleModes ~= original, loads = w.loads}
+    if options.stopAfterWatch then return ctx, w end
+    local first = options.first or {}
+    w.startRound(first.model or "covet", first.id or 11, first.state or SPORT, first.captures ~= false)
+    if options.beforeFirstPoll then options.beforeFirstPoll(ctx, w) end
+    drive(step("#110 cars first round / " .. SAVED), ctx, w.frame)
+    w.afterFirst = w.files[FILE]
+    w.endRound()
+    suite.cleanup(ctx, true)
+    assert(ctx.state.modesBackup and env.arcade.vehicleModes ~= original or not w.afterWatch.wrapped,
+      "a round-end cleanup keeps the modes backup and the capture watch for the second round")
+    if options.betweenRounds then options.betweenRounds(ctx, w) end
+    drive(step("#110 cars second round / watch second round modes"), ctx)
+    local second = options.second or {}
+    if second.round ~= false then
+      w.startRound(second.model or "covet", second.id or 11, second.state or SPORT, second.captures ~= false)
+    end
+    drive(step("#110 cars second round / " .. KEPT), ctx, w.frame)
+    w.endRound()
+    suite.cleanup(ctx, true)
+    if options.skipRestoreStep then
+      suite.cleanup(ctx)
+    else
+      drive(step("#110 cars second round / restore saved vehicle modes"), ctx)
+      w.loadsAfterRestore = w.loads
+      suite.cleanup(ctx)
+      assert(w.loads == w.loadsAfterRestore, "the final cleanup has nothing left to restore after the restore step")
+    end
+    return ctx, w
+  end
+  local function restored(w, stale, what)
+    assert(w.files[FILE] == stale, what .. ": the saved vehicle modes file is restored exactly")
+    assert(w.files[BACKUP] == nil, what .. ": the backup copy is removed once the file is restored")
+    assert(w.env.arcade.vehicleModes == w.original, what .. ": the capture watch is removed")
+    assert(w.loads > w.afterWatch.loads, what .. ": the manager reloads the restored modes")
+  end
+
+  local stale = staleFile()
+  local ctx, w = modesRun({stale = stale})
+  noFails(ctx, "captured and kept modes")
+  assert(w.afterWatch.file == nil and w.afterWatch.wrapped and w.afterWatch.loads == 2,
+    "the stale file is set aside, the manager forgets it and captures are watched before the first round")
+  assert(w.afterWatch.backup == stale and hasNote(ctx, BACKUP), "the set-aside modes survive a crash in a named backup copy")
+  only(ctx, SAVED, "pass", "a capture saved in the first round")
+  only(ctx, KEPT, "pass", "the same modes captured again in the second round")
+  local written = evalIn("return " .. w.afterFirst, {}, "modes")
+  assert(written.byModel.covet.controller.escConfigKey == "sport" and written.byModel.pickup == nil,
+    "the first-round entry on disk comes from this run's capture, not from the stale file")
+  restored(w, stale, "a completed run")
+
+  ctx, w = modesRun({stale = nil})
+  only(ctx, SAVED, "pass", "a first capture without an earlier file")
+  only(ctx, KEPT, "pass", "kept modes without an earlier file")
+  assert(w.files[FILE] == nil and w.env.arcade.vehicleModes == w.original, "a run that started without a modes file leaves none behind")
+  assert(w.afterWatch.backup == nil and w.files[BACKUP] == nil, "a run without a modes file writes no backup copy")
+
+  ctx, w = modesRun({stale = stale, first = {captures = false}, second = {captures = false}})
+  only(ctx, SAVED, "fail", "a stale disk entry without a capture in the first round")
+  local kept = verdicts(ctx, KEPT)
+  assert(kept.pass == 0 and kept.fail + kept.skip == 1, "a stale disk entry never proves that modes were kept: " .. kept.detail)
+  restored(w, stale, "a run without captures")
+
+  ctx, w = modesRun({stale = stale, second = {captures = false}})
+  only(ctx, SAVED, "pass", "a capture in the first round")
+  only(ctx, KEPT, "fail", "no capture from the second round car")
+  restored(w, stale, "a run without a second capture")
+
+  ctx, w = modesRun({stale = stale, second = {round = false}})
+  only(ctx, KEPT, "skip", "a second round car that is never placed")
+
+  ctx, w = modesRun({stale = stale, second = {captures = false}, betweenRounds = function(_, world) world.capture(SPORT) end,
+    onFrame = function(_, world) if world.round == 2 and not world.lateSent then world.lateSent = true world.roundCar = nil world.capture(SPORT) world.roundCar = 11 end end})
+  only(ctx, KEPT, "fail", "captures that arrive between the rounds or without the round car")
+
+  ctx, w = modesRun({stale = stale, second = {state = COMFORT}})
+  only(ctx, SAVED, "pass", "a capture in the first round")
+  only(ctx, KEPT, "fail", "second-round modes that differ from the first round")
+
+  ctx, w = modesRun({stale = stale, second = {model = "pickup", id = 12, state = COMFORT}})
+  only(ctx, KEPT, "pass", "the first model's entry kept while a different model is captured")
+
+  ctx, w = modesRun({stale = stale, saveBroken = true})
+  only(ctx, SAVED, "fail", "captures with settings that never reach the file")
+  only(ctx, KEPT, "skip", "a second round after a failed save")
+  restored(w, stale, "a run with a broken save")
+
+  ctx, w = modesRun({stale = stale, first = {state = PLAIN}})
+  only(ctx, SAVED, "skip", "a round car without carry-over settings")
+  only(ctx, KEPT, "skip", "a second round after a car without settings")
+
+  ctx, w = modesRun({stale = stale, saveBroken = true, noModule = true})
+  local saved = verdicts(ctx, SAVED)
+  assert(saved.pass == 0 and saved.fail + saved.skip == 1, "captures that cannot be inspected never pass: " .. saved.detail)
+
+  ctx, w = modesRun({stale = stale, first = {captures = false}, beforeFirstPoll = function(c) c.state.carRoundEnd = {reason = "caught"} end})
+  only(ctx, SAVED, "skip", "a round that ended before any capture could arrive")
+
+  ctx, w = modesRun({stale = stale, first = {captures = false}, onFrame = function(_, world)
+    if world.round == 1 and not world.pendingSet then world.pendingSet = true world.pending = true end
+  end, second = {captures = false}})
+  only(ctx, SAVED, "skip", "a first round car that is never placed")
+
+  ctx, w = modesRun({stale = stale, skipRestoreStep = true})
+  only(ctx, KEPT, "pass", "kept modes before an interrupted restore")
+  restored(w, stale, "a run whose restore step was skipped")
+
+  ctx, w = modesRun({stale = stale, stopAfterWatch = true})
+  assert(w.files[FILE] == nil, "the stale file is absent while the check runs")
+  w.suite.cleanup(ctx)
+  restored(w, stale, "a run interrupted right after the watch started")
+  noFails(ctx, "interrupted watch")
+
+  local residue = carModes.literal({byModel = {covet = {controller = {escConfigKey = "sport"}}, van = {controller = {gearboxMode = "arcade"}}},
+    last = {controller = {gearboxMode = "arcade"}}})
+  ctx, w = modesRun({stale = residue, leftover = stale})
+  local recovered = w.decode(w.afterBackup.file)
+  assert(recovered.byModel.covet.controller.escConfigKey == "comfort" and recovered.byModel.pickup and recovered.byModel.van
+    and recovered.last.controller.escConfigKey == "comfort" and hasNote(ctx, "Recovered"),
+    "modes set aside by an interrupted run are recovered, and models saved since then are kept")
+  assert(w.afterBackup.backup == w.afterBackup.file, "the recovered modes become the backup copy of this run")
+  only(ctx, SAVED, "pass", "a capture after a recovery")
+  only(ctx, KEPT, "pass", "kept modes after a recovery")
+  restored(w, w.afterBackup.file, "a run after an interrupted one")
+
+  ctx, w = modesRun({stale = nil, leftover = stale})
+  assert(w.decode(w.afterBackup.file).byModel.pickup and w.afterBackup.backup == w.afterBackup.file,
+    "a backup copy without a current file is recovered as it was")
+  restored(w, w.afterBackup.file, "a run after an interrupted one without a current file")
+
+  ctx, w = modesRun({stale = residue, leftover = "{"})
+  assert(verdicts(ctx, "check existing build").fail == 1, "an unreadable backup copy fails the check: " .. table.concat(ctx.fails, "; "))
+  assert(w.files[FILE] == residue and w.files[BACKUP] == "{" and w.env.arcade.vehicleModes == w.original,
+    "an unreadable backup copy and the current file are left untouched")
+  assert(verdicts(ctx, SAVED).pass + verdicts(ctx, KEPT).pass == 0, "nothing passes after a failed backup")
+
+  ctx, w = modesRun({stale = stale, stopAfterWatch = true})
+  w.env.arcade = {cars = w.env.arcade.cars, vehicleModes = w.original, ui = function() end}
+  w.suite.cleanup(ctx)
+  assert(w.files[FILE] == stale and w.env.arcade.vehicleModes == w.original, "cleanup after an arcade reload restores the file and leaves the new manager alone")
+  noFails(ctx, "cleanup after reload")
+end
+
 local function checkLateJoinSuite()
   local roundCar, playerId = nil, 7
   local roundCarError
