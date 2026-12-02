@@ -226,7 +226,10 @@ return function(h)
   step("you", "record single lost sighting", "Record the first lost report after that move and its original time.", nil, function(ctx)
     local s, events = ctx.state, ctx.events("cnr_lastSeen")
     for i = s.liveIndex + 1, #events do
-      if not events[i].data.live then
+      local data = events[i].data
+      if data.live then
+        assert(data.pos and near(point(data.pos), s.livePoint), "live report moved before sight was lost")
+      else
         s.lostIndex, s.lostAt, s.target = i, events[i].at, point(events[i].data.pos)
         assert(near(s.target, s.livePoint), "lost report differs from the stationary live sighting")
         return true

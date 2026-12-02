@@ -502,7 +502,10 @@ do
   reports[#reports + 1] = {data = {pos = game.vec3(0, 0, 1200)}, at = 0}
   assert(not pcall(lost.poll, ctx), "reject a lost point at the reference node instead of the observed live point")
   reports[#reports].data.pos = wirePoint
-  assert(lost.poll(ctx), "accept a lost point at the previous live position")
+  table.insert(reports, #reports, {data = {live = true, pos = wirePoint + game.vec3(40, 0, 0)}, at = -0.5})
+  assert(not pcall(lost.poll, ctx), "reject an intervening live position even when the loss returns to the anchor")
+  reports[#reports - 1].data.pos = wirePoint
+  assert(lost.poll(ctx), "accept stationary reports through loss")
   local hud = byName["hidden movement keeps reading"]
   hud.enter(ctx)
   env.cnrDisplayReading(s.token, 1)
