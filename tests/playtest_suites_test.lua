@@ -160,11 +160,13 @@ do
   end}
   env.getPlayerVehicle = function() return cars[5] end
   env.MPVehicleGE.getVehicleByGameID = function(id) return owned[id] and {} or nil end
+  env.core_vehicle_partmgmt = {buildConfigFromString=function() return {parts={engine="fixture"}}, true end}
   local spawned = 0
   env.core_vehicles = {spawnNewVehicle=function(model, options)
     assert(model == "covet" and options.autoEnterVehicle == false)
     spawned = spawned + 1
     car(12, "fixture", false)
+    if options.config then configs[12] = options.config end
     return cars[12]
   end}
   car(5, "original", true)
@@ -233,22 +235,44 @@ do
   assert(not original.poll(c) and hidden == false, "show the collapsed HUD through the settings action")
   env.cnr178Hud(c.state.hudToken, c.t, true, false, false, true, false, false)
   assert(not original.poll(c), "a missing announcements app cannot observe leaks")
-  hud(true, false, false)
-  assert(original.poll(c), "registered fixture must become the original")
-  cars[12], owned[12] = nil, nil
+  env.cnr178Hud(c.state.hudToken, c.t, false, false, false, true, true, false, true)
+  assert(original.poll(c), "a sitting-out observer with a registered fixture must be accepted")
+  local saved = configs[12]
+  -- Reconfiguration keeps the object and ID but replaces the configuration.
+  configs[12] = {parts={engine="player"}}
+  cars[12].delete = function() error("deleted reconfigured player car") end
   car(18, "fixture", true)
-  listeners.cnr_parkBystanderCars({on=true})
-  local afterStop
+  local afterStop, failure, logs = nil, nil, {}
   env.core_jobsystem = {create=function(fn) afterStop = fn end}
-  steps.cleanup(c)
-  assert(afterStop, "interrupted cleanup waits for unpark")
+  env.log = function(level, tag, msg) logs[level] = msg end
+  c.fail = function(_, detail) failure = detail end
+  steps.cleanup(c) -- no park event delivered to this suite
+  assert(afterStop and failure, "report outstanding cleanup and wait for a late restoration")
+  local ticks = 0
   afterStop({sleep=function()
-    car(17, "fixture", true)
-    configs[17] = configs[12]
-    cars[17].delete = function() cars[17] = nil end
+    ticks = ticks + 1
+    if ticks == 125 then -- issuer may spend 120 seconds waiting for car-parked before stopping Practice
+      car(17, "fixture", false)
+      configs[17] = saved
+      cars[17].delete = function() assert(owned[17]); cars[17] = nil end
+    elseif ticks == 127 then
+      owned[17] = true
+    end
   end})
-  assert(hidden, "restore the original HUD preference")
-  assert(not cars[17] and cars[18], "remove only the marked restored fixture")
+  assert(ticks == 127 and hidden, "wait for restoration and registration and restore HUD preference")
+  assert(not cars[17] and cars[12] and cars[18], "remove only the marked restored fixture")
+
+  c.state = {}
+  original.enter(c)
+  assert(not original.poll(c), "fresh fixture is still registering")
+  assert(configs[12].cnr178Fixture == c.state.hudToken, "spawn with marker before readiness")
+  configs[12] = {parts={engine="replacement"}}
+  cars[12].delete = function() error("deleted unmarked replacement before original-ready") end
+  failure, afterStop = nil, nil
+  steps.cleanup(c)
+  assert(afterStop and failure, "unresolved cleanup is recorded before the runner closes")
+  afterStop({sleep=function() end})
+  assert(logs.E and cars[12], "bounded cleanup logs unresolved fixture without deleting replacement")
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}

@@ -77,7 +77,7 @@ Remove the installed runner, app and suites with the same arcade-base checkout.
 
 ## Practice crash on the expiry tick (#178)
 
-Run `cnr_178_practice_crash` with the multi-client conductor on an idle test server with room for a runner and two AI cars. The extra client runs Practice as the runner. Your client is the bystander and needs a registered personal car. Both clients need the Cops and Robbers HUD visible and the issuer needs the Announcements app. From the maintainer’s checkout of `develop`, use the reviewed ticket SHA and the shared runner checkout.
+Run `cnr_178_practice_crash` with the multi-client conductor on an idle test server with room for a runner and two AI cars. The extra client must be participating in the lobby to run Practice as the runner. Your client is the bystander and may sit out. The suite uses your existing personal car or spawns a temporary Covet and waits for BeamMP to register it. Cleanup removes the marked fixture, including its restored copy. Both clients must show the Cops and Robbers HUD and Announcements apps. The suite expands a collapsed HUD and restores that preference afterward. From the maintainer’s checkout of `develop`, use the reviewed ticket SHA and the shared runner checkout.
 
 ```sh
 make playtest SUITE=cnr_178_practice_crash SHA="$SHA" ARCADE_BASE="$ARCADE_BASE"

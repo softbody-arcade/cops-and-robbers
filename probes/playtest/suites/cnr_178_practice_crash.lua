@@ -19,9 +19,9 @@ local function listen(ctx)
   end)
   assert(not _G.cnr178Hud, "HUD reader already installed")
   s.hudToken = ctx.launch or tostring({})
-  s.hudReader = function(token, sampledAt, lobby, escaped, crash, hud, announce, hidden)
+  s.hudReader = function(token, sampledAt, waiting, escaped, crash, hud, announce, hidden, sittingOut)
     if token ~= s.hudToken then return end
-    s.lastHudAt, s.lobby = sampledAt, lobby
+    s.lastHudAt, s.lobby, s.sittingOut = sampledAt, waiting or sittingOut, sittingOut
     s.hud, s.announce, s.hidden = hud, announce, hidden
     s.escaped = s.escaped or escaped
     s.crashVisible = s.crashVisible or crash
@@ -39,12 +39,12 @@ local function readHud(ctx)
     const visible = (selector, text) => Array.from(document.querySelectorAll(selector)).some(el =>
       el.getClientRects().length && getComputedStyle(el).visibility === "visible" &&
       (!text || el.innerText.trim() === text))
-    const lobby = visible(".hud-lobby .status", "Waiting for the host to start a round") ||
-      visible(".hud-lobby .status", "You're sitting out")
+    const waiting = visible(".hud-lobby .status", "Waiting for the host to start a round")
+    const sittingOut = visible(".hud-lobby .status", "You're sitting out")
     const escaped = visible(".hud-result .cnr-hud-title", "ESCAPED")
     const crash = visible(".hud-notices .notice span", %s)
-    window.bngApi.engineLua(%s + [lobby, escaped, crash, visible(".cnr-hud"),
-      visible(".cnr-fit-box .announce"), visible(".hud-tab")].join(",") + ") end")
+    window.bngApi.engineLua(%s + [waiting, escaped, crash, visible(".cnr-hud"),
+      visible(".cnr-fit-box .announce"), visible(".hud-tab"), sittingOut].join(",") + ") end")
   })()]], jsonEncode(NOTICE), jsonEncode(prefix)))
 end
 
@@ -109,21 +109,24 @@ local function observerCar(s)
   if seated and seated:getJBeamFilename() ~= "unicycle" and not MPVehicleGE.getVehicleByGameID(seated:getID()) then
     return seated
   end
-  local car = assert(core_vehicles.spawnNewVehicle("covet", {autoEnterVehicle=false}), "observer fixture spawn failed")
+  local config, found = core_vehicle_partmgmt.buildConfigFromString("/vehicles/covet/", "/vehicles/covet/DXi_M.pc", true)
+  assert(found and config, "observer fixture configuration unavailable")
+  config.cnr178Fixture = s.hudToken
+  local car = assert(core_vehicles.spawnNewVehicle("covet", {autoEnterVehicle=false, config=config}), "observer fixture spawn failed")
   s.fixtureId, s.fixture = car:getID(), car
   return car
 end
 
 local function removeFixture(s)
-  local car = be:getObjectByID(s.fixtureId)
-  if car and car == s.fixture then car:delete(); return true end
-  -- The spectator restores the saved config on a new object. Identical player
-  -- cars can share every visible part, so only delete our tagged copy.
-  for id in pairs(MPVehicleGE.getOwnMap()) do
-    local data = core_vehicle_manager.getVehicleData(tonumber(id))
-    if data and data.config and data.config.cnr178Fixture == s.hudToken then
-      local restored = be:getObjectByID(tonumber(id))
-      if restored then restored:delete(); return true end
+  -- Registration can complete after cleanup starts. A player can also replace
+  -- a vehicle's configuration while retaining the original BeamNG object.
+  for key in pairs(MPVehicleGE.getOwnMap()) do
+    local id = tonumber(key)
+    local car = be:getObjectByID(id)
+    local data = core_vehicle_manager.getVehicleData(id)
+    if car and MPVehicleGE.isOwn(id) and data and data.config and data.config.cnr178Fixture == s.hudToken then
+      car:delete()
+      return true
     end
   end
 end
@@ -132,12 +135,20 @@ local function cleanup(ctx)
   local s = ctx.state
   if _G.cnr178Hud == s.hudReader then _G.cnr178Hud = nil end
   if s.unhid then copsAndRobbers.ui({action="setting", key="hudHidden", value=true}) end
-  if s.fixtureId and not removeFixture(s) and s.parked then
+  if s.fixtureId and not removeFixture(s) then
+    -- Runner results close when this callback returns. Record the uncertainty
+    -- now, then report the eventual outcome in the engine log.
+    ctx.fail("observer fixture cleanup", "No registered car with marker " .. s.hudToken .. " yet; waiting for restoration or registration")
     core_jobsystem.create(function(job)
-      for _ = 1, 120 do
+      -- Allow the issuer its 120-second parking timeout, then time to stop and restore.
+      for _ = 1, 180 do
         job.sleep(1)
-        if removeFixture(s) then return end
+        if removeFixture(s) then
+          log("I", "cnr178", "Removed delayed observer fixture " .. s.hudToken)
+          return
+        end
       end
+      log("E", "cnr178", "Observer fixture cleanup unresolved after 180 seconds for marker " .. s.hudToken)
     end)
   end
   if s.practiceRequest then command(ctx, "stop", s.practiceRequest) end
@@ -161,7 +172,10 @@ return function(h)
         car and car:getJBeamFilename() or "missing", tostring(car and car:getID()), tostring(owned),
         tostring(registered), tostring(type(cfg) == "table")))
       if not cfg or not visible then return end
-      if s.fixtureId then core_vehicle_manager.getVehicleData(s.fixtureId).config.cnr178Fixture = s.hudToken end
+      if s.fixtureId then
+        assert(core_vehicle_manager.getVehicleData(car:getID()).config.cnr178Fixture == s.hudToken,
+          "observer fixture configuration changed before registration")
+      end
       assert(not s.escaped and not s.crashVisible, "previous result or crash notice still visible")
       s.original, s.originalId = deepcopy(cfg), car:getID()
       ctx.signal("original-ready")
@@ -178,8 +192,17 @@ return function(h)
       local s = ctx.state
       local visible = hudReady(ctx)
       local ready = ctx.signaled("you", "original-ready")
-      readiness(ctx, "panel=" .. tostring(s.panel and s.panel.phase) .. " original-ready=" .. tostring(ready))
-      if not s.panel or not ready or not visible then return end
+      local participating = false
+      local nickname = MPConfig.getNickname()
+      for _, player in ipairs(s.panel and s.panel.players or {}) do
+        if player.name == nickname then
+          participating = not player.sitOut
+          break
+        end
+      end
+      readiness(ctx, "panel=" .. tostring(s.panel and s.panel.phase) .. " original-ready=" .. tostring(ready)
+        .. " issuer participating=" .. tostring(participating) .. " HUD sitting out=" .. tostring(s.sittingOut))
+      if not participating or not ready or not visible or s.sittingOut then return end
       assert(not s.escaped and not s.crashVisible, "previous issuer result or crash notice still visible")
       assert(s.panel.phase == "idle", "issuer must start in the idle lobby")
       s.practiceRequest = ctx.launch
