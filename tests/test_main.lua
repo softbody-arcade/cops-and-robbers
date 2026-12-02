@@ -2148,7 +2148,7 @@ for _, case in ipairs({
     local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
     local primary, original = readFileAt(path), readFileAt(held)
     local pending = store.pendingConditional(path) ~= nil
-    local warned = env.logHas("pending file save")
+    local warned = env.logHas("inspect " .. path .. " and the displaced original at " .. held)
     env.cleanup()
     if case.edit then assertEq(primary, case.edit) else assertSavedColors(primary, "#ff8800") end
     if case.confirmed then
@@ -2171,7 +2171,7 @@ for _, fault in ipairs({ "changed bytes", "read failure", "removed before readba
     local path = env.dir .. "data/colors.json"
     local store = require("arcade.store")
     local config, popen, rename, read = package.config, io.popen, os.rename, store.read
-    local published = false
+    local published, occupiedReads = false, 0
     local function afterPublish()
       published = true
       if fault == "removed before readback" then
@@ -2206,6 +2206,7 @@ for _, fault in ipairs({ "changed bytes", "read failure", "removed before readba
       return ok, err, code
     end
     store.read = function(file)
+      if calls == 2 and file == path and fault == "occupied before publication" then occupiedReads = occupiedReads + 1 end
       if published and file == path and fault == "read failure" then return nil, "read denied" end
       return read(file)
     end
@@ -2213,6 +2214,7 @@ for _, fault in ipairs({ "changed bytes", "read failure", "removed before readba
     local ok, err = pcall(function()
       env.call("cnr_color", 1, '{"hex":"#f80"}')
       mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+      assertEq(occupiedReads, 0)
       pending = store.pendingConditional(path)
       first = readFileAt(path)
       env.call("cnr_color", 1, '{"hex":"#abc"}')

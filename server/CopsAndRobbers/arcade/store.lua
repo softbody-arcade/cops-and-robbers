@@ -155,9 +155,8 @@ local function writeConditional(path, content, expected, archive)
           if recoveryEntry(path) then return true end
           return nil, "the primary disappeared before displacement could be confirmed"
         end
-        local _, readErr, code = store.read(path)
-        if code == 2 then return true end
-        return nil, readErr or "check the primary against the complete staged station file"
+        if publicationAttempted or not recoveryEntry(path) then return true end
+        return nil, "check the primary against the complete staged station file"
       end
       if not recoveryEntry(held) then return true end
       return stationHost.moveExclusive(held, path)
@@ -226,6 +225,10 @@ local function writeConditional(path, content, expected, archive)
   end
 
   local function recoveryError(reason, confirmed)
+    if windows and source then
+      return nil, tostring(reason) .. "; pending file save: stop other writers and inspect " .. path
+        .. " and the displaced original at " .. held .. "; keep copies before clearing recovery files", confirmed
+    end
     return nil, tostring(reason) .. "; " .. recoveryMessage(path, staged, held, stagedVerified), confirmed
   end
   local function verificationError(file, wanted, mismatch)
