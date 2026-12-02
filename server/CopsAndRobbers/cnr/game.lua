@@ -890,6 +890,7 @@ function M.new(ctx)
     answer(replacement and "New build: " .. build.label(replacement) or "Build reset")
   end
 
+  local acceptedPracticeRequests = {}
   local function startCommand(pid, cmd, msg)
     local practiceConfig
     if msg.practiceSettings ~= nil then return refuse(pid, "Client Practice settings are unsupported") end
@@ -905,9 +906,14 @@ function M.new(ctx)
       }
       for key,value in pairs(fixture) do practiceConfig[key] = value end
     end
+    local request = msg.practiceRequest
+    if cmd.name == "test" and request and acceptedPracticeRequests[request] then
+      return refuse(pid, "Practice request already used")
+    end
     local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest, practiceConfig = practiceConfig })
     if started and cmd.name == "test" then
-      game.current.practiceRequest = msg.practiceRequest
+      game.current.practiceRequest = request
+      if request then acceptedPracticeRequests[request] = true end
       if practiceConfig then game.crashFixtureTick = 0; game:pushRules(pid) end
     end
   end

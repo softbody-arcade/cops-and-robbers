@@ -166,7 +166,21 @@ test("the crash suite's delayed GO cannot release a replacement normal round", f
     if step.name == "Crash AI cop 1 on expiry" then step.poll(ctx) end
   end
   assertEq(captured.text,"go")
+  server.call("cnr_vehiclePicked", 1, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
+  panel(server,1,captured)
+  assert(server.lastSent("cnr_countdown"),"the captured GO must start its original Practice")
   stop()
+  server.sent = {}
+  panel(server,1,{action="command",text="test runner",practiceRequest="extra-client"})
+  assertEq(server.lastSent("cnr_pickVehicle"),nil,"an accepted tag cannot start a second Practice")
+  panel(server,1,{action="command",text="test runner",practiceRequest="new-practice"})
+  server.call("cnr_vehiclePicked", 1, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
+  server.sent = {}
+  panel(server,1,captured)
+  stop()
+  assertEq(server.lastSent("cnr_countdown"),nil)
+  assertEq(server.lastSent("cnr_roundEnd"),nil)
+  server.panel(1,"stop")
   server.startRound()
   server.sent = {}
   panel(server,1,captured)
