@@ -409,20 +409,29 @@ do
   env._G = env
   local position = game.vec3(0, -640, 1200)
   local vehicle = {getPosition = function() return position end, getID = function() return 7 end,
+    getVelocity = function() return {length = function() return 0 end} end,
     queueLuaCommand = function() end, getRefNodeId = function() return 0 end,
     setClusterPosRelRot = function(_, _, x, y, z) position = game.vec3(x, y, z) end,
     applyClusterVelocityScaleAdd = function() end}
+  local seated, assignedKey = vehicle, nil
+  local vehicles = {}
+  env.MPConfig = {getPlayerServerID = function() return 3 end}
+  env.MPVehicleGE = {getVehicles = function() return vehicles end}
   local function panel() end
   env.copsAndRobbers = {panel = panel}
   env.require = function(name)
-    if name == "copsAndRobbers/game" then return {ownVehicle = function() return vehicle end} end
+    if name == "copsAndRobbers/game" then return {ownVehicle = function() return seated end} end
+    if name == "copsAndRobbers/traffic" then return {roundCar = function(pid)
+      assert(pid == 3)
+      return assignedKey
+    end} end
     assert(name == "copsAndRobbers/apps")
     return {isOpen = function() return false end}
   end
   local units = "imperial"
   env.settings = {getValue = function() return units end, setValue = function(_, value) units = value end}
   env.core_environment = {getGravity = function() return -9.81 end}
-  env.be = {queueJS = function() end, getObjectByID = function() return vehicle end}
+  env.be = {queueJS = function() end, getObjectByID = function(_, id) if id == 7 then return vehicle end end}
   env.jsonEncode = function(value) return value end
   local response
   env.TriggerClientEvent = function(name, data) if name == "cnr_stationList" then response = data end end
@@ -434,14 +443,73 @@ do
   byName["you listens"].enter(ctx)
   assert(units == "metric")
   local s = ctx.state
-  s.target, s.lostIndex, s.lostAt = game.vec3(0, 0, 1200), 1, 0
+  local go, signals = 0, {}
+  ctx.send = function(_, msg) if msg.text == "go" then go = go + 1 end end
+  ctx.store = {get = function() return "Guest" end}
+  ctx.signal = function(name) signals[ctx.role .. "/" .. name] = true end
+  ctx.signaled = function(role, name) return signals[role .. "/" .. name] end
+  s.panel = {can = {go = true}}
+  local start = byName["start chase"]
+  start.enter(ctx)
+  start.poll(ctx)
+  assert(go == 0, "random-car GO must wait even when the panel enables it immediately")
+  local release = byName["release ready cars"]
+  for _, role in ipairs({"you", "runner"}) do
+    ctx.role = role
+    local ready = byName[role .. " confirms round car"]
+    s.setup, assignedKey, seated = nil, nil, nil
+    assert(not ready.poll(ctx), "wait for round setup")
+    s.setup = {role = role == "you" and "cop" or "runner"}
+    seated = vehicle
+    assert(not ready.poll(ctx), "an unrelated owned seat before assignment is insufficient")
+    assignedKey = "3-1"
+    vehicles[assignedKey] = {gameVehicleID = 7, isSpawned = false}
+    assert(not ready.poll(ctx), "wait for the assigned car to spawn")
+    vehicles[assignedKey].isSpawned = true
+    seated = {getID = function() return 19 end}
+    assert(not ready.poll(ctx), "another owned car cannot stand in for the assigned car")
+    seated = nil
+    assert(not ready.poll(ctx), "wait for the assigned seat")
+    seated = vehicle
+    assert(ready.poll(ctx), "signal readiness from the assigned seat")
+    if role == "you" then
+      assert(not release.poll(ctx) and go == 0, "GO must also wait for the guest")
+    end
+  end
+  ctx.role = "you"
+  seated = nil
+  assert(not release.poll(ctx), "recheck the host's seat before GO")
+  seated = vehicle
+  assert(release.poll(ctx) and go == 1, "both assigned clients are ready")
+  s.released, s.setup = true, {role = "cop"}
+  seated = {getID = function() return 19 end}
+  assert(not byName["you takes position"].poll(ctx) and not s.vehicle, "never capture or move an unrelated seat")
+  seated = vehicle
+  local placeCop = byName["you takes position"]
+  assert(not placeCop.poll(ctx) and s.vehicle == vehicle, "capture the assigned car and move it into place")
+  assert(placeCop.poll(ctx), "require a stationary cop at the placement point")
+  local wirePoint = game.vec3(1.7, -2.4, 1200.8)
+  local acquire = byName["acquire then lose sight"]
+  assert(not acquire.poll(ctx), "ignore reports from before the runner settled")
+  reports[#reports + 1] = {data = {live = true, pos = game.vec3(8, 0, 1200)}, at = -3}
+  assert(not acquire.poll(ctx), "one report cannot prove the runner is stationary")
+  reports[#reports + 1] = {data = {live = true, pos = wirePoint}, at = -2}
+  assert(not acquire.poll(ctx), "wait while live positions are changing")
+  reports[#reports + 1] = {data = {live = true, pos = wirePoint}, at = -1}
+  assert(acquire.poll(ctx), "acquire the stationary live point with a nonzero center-of-gravity offset")
+  assert(position:distance(wirePoint + game.vec3(0, -640, 0)) < 0.001, "place the cop south of the wire point")
+  local lost = byName["record single lost sighting"]
+  reports[#reports + 1] = {data = {pos = game.vec3(0, 0, 1200)}, at = 0}
+  assert(not pcall(lost.poll, ctx), "reject a lost point at the reference node instead of the observed live point")
+  reports[#reports].data.pos = wirePoint
+  assert(lost.poll(ctx), "accept a lost point at the previous live position")
   local hud = byName["hidden movement keeps reading"]
   hud.enter(ctx)
   env.cnrDisplayReading(s.token, 1)
   assert(not hud.poll(ctx), "a reset age must not pass")
   env.cnrDisplayReading(s.token, 10)
   assert(hud.poll(ctx), "the age must come from the original packet")
-  reports[2] = reports[1]
+  reports[#reports + 1] = reports[1]
   assert(not pcall(hud.poll, ctx), "an extra sight report invalidates the run")
 
   byName["isolate panel fixtures"].enter(ctx)

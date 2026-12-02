@@ -16,8 +16,7 @@ local function move(vehicle, pos)
   vehicle:applyClusterVelocityScaleAdd(node, 0, 0, 0, 0)
 end
 
-local function suspend(s)
-  local vehicle = car()
+local function suspend(s, vehicle)
   s.vehicle, s.vehicleId = vehicle, vehicle:getID()
   s.originalPos, s.gravity = vehicle:getPosition(), core_environment.getGravity()
   vehicle:queueLuaCommand("obj:setGravity(0)")
@@ -37,6 +36,23 @@ end
 
 local function near(a, b)
   return a:distance(b) < 0.3
+end
+
+local function roundVehicle(pid)
+  local key = require("copsAndRobbers/traffic").roundCar(pid)
+  local entry = key and MPVehicleGE.getVehicles()[key]
+  local id = entry and not entry.isDeleted and entry.isSpawned ~= false and tonumber(entry.gameVehicleID)
+  return id and be:getObjectByID(id)
+end
+
+local function seatedRoundVehicle()
+  local assigned = roundVehicle(MPConfig.getPlayerServerID())
+  if assigned and assigned == require("copsAndRobbers/game").ownVehicle() then return assigned end
+end
+
+local function chaseCar(s)
+  assert(s.vehicle and s.vehicle == seatedRoundVehicle(), "left the assigned chase vehicle")
+  return s.vehicle
 end
 
 local function readDom(s, script)
@@ -149,39 +165,70 @@ return function(h)
     assert(ctx.state.settingsReply.ok, ctx.state.settingsReply.text)
     return true
   end)
-  step("you", "start chase", "Start a two-player round and release the cars when both are ready.", function(ctx)
+  step("you", "start chase", "Start a two-player round with the guest as runner.", function(ctx)
     ctx.state.round = true
     command(ctx, "start " .. ctx.store.get("177-runner"))
-  end, function(ctx)
-    local s = ctx.state
-    if s.panel.can.go and not s.panel.goBlocked then command(ctx, "go"); return true end
-  end, 120)
+  end)
+  for _, role in ipairs({"runner", "you"}) do
+    step(role, role .. " confirms round car", "Wait for server assignment, local spawn and the correct seat.", nil, function(ctx)
+      local setup = ctx.state.setup
+      if not setup then return end
+      assert(setup.role == (role == "you" and "cop" or "runner"), "unexpected chase role")
+      if not seatedRoundVehicle() then return end
+      ctx.signal("round-car-ready")
+      return true
+    end, 180)
+  end
+  step("you", "release ready cars", "Send GO once both clients have confirmed their assigned seats.", nil, function(ctx)
+    local p = ctx.state.panel
+    if ctx.signaled("runner", "round-car-ready") and seatedRoundVehicle() and p.can.go and not p.goBlocked then
+      command(ctx, "go")
+      return true
+    end
+  end, 180)
 
   for _, role in ipairs({"runner", "you"}) do
     step(role, role .. " takes position", "Wait for release and place the stationary cars in clear sight above the map.", nil, function(ctx)
       local s = ctx.state
       if not s.released then return end
-      assert(s.setup.role == (role == "you" and "cop" or "runner"), "unexpected chase role")
+      local vehicle = seatedRoundVehicle()
+      if not vehicle then return end
+      if not s.vehicle then suspend(s, vehicle) end
+      assert(s.vehicle == vehicle, "assigned vehicle changed during placement")
       local target = vec3(0, role == "you" and -16 or 0, 1200)
-      if not s.vehicle then suspend(s) end
-      if near(car():getPosition(), target) then return true end
-      move(car(), target)
+      if near(vehicle:getPosition(), target) and vehicle:getVelocity():length() < 0.1 then
+        if role == "runner" then ctx.signal("runner-stationary") end
+        return true
+      end
+      move(vehicle, target)
     end, 180)
   end
-  step("you", "acquire then lose sight", "Wait for a live report at the fixed point, then move the cop out of visual range.", nil, function(ctx)
-    local events = ctx.events("cnr_lastSeen")
-    local last = events[#events]
-    if not last or not last.data.live or not near(point(last.data.pos), vec3(0, 0, 1200)) then return end
-    ctx.state.liveIndex = #events
-    move(car(), vec3(0, -640, 1200))
-    return true
+  step("you", "wait for stationary runner", "Wait for the guest to settle and its round car to arrive on the cop client.", nil, function(ctx)
+    if not ctx.signaled("runner", "runner-stationary") then return end
+    local runner = roundVehicle(ctx.state.setup.runnerId)
+    return runner and near(runner:getPosition(), vec3(0, 0, 1200)) or false
+  end)
+  step("you", "acquire then lose sight", "Wait for consecutive stationary live reports and place the cop 640 m south of the reported point.", nil, function(ctx)
+    local s, events = ctx.state, ctx.events("cnr_lastSeen")
+    if not s.liveIndex then s.liveIndex = #events; return end
+    local stationary = false
+    for i = s.liveIndex + 1, #events do
+      local data = events[i].data
+      local pos = data.live and data.pos and point(data.pos) or nil
+      stationary = pos and s.livePoint and near(s.livePoint, pos)
+      s.liveIndex, s.livePoint = i, pos
+    end
+    if stationary then
+      move(chaseCar(s), s.livePoint + vec3(0, -640, 0))
+      return true
+    end
   end)
   step("you", "record single lost sighting", "Record the first lost report after that move and its original time.", nil, function(ctx)
     local s, events = ctx.state, ctx.events("cnr_lastSeen")
     for i = s.liveIndex + 1, #events do
       if not events[i].data.live then
         s.lostIndex, s.lostAt, s.target = i, events[i].at, point(events[i].data.pos)
-        assert(near(s.target, vec3(0, 0, 1200)), "lost report was not at the stationary runner")
+        assert(near(s.target, s.livePoint), "lost report differs from the stationary live sighting")
         return true
       end
     end
@@ -199,7 +246,7 @@ return function(h)
     end, function(ctx)
       local s = ctx.state
       assert(#ctx.events("cnr_lastSeen") == s.lostIndex, "a second sight report invalidated this sample")
-      assert(near(car():getPosition(), s.target + vec3(0, offset, 0)), "cop moved away from its observation point")
+      assert(near(chaseCar(s):getPosition(), s.target + vec3(0, offset, 0)), "cop moved away from its observation point")
       local age = read(ctx.t)
       if age and math.abs(age - (ctx.t - s.lostAt)) < 1.8 and age >= math.max(minimumAge, s.minAge or 0) then
         s.minAge = age + 1
@@ -214,22 +261,20 @@ return function(h)
   step("runner", "hidden runner moved", "Move only the hidden runner and verify its new position before signaling the cop.", nil, function(ctx)
     if not ctx.signaled("you", "move-runner") then return end
     local target = vec3(350, 0, 1200)
-    if not near(car():getPosition(), target) then move(car(), target); return end
+    local vehicle = chaseCar(ctx.state)
+    if not near(vehicle:getPosition(), target) then move(vehicle, target); return end
     ctx.signal("runner-moved")
     return observed("hidden runner moved", "350 m east of the sighting", ctx)
   end, 120)
   step("you", "wait for hidden runner", "Confirm the new runner position on the cop client.", nil, function(ctx)
     if not ctx.signaled("runner", "runner-moved") then return end
-    local id = ctx.state.setup.runnerId
-    local key = require("copsAndRobbers/traffic").roundCar(id)
-    local entry = key and MPVehicleGE.getVehicles()[key]
-    local obj = entry and entry.gameVehicleID and be:getObjectByID(entry.gameVehicleID)
+    local obj = roundVehicle(ctx.state.setup.runnerId)
     return obj and near(obj:getPosition(), vec3(350, 0, 1200)) or false
   end)
   hud("hidden movement keeps reading", "640 m N", -640, 4)
   step("you", "move cop past sighting", "Move only the cop to 60 m north of the recorded coordinates.", function(ctx)
-    move(car(), ctx.state.target + vec3(0, 60, 0))
-  end, function(ctx) return near(car():getPosition(), ctx.state.target + vec3(0, 60, 0)) end)
+    move(chaseCar(ctx.state), ctx.state.target + vec3(0, 60, 0))
+  end, function(ctx) return near(chaseCar(ctx.state):getPosition(), ctx.state.target + vec3(0, 60, 0)) end)
   hud("cop movement changes reading", "60 m S", 60, 8, function(ctx) ctx.signal("restore-runner") end)
   step("runner", "restore runner", "Return the runner car to its starting pose before the round ends.", nil, function(ctx)
     if not ctx.signaled("you", "restore-runner") then return end
@@ -262,7 +307,7 @@ return function(h)
     ctx.send("cnr_panel", {action = "close"})
     ctx.send("cnr_board", {action = "close"})
     local s = ctx.state
-    suspend(s)
+    suspend(s, car())
     move(car(), vec3(0, 0, 1200))
     s.panelHandler = copsAndRobbers.panel
     copsAndRobbers.panel = function(msg)
