@@ -299,11 +299,23 @@ assert(lastRestore < firstMap, "cnr_all runs the map change last, after the rest
 local libOk, libError = pcall(loadSuite, "cnr_lib", setmetatable({}, {__index = _G}))
 assert(not libOk and tostring(libError):find("library", 1, true), "cnr_lib explains that it is a library")
 
+do
+  local server, pid = {}, 7
+  helpers.fixtureSession = setmetatable({
+    MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return server end},
+    MPConfig = {getPlayerServerID = function() return pid end},
+  }, {__index = _G})
+  function helpers.afterPreflight(state)
+    state.reloadServer, state.reloadPid = server, pid
+    return state
+  end
+end
+
 local function settingsSent(steps, stepName, saved)
   for _, step in ipairs(steps) do
     if step.name == stepName then
       local sent
-      local ctx = {state = {panel = {phase = "idle"}, saved = saved or setmetatable({}, {__index = function() return 1 end}), changed = {}, replies = {}}, t = 0,
+      local ctx = {state = helpers.afterPreflight({panel = {phase = "idle"}, saved = saved or setmetatable({}, {__index = function() return 1 end}), changed = {}, replies = {}}), t = 0,
         send = function(_, payload) sent = payload.values end,
         fail = function(_, why) error(why) end}
       step.enter(ctx)
@@ -313,7 +325,7 @@ local function settingsSent(steps, stepName, saved)
   end
   error("missing step " .. stepName)
 end
-local allSteps = loadSuite("cnr_all", setmetatable({}, {__index = _G}))
+local allSteps = loadSuite("cnr_all", setmetatable({}, {__index = helpers.fixtureSession}))
 local throttleSettings = settingsSent(allSteps, "#12 throttle / #12 throttle settings")
 assert(throttleSettings.runnerCountdownSeconds == 3 and throttleSettings.headStartSeconds == 7, "throttle uses the default round timings")
 local nightSettings = settingsSent(allSteps, "#12 night sight / #12 night sight settings")
@@ -329,13 +341,13 @@ for _, group in ipairs({"#12 daylight sight", "#12 night sight"}) do
   assert(freeze and unfreeze, group .. " must freeze and unfreeze AI")
 end
 
-local settingsSteps = loadSuite("cnr_all", setmetatable({}, {__index = _G}))
+local settingsSteps = loadSuite("cnr_all", setmetatable({}, {__index = helpers.fixtureSession}))
 local stormSettings = 0
 for _, step in ipairs(settingsSteps) do
   if step.timeout and step.name:find("settings", 1, true) then
     local sent
     local saved = setmetatable({}, {__index = function() return 1 end})
-    local ctx = {state = {panel = {phase = "idle"}, saved = saved, changed = {}, replies = {}}, t = 0,
+    local ctx = {state = helpers.afterPreflight({panel = {phase = "idle"}, saved = saved, changed = {}, replies = {}}), t = 0,
       send = function(_, payload) sent = payload.values end,
       fail = function(_, why) error(why) end}
     step.enter(ctx)
@@ -365,7 +377,7 @@ local game = setmetatable({
   },
   arcade = {conditions = {weather = function() return "thunderstorm" end}},
   copsAndRobbers = {ui = function() end},
-}, {__index = _G})
+}, {__index = helpers.fixtureSession})
 local steps = loadSuite("cnr_all", game)
 local function indexOf(name)
   for i, step in ipairs(steps) do if step.name == name then return i end end
@@ -885,7 +897,7 @@ do
   game.arcade = {conditions = {roofedAt = function(pos) roofedPos = pos return math.abs(pos.x - spots.rainCovered.x) < 1 end}}
 
   local function newCtx()
-    local c = {state = {panel = {phase = "running"}, sightRows = {}}, t = 0, checks = {}, notes = {}, started = 0}
+    local c = {state = helpers.afterPreflight({panel = {phase = "running"}, sightRows = {}}), t = 0, checks = {}, notes = {}, started = 0}
     c.check = function(name, ok) c.checks[name] = ok end
     c.pass = function(name) c.checks[name] = true end
     c.note = function(text) c.notes[#c.notes + 1] = text end
@@ -1550,7 +1562,7 @@ end
 local checks, skips, commands = {}, {}, {}
 local elapsed = 0
 local ctx = {
-  state = {panel = {phase = "running"}}, t = 0,
+  state = helpers.afterPreflight({panel = {phase = "running"}}), t = 0,
   elapsed = function() return elapsed end,
   send = function(_, payload) commands[#commands + 1] = payload.text end,
   check = function(name, ok) checks[name] = ok end,
@@ -1674,6 +1686,340 @@ prefCtx.state.unloaded = nil
 steps.cleanup(prefCtx, true)
 assert(savedPrefs.route == "never", "cleanup restores the route preference")
 game.require, game.copsAndRobbers = originalRequire, originalGame
+
+do
+  for _, missing in ipairs({"server", "player", "unassigned player"}) do
+    local env = setmetatable({}, {__index = game})
+    local server, pid = {}, 7
+    if missing == "server" then server = nil
+    elseif missing == "player" then pid = nil
+    else pid = -1 end
+    env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return server end}
+    env.MPConfig = {getPlayerServerID = function() return pid end}
+    env.AddEventHandler, env.TriggerServerEvent = true, true
+    env.extensions = {isExtensionLoaded = function() return true end}
+    local writes = 0
+    local function write() writes = writes + 1 end
+    env.copsAndRobbers = {ui = write}
+    env.be = {getGroundModel = function()
+      return {data = {staticFrictionCoefficient = 1, slidingFrictionCoefficient = 1}}
+    end}
+    local suite = loadSuite("cnr_reload", env)
+    local ctx = {state = {panel = {phase = "idle", settings = {catchHoldSeconds = 12}}}, t = 0, send = write,
+      listen = function() end, pass = function() end, fail = function() end, note = function() end, skip = function() end}
+    local preflight = suite[1]
+    preflight.enter(ctx)
+    local result = preflight.poll(ctx)
+    server, pid = {}, 7
+    suite[2].enter(ctx)
+    suite[2].poll(ctx)
+    suite.cleanup(ctx)
+    assert(writes == 0 and result == "abort", "preflight without original " .. missing ..
+      " identity must reject the panel snapshot and send nothing before or after a replacement session")
+  end
+end
+
+for _, withoutObservation in ipairs({false, "arcade", "copsAndRobbers"}) do
+  local env = setmetatable({}, {__index = game})
+  env._G = env
+  local suite = loadSuite("cnr_reload", env)
+  local function step(label)
+    for _, item in ipairs(suite) do
+      if item.name == "#73 reload / " .. label then return item end
+    end
+    error("missing reload step " .. label)
+  end
+
+  local events, passed, sent, packets, restored = {}, {}, {}, {}, {}
+  local sitOutRestored
+  local active = {arcade = true, copsAndRobbers = true}
+  local sample, loads, hidden, deferSample, callbacks = {}, {}, true, false, {}
+  local pid, server = 7, {}
+  env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return server end}
+  env.MPConfig = {getPlayerServerID = function() return pid end}
+  env.jsonEncode = function(value) return string.format("%q", value) end
+  env.jsonDecode = function() return sample end
+  env.require = function(name)
+    if name == "copsAndRobbers/playerSettings" then return settingsModule end
+    assert(name ~= "copsAndRobbers/hudfeed", "playtest must let server replies restore the HUD")
+    return require(name)
+  end
+  env.jsonReadFile = function() return {hudHidden = hidden} end
+  env.copsAndRobbers = {ui = function(msg)
+    if msg.action == "setting" then hidden = msg.value end
+    if msg.action == "color" then restored[#restored + 1] = msg.hex or false end
+    if msg.action == "sitOut" then sitOutRestored = msg.on end
+  end}
+  env.be = {executeJS = function(_, js)
+    assert(js:find(".hud-lobby", 1, true) and js:find("getComputedStyle", 1, true))
+    local id = env.state.hudSampleId
+    local snapshot = sample
+    local function reply()
+      local previous = sample
+      sample = snapshot
+      env.cnrReloadHudSample(tostring(env.state), id, "sample")
+      sample = previous
+    end
+    callbacks[id] = reply
+    if not deferSample then reply() end
+  end}
+  local arcadeEvents = {cnr_sky = true, cnr_lightningPositions = true, cnr_lightningClock = true}
+  local eventTriggers = setmetatable({}, {__index = function(_, event)
+    return {{source = arcadeEvents[event] and "arcade" or "copsAndRobbers"}}
+  end})
+  env.AddEventHandler = function(event) return eventTriggers[event] end
+  local function emit(event, data)
+    for _, fn in ipairs(events[event] or {}) do fn(data) end
+  end
+  env.extensions = {
+    isExtensionLoaded = function(name) return active[name] == true end,
+    unload = function(name)
+      active.copsAndRobbers = false
+      if name == "arcade" then active.arcade = false end
+    end,
+    load = function(name)
+      loads[#loads + 1] = name
+      active[name], active.copsAndRobbers = true, true
+      emit("cnr_mode", {version = "test"})
+    end,
+  }
+  local ctx = {
+    state = {panel = {phase = "idle"}, reloadServer = server, reloadPid = pid, originalSitOut = true}, t = 0,
+    listen = function(event, fn)
+      events[event] = events[event] or {}
+      table.insert(events[event], fn)
+    end,
+    send = function(event, packet)
+      sent[#sent + 1] = event
+      packets[#sent] = packet
+    end,
+    check = function(name, ok) assert(ok, name) end,
+    pass = function(name, detail) passed[name] = detail end,
+    fail = function(_, why) error(why) end,
+    note = function() end,
+  }
+  env.state = ctx.state
+  local function tick(item, reading)
+    sample = reading
+    ctx.t = ctx.t + 0.3
+    return item.poll(ctx)
+  end
+
+  local save = step("save test colour")
+  save.enter(ctx)
+  assert(#sent == 1 and sent[1] == "cnr_hudReady" and not hidden, "read the baseline and show the HUD")
+  emit("cnr_myColor", {})
+  assert(not tick(save, {visible = true, colour = "#aaaaaa"}), "wait for the baseline colour")
+  assert(not tick(save, {visible = true, status = "You're sitting out", colour = ""}), "start saving the test colour")
+  assert(restored[1] == "#2fb36b" and ctx.state.reloadColorBackup.hex == nil, "preserve an absent colour")
+  emit("cnr_myColor", {hex = restored[1]})
+  assert(save.poll(ctx), "server confirmed the saved colour")
+
+  env.extensions.unload("arcade")
+  ctx.state.unloaded, ctx.state.panel.phase = "arcade", "running"
+  local colour = restored[1]
+  local visible = {visible = true, status = "Practice round: Host", online = "2 online", colour = colour}
+  local blank = {visible = false}
+  local function observe(name, check)
+    local reload = step("reload " .. name)
+    local started = ctx.t
+    reload.enter(ctx)
+    assert(reload.timeout > 0 and reload.timeout <= 20, "HUD refresh must have a bounded wait")
+    local loadCount = #loads
+    assert(not tick(reload, visible) and #loads == loadCount, "wait for the old HUD to disappear")
+    local oldHudCallback = assert(callbacks[ctx.state.hudSampleId], "capture an old visible HUD callback")
+    emit("cnr_rules", {carMode = "random"})
+    assert(not tick(reload, blank) and loads[#loads] == name, "load exactly the requested extension")
+    emit("cnr_myColor", {hex = "#aaaaaa"})
+    emit("cnr_lobby", {online = 2, practice = "Host"})
+    emit("cnr_stationList", {map = "west_coast_usa", stations = {}})
+    assert(not tick(reload, visible), "fresh rules and the matching saved colour are required")
+    emit("cnr_rules", {carMode = "random"})
+    assert(not tick(reload, visible), "the replay must contain the saved colour")
+    local stale = callbacks[ctx.state.hudSampleId] or oldHudCallback
+    emit("cnr_myColor", {hex = colour})
+    deferSample, sample = true, blank
+    assert(not reload.poll(ctx) and not passed[check], name .. " must discard a DOM observation from before the last reply")
+    stale()
+    assert(not reload.poll(ctx) and not passed[check], name .. " must discard a delayed older DOM callback")
+    if withoutObservation == name then
+      local deadline = started + reload.timeout
+      while ctx.t < deadline do
+        assert(not reload.poll(ctx) and not passed[check], "missing callbacks must leave the reload pending")
+        ctx.t = ctx.t + 0.25
+      end
+      reload.onTimeout(ctx)
+      assert(ctx.state.failedStep == reload.name and not env.cnrReloadHudSample and restored[#restored] == false,
+        name .. " must clean up at the deadline when no DOM callback arrives")
+      return
+    end
+    deferSample = false
+    assert(not tick(reload, blank) and not passed[check], "server replies alone must not pass")
+    assert(not tick(reload, {visible = true, status = visible.status, online = visible.online, colour = ""}),
+      "an uncoloured DOM must not pass")
+    deferSample = true
+    assert(not tick(reload, visible), "wait for the displayed lobby callback")
+    local older = assert(callbacks[ctx.state.hudSampleId])
+    assert(not tick(reload, blank), "wait while multiple observations are in flight")
+    callbacks[ctx.state.hudSampleId]()
+    older()
+    assert(not reload.poll(ctx) and not passed[check], "an obsolete visible callback cannot override a newer blank HUD")
+
+    assert(not tick(reload, visible), "capture the HUD before the colour is cleared")
+    local beforeClear = assert(callbacks[ctx.state.hudSampleId])
+    emit("cnr_myColor", {})
+    beforeClear()
+    assert(not reload.poll(ctx) and not passed[check], name .. " must respect the superseding colour clear")
+    emit("cnr_myColor", {hex = colour})
+
+    local threeOnline = {visible = true, status = visible.status, online = "3 online", colour = colour}
+    assert(not tick(reload, threeOnline), "capture the new count before the lobby update")
+    local beforeLobby = assert(callbacks[ctx.state.hudSampleId])
+    emit("cnr_lobby", {online = 3, practice = "Host"})
+    beforeLobby()
+    assert(not reload.poll(ctx) and not passed[check], name .. " needs an observation after the count changes")
+    emit("cnr_lobby", {online = 2, practice = "Host"})
+    assert(not tick(reload, visible), "wait for a new visible observation")
+    local delayed = assert(callbacks[ctx.state.hudSampleId])
+    ctx.t = ctx.t + 0.26
+    assert(not reload.poll(ctx), "request another sample after 250 ms")
+    ctx.t = ctx.t + 0.09
+    delayed()
+    assert(reload.poll(ctx) and passed[check], name .. " must accept an observation delayed by 350 ms")
+    deferSample = false
+    return true
+  end
+  if observe("arcade", "HUD state after reload") and observe("copsAndRobbers", "HUD state after direct game reload") then
+    assert(#sent == 1 and #loads == 2, "reloads rely on the normal extension handshake")
+
+    local restore = step("restore saved colour")
+    restore.enter(ctx)
+    assert(restored[2] == false and not restore.poll(ctx), "request removal of the temporary colour")
+    emit("cnr_myColor", {})
+    assert(restore.poll(ctx) and not ctx.state.reloadColorBackup, "wait for the original colour to be confirmed")
+
+    ctx.state.reloadColorBackup = {hex = "#101010"}
+    ctx.state.unloaded = "copsAndRobbers"
+    env.extensions.unload("copsAndRobbers")
+    ctx.state.round, ctx.state.sittingOut, ctx.state.panelOpen = true, true, true
+    ctx.state.saved, ctx.state.changed = {weather = "clear"}, {weather = true}
+    suite.cleanup(ctx)
+    assert(loads[3] == "copsAndRobbers" and restored[3] == "#101010" and hidden and not env.cnrReloadHudSample,
+      "interruption reloads the direct target and restores the original colour and visibility")
+    assert(sitOutRestored and packets[2].text == "stop" and packets[3].values.weather == "clear" and packets[4].action == "close",
+      "interruption preserves the original sit-out state, stops the practice and restores the original host settings")
+  end
+end
+
+do
+  local env = setmetatable({}, {__index = game})
+  local original, replacement = {}, {}
+  env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return replacement end}
+  env.MPConfig = {getPlayerServerID = function() return 7 end}
+  local serverWrites, localSettings, notes = {}, {}, {}
+  local function write(event) serverWrites[#serverWrites + 1] = event end
+  env.extensions = {
+    isExtensionLoaded = function() return true end,
+    load = function() write("cnr_hudReady") end,
+  }
+  env.copsAndRobbers = {ui = function(msg)
+    if msg.action == "setting" then localSettings[msg.key] = msg.value else write(msg.action) end
+  end}
+  local suite = loadSuite("cnr_reload", env)
+  local ctx = {
+    state = {reloadServer = original, reloadPid = 7, round = true, sittingOut = true, panelOpen = true,
+      originalSitOut = true, reloadColorBackup = {hex = "#101010"}, originalFlashes = false,
+      prefChanged = true, reloadRoute = "never", reloadHidden = {value = true},
+      saved = {weather = "clear"}, changed = {weather = true}},
+    send = write, fail = function(_, detail) notes[#notes + 1] = detail end,
+    note = function(detail) notes[#notes + 1] = detail end,
+  }
+  suite.cleanup(ctx)
+  assert(#serverWrites == 0, "interrupted cleanup must send nothing to a replacement session using the same player ID")
+  local recovery = table.concat(notes, "\n")
+  assert(recovery:find("#101010", 1, true) and recovery:find("weather=clear", 1, true)
+    and recovery:find("sit-out", 1, true), "retain original server values for manual recovery")
+  assert(localSettings.hudHidden == true and localSettings.route == "never" and localSettings.lightning == false,
+    "replacement-session cleanup still restores local preferences")
+  env.extensions.isExtensionLoaded = function() return false end
+  env.copsAndRobbers = false
+  local persisted = {hudHidden = false, siren = true}
+  local playerSettings = dofile("client/lua/ge/extensions/copsAndRobbers/playerSettings.lua")
+  env.require = function(name)
+    assert(name == "copsAndRobbers/playerSettings")
+    return playerSettings
+  end
+  env.jsonReadFile = function(path)
+    assert(path == playerSettings.FILE)
+    return persisted
+  end
+  env.jsonWriteFile = function(path, prefs)
+    assert(path == playerSettings.FILE)
+    persisted = prefs
+  end
+  ctx.state.unloaded, ctx.state.reloadHidden = "copsAndRobbers", {value = true}
+  suite.cleanup(ctx)
+  assert(#serverWrites == 0, "replacement-session cleanup must not load an extension that sends a HUD handshake")
+  assert(persisted.hudHidden and persisted.siren, "restore local preferences on disk while the extension is unloaded")
+  assert(ctx.state.reloadColorBackup.hex == "#101010" and ctx.state.changed.weather and ctx.state.originalSitOut,
+    "retain the original server state for manual recovery")
+end
+
+do
+  for _, case in ipairs({{row = {name = "Host", sitOut = true}, expected = true},
+      {row = {name = "Host"}, expected = false}, {row = {name = "Someone else"}}}) do
+    for _, finish in ipairs({"complete", "interrupt", "practice timeout", "preflight timeout"}) do
+      local env = setmetatable({}, {__index = game})
+      local server, listeners, sitOutWrites = {}, {}, {}
+      env.MPCoreNetwork = {isMPSession = function() return true end, getCurrentServer = function() return server end}
+      env.MPConfig = {getNickname = function() return "Host" end, getPlayerServerID = function() return 7 end}
+      env.AddEventHandler, env.TriggerServerEvent = true, true
+      env.extensions = {isExtensionLoaded = function() return true end}
+      env.be = {getGroundModel = function()
+        return {data = {staticFrictionCoefficient = 1, slidingFrictionCoefficient = 1}}
+      end}
+      env.copsAndRobbers = {prefs = {lightning = true}, ui = function(msg)
+        if msg.action == "sitOut" then sitOutWrites[#sitOutWrites + 1] = msg.on end
+      end}
+      local suite = loadSuite("cnr_all", env)
+      local function step(name)
+        for _, item in ipairs(suite) do if item.name == name then return item end end
+        error(name)
+      end
+      local ctx = {state = {}, t = 0, send = function() end, pass = function() end, note = function() end,
+        fail = function(_, detail) error(detail) end, listen = function(event, fn) listeners[event] = fn end}
+      local preflight = step("preflight / connected and idle")
+      preflight.enter(ctx)
+      if finish == "preflight timeout" then
+        preflight.onTimeout(ctx)
+      else
+        local panel = {phase = "idle", settings = {}, players = {case.row}}
+        listeners.cnr_panelState(panel)
+        assert(preflight.poll(ctx), "preflight sees the idle host panel")
+        local practice = step("#73 rain roof / practice prep")
+        practice.enter(ctx)
+        practice.poll(ctx)
+        assert(#sitOutWrites == 1 and sitOutWrites[1] == false, "earlier weather practice changes sit-out before reload")
+        if finish == "complete" then
+          ctx.state.panel.phase = "idle"
+          assert(step("#73 rain roof / back to idle after end").poll(ctx), "finish the earlier weather practice")
+          step("restore / restore local settings").enter(ctx)
+        elseif finish == "practice timeout" then
+          practice.onTimeout(ctx)
+        end
+      end
+      suite.cleanup(ctx)
+      if finish == "preflight timeout" then
+        assert(#sitOutWrites == 0, "a preflight timeout must not invent a sit-out restoration")
+      elseif case.expected == nil then
+        assert(#sitOutWrites == 1, "an unknown original sit-out state must not be restored as false")
+      else
+        assert(#sitOutWrites == 2 and sitOutWrites[2] == case.expected,
+          "restore the original sit-out state captured before weather practice exactly once")
+      end
+    end
+  end
+end
 
 local skyAsk = indexOf("#73 prep sky / observe original sky")
 local recordSky = indexOf("#73 prep sky / record sky")
@@ -2081,5 +2427,9 @@ local cleanupSends = {}
 lj.cleanup({role = "runner", state = {round = true, panelOpen = true, changed = {catchHoldSeconds = true}, saved = SAVED},
   send = function(_, data) cleanupSends[#cleanupSends + 1] = {data = data} end, fail = function(_, why) error(why) end})
 assert(commands(cleanupSends) == "stop,settings latejoin-cleanup,close", "an interrupted runner stops the round, restores and closes the panel")
-if os.getenv("ARCADE_BASE") then dofile("tests/night_regression_runner.lua") end
+if os.getenv("ARCADE_BASE") then
+  dofile("tests/night_regression_runner.lua")
+  local ok = os.execute("node tests/playtest_hud_sampler_test.mjs")
+  assert(ok == true or ok == 0, "offline DOM sampler test failed")
+end
 print("playtest suite shapes and regressions passed")

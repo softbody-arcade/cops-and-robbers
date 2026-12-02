@@ -1,3 +1,4 @@
+TriggerServerEvent "cnr_hudReady" {}
 guihooks.trigger "CnRPanel" {}
 guihooks.trigger "CnRBoard" {}
 core_environment.enableChanges true

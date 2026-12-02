@@ -20,7 +20,7 @@ function M.manifest(version)
     id = "cnr", name = "Cops and Robbers", version = version, minPlayers = 2,
     commands = panel.commands(), actions = { "build", "apply", "station", "stations" },
     clientEvents = {
-      "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
+      "cnr_hudReady", "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
       "cnr_aiVehicles", "cnr_trafficCars", "cnr_color", "cnr_sitOut", "cnr_sight", "cnr_cover",
       "cnr_board", "cnr_setup", "cnr_change", "cnr_missing",
     },
@@ -726,12 +726,17 @@ function M.new(ctx)
     return pid
   end
 
-  function game:join(pid, name, at)
-    local current = game.current
+  local function sendHudState(pid)
     send(pid, "cnr_mode", { version = ctx.version, startGrid = true })
     ctx.playerColors:sendMine(pid)
     game:pushRules(pid)
     ctx.panel:pushLobby(pid)
+    if roster:sittingOut(pid) then send(pid, "cnr_sitOut", { on = true }) end
+  end
+
+  function game:join(pid, name, at)
+    local current = game.current
+    sendHudState(pid)
     game:requestStations(pid)
     game:applyEffects(current:playerJoined(at, pid, name))
     if current.test and current.vehicle then game:parkBystander(pid) end
@@ -951,6 +956,14 @@ function M.new(ctx)
     reply(pid, string.format("Gas station removed (%d left on %s)", #game.stations, game.mapName))
   end
 
+  local function sendStationList(pid)
+    local list = {}
+    for _, st in ipairs(game.stations) do
+      list[#list + 1] = { x = st.x, y = st.y, z = st.z }
+    end
+    send(pid, "cnr_stationList", { map = game.mapName, stations = list })
+  end
+
   function game:panelAction(pid, action, msg)
     if action == "command" then
       local cmd = parseText(msg.text)
@@ -961,11 +974,7 @@ function M.new(ctx)
       ctx.panel:push()
       if not ran then error(err, 0) end
     elseif action == "stations" then
-      local list = {}
-      for _, st in ipairs(game.stations) do
-        list[#list + 1] = { x = st.x, y = st.y, z = st.z }
-      end
-      send(pid, "cnr_stationList", { map = game.mapName, stations = list })
+      sendStationList(pid)
     elseif action == "build" then
       panelBuild(pid, msg)
     elseif action == "apply" then
@@ -1047,6 +1056,12 @@ function M.new(ctx)
   end
 
   local clientEvents = {}
+
+  function clientEvents.cnr_hudReady(pid)
+    if not roster:players()[pid] then return end
+    sendHudState(pid)
+    sendStationList(pid)
+  end
 
   local function decodePacket(data)
     local ok, packet = pcall(Util.JsonDecode, data)

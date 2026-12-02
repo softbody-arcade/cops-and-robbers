@@ -5959,6 +5959,94 @@ test("Practice AI sight survives a fresh client Lua state on the same connection
   env.cleanup()
 end)
 
+test("reloading the client HUD restores current settings on the same connection during a round", function()
+  dofile("tests/client_stubs.lua")
+  local env = boot({config='{"sirensAllowed":false,"helicopter":false}'})
+  local serverFS = FS
+  local client = bootClient()
+  local clientFS = FS
+  local function deliver()
+    for _, packet in ipairs(env.sent) do
+      if packet.pid == 1 or packet.pid == -1 then client.fire(packet.ev, decodeJson(packet.data)) end
+    end
+    client.tick(0.25)
+  end
+  local function panelState()
+    env.call("cnr_panel", 1, '{"action":"open"}')
+    return decodeJson(assert(env.lastSent("cnr_panelState")).data)
+  end
+
+  local ok, err = xpcall(function()
+    env.sent = {}
+    FS = serverFS
+    env.call("onPlayerJoin", 1)
+    env.stationReply(1, '{"map":"west_coast_usa","stations":[{"x":1,"y":2,"z":3}]}')
+    env.call("cnr_color", 1, '{"hex":"#ff8800"}')
+    FS = clientFS
+    deliver()
+    assertEq(client.hud().lobby.color, "#ff8800")
+
+    FS = serverFS
+    env.startRound()
+    env.call("cnr_color", 2, '{"hex":"#0000ff"}')
+    env.call("cnr_color", 1, '{"hex":"#00ff00"}')
+    env.call("cnr_sitOut", 1, '{"on":true}')
+    local before = panelState()
+    assertEq(before.phase, "prep")
+    env.sent, client.sent, client.triggers = {}, {}, {}
+
+    FS = clientFS
+    extensions.unload("copsAndRobbers")
+    extensions.load("copsAndRobbers")
+    FS = serverFS
+    for _, packet in ipairs(client.sent) do env.call(packet.ev, 1, encode(packet.data)) end
+    FS = clientFS
+    deliver()
+
+    local hud = client.hud()
+    assertEq(hud and hud.visible, true, "HUD after reload")
+    assertEq(hud.lobby.online, 2)
+    assertEq(hud.lobby.status, "A round is running")
+    assertEq(hud.lobby.color, "#00ff00")
+    assertEq(hud.lobby.sitOut, true)
+    assertEq(hud.settings.sirensAllowed, false)
+    assertEq(decodeJson(assert(env.lastSent("cnr_mode")).data).version, CNR_VERSION)
+    local stations = client.lastTrigger("CnRStations")
+    assertEq(stations.map, "west_coast_usa")
+    assertEq(stations.count, 1)
+    local expected = {cnr_mode=true, cnr_myColor=true, cnr_rules=true, cnr_lobby=true, cnr_sitOut=true, cnr_stationList=true}
+    for _, packet in ipairs(env.sent) do
+      assertEq(packet.pid, 1, packet.ev)
+      assertEq(expected[packet.ev], true, packet.ev)
+      expected[packet.ev] = nil
+    end
+    assertEq(next(expected), nil)
+    FS = serverFS
+    assertEq(encode(panelState(), true), encode(before, true))
+  end, debug.traceback)
+  FS = serverFS
+  env.cleanup()
+  assert(ok, err)
+end)
+
+test("HUD refresh sends an empty station list without starting discovery", function()
+  local env = boot()
+  local ok, err = xpcall(function()
+    for _ = 1, 2 do
+      env.sent = {}
+      env.call("cnr_hudReady", 1, "{}")
+      assertEq(env.lastSent("cnr_requestStations"), nil)
+      local stations = assert(env.lastSent("cnr_stationList"))
+      assertEq(stations.pid, 1)
+      assertEq(next(decodeJson(stations.data).stations), nil)
+    end
+    env.call("onPlayerJoin", 1)
+    assertEq(assert(env.lastSent("cnr_requestStations")).pid, 1)
+  end, debug.traceback)
+  env.cleanup()
+  assert(ok, err)
+end)
+
 test("a Practice reroll sends the latest accepted AI instance when placement finishes", function()
   local env = boot()
   env.panel(1, "test runner")
