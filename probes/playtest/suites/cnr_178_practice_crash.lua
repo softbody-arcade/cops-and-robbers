@@ -1,6 +1,8 @@
 local NOTICE = "AI cop 1: crash penalty 10s"
 local ISSUER_CHECK = "Issuer sees the AI crash and ESCAPED"
 local OBSERVER_CHECK = "Bystander returns to the lobby with the original car"
+local DRIVE_FPS = 60
+local STOPPED_MPS = 2
 
 local function command(ctx, text, practiceRequest, practiceFixture)
   ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceFixture=practiceFixture})
@@ -13,7 +15,10 @@ local function listen(ctx)
     if d.msg and d.msg:find("crash penalty", 1, true) then s.crashes[#s.crashes+1] = d end
   end)
   ctx.listen("cnr_penalty", function(d) s.freezes[#s.freezes+1] = d end)
-  ctx.listen("cnr_roundEnd", function(d) s.ends[#s.ends+1] = d end)
+  ctx.listen("cnr_roundEnd", function(d)
+    if s.brakeTimer then s.endMs = s.brakeTimer:stop() end
+    s.ends[#s.ends+1] = d
+  end)
   ctx.listen("cnr_parkBystanderCars", function(d)
     if d.on then s.parked = true else s.unparkedAt = ctx.t end
   end)
@@ -96,6 +101,27 @@ local function velocity(car, z)
   car:applyClusterVelocityScaleAdd(car:getRefNodeId(), 0, 0, 0, z)
 end
 
+local function prepareIssuer(s)
+  local cap = CppSettings and CppSettings.fpsLimitBackground
+  if cap and cap > 0 and cap < DRIVE_FPS and CppSettings.fpsLimitBackgroundEnabled then
+    s.previousFps = cap
+    CppSettings.fpsLimitBackground = DRIVE_FPS
+  end
+  local preferences = require("copsAndRobbers/playerSettings")
+  if preferences.load(jsonReadFile(preferences.FILE)).model then
+    s.restoreModel = true
+    copsAndRobbers.ui({action="setting", key="model", value=false})
+  end
+end
+
+local function stopCop(s)
+  if be:getObjectByID(s.copId) ~= s.cop then return end
+  velocity(s.cop, 0)
+  if not s.packetSpeed or s.packetSpeed > STOPPED_MPS then
+    s.cop:queueLuaCommand("positionVE.getVehicleRotation()")
+  end
+end
+
 -- BeamMP sends a smoothed, simulation-speed-scaled velocity from vehicle Lua.
 -- The GE velocity immediately after applying an impulse can already be high
 -- while the packets used by GetPositionRaw still show a stationary car.
@@ -112,7 +138,10 @@ local function watchPositionPackets(ctx, id)
     if not v then return end
     s.packetSpeed = math.sqrt(v[1]^2 + v[2]^2 + v[3]^2)
     if s.released then
-      if #s.ends == 0 then s.lowestAfterRelease = math.min(s.lowestAfterRelease or math.huge, s.packetSpeed) end
+      if #s.ends == 0 then
+        s.lowestAfterRelease = math.min(s.lowestAfterRelease or math.huge, s.packetSpeed)
+        if s.packetSpeed <= STOPPED_MPS and not s.stoppedMs then s.stoppedMs = s.brakeTimer:stop() end
+      end
     elseif v[3] < 18 then
       s.movingSince = nil
     elseif not s.movingSince or ctx.t - s.lastPacketAt > 0.2 then
@@ -164,6 +193,8 @@ end
 
 local function cleanup(ctx)
   local s = ctx.state
+  if s.previousFps and CppSettings.fpsLimitBackground == DRIVE_FPS then CppSettings.fpsLimitBackground = s.previousFps end
+  if s.restoreModel then copsAndRobbers.ui({action="setting", key="model", value=true}) end
   if s.observePosition and positionGE and positionGE.sendVehiclePosRot == s.observePosition then
     positionGE.sendVehiclePosRot = s.positionSender
   end
@@ -262,12 +293,17 @@ return function(h)
         s.releaseTick = data.practiceTick
         if s.go then
           s.releaseSpeed = s.packetSpeed
-          velocity(s.cop, 0)
           s.released = true
+          s.brakeTimer = hptimer()
+          stopCop(s)
         end
       end)
     end, function(ctx)
       local s = ctx.state
+      if s.released then
+        if #s.ends == 0 then stopCop(s) end
+        return true
+      end
       if not ctx.signaled("you", "car-parked") then return end
       if not s.cop then
         if not s.requestedPrep then
@@ -280,15 +316,15 @@ return function(h)
         end
         if not s.cop then return end
         s.copId = s.cop:getID()
+        prepareIssuer(s)
         watchPositionPackets(ctx, s.copId)
       end
-      if s.released then return true end
-      velocity(s.cop, 22)
       if not s.nextSpeedNote or ctx.t >= s.nextSpeedNote then
-        ctx.note(string.format("AI cop 1 motion: local z=%.1f m/s, BeamMP speed=%s",
+        ctx.note(string.format("AI cop 1 before drive: local z=%.1f m/s, BeamMP speed=%s",
           s.cop:getVelocity().z, speedText(s.packetSpeed)))
         s.nextSpeedNote = ctx.t + 2
       end
+      velocity(s.cop, 22)
       if not s.go and s.movingSince and s.lastPacketAt - s.movingSince >= 0.5 and ctx.t - s.lastPacketAt <= 0.2 then
         s.go = true
         command(ctx, "go", s.practiceRequest)
@@ -299,11 +335,13 @@ return function(h)
     nil, function(ctx)
       local s = ctx.state
       readHud(ctx)
-      if #s.ends == 0 and s.released and be:getObjectByID(s.copId) == s.cop then velocity(s.cop, 0) end
+      if #s.ends == 0 and s.released then stopCop(s) end
       local notice, freeze, ended = s.crashes[1] or {}, s.freezes[1] or {}, s.ends[1] or {}
-      local evidence = string.format("release tick=%s sent speed=%s, lowest sent before end=%s, " ..
+      local evidence = string.format("release tick=%s sent speed=%s, lowest sent before end=%s, stopped packet=%s, end receipt=%s, " ..
         "notices=%d (%s about=%s tick=%s) freezes=%d (AI=%s seconds=%s tick=%s) ends=%d (%s tick=%s) rendered crash=%s ESCAPED=%s",
         tostring(s.releaseTick), speedText(s.releaseSpeed), speedText(s.lowestAfterRelease),
+        s.stoppedMs and string.format("%.0f ms after release receipt", s.stoppedMs) or "missing",
+        s.endMs and string.format("%.0f ms after release receipt", s.endMs) or "missing",
         #s.crashes, tostring(notice.msg), tostring(notice.about), tostring(notice.practiceTick),
         #s.freezes, tostring(freeze.aiId), tostring(freeze.seconds), tostring(freeze.practiceTick),
         #s.ends, tostring(ended.reason), tostring(ended.practiceTick), tostring(s.crashVisible), tostring(s.escaped))

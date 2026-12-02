@@ -165,7 +165,7 @@ test("the crash fixture refuses client-supplied host settings", function()
   server.cleanup()
 end)
 
-test("the one-tick crash waits for BeamMP movement before GO when local and published speeds diverge", function()
+local function driveCrashFixture(stalled)
   local server = serverBoot.boot()
   local start = issuer(server)
   start()
@@ -187,11 +187,50 @@ test("the one-tick crash waits for BeamMP movement before GO when local and publ
   ge.MPGameNetwork = {launcherConnected=function() return true end}
   ge.MPVehicleGE = {isOwn=function(id) return id == 7 end, getServerVehicleID=function() return "1-1" end}
   local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
-  local captured, release, targetSpeed
-  local cop = {getID=function() return 7 end, getRefNodeId=function() return 0 end,
-    applyClusterVelocityScaleAdd=function(_, _, _, _, _, z) targetSpeed=z end,
-    getVelocity=function() return {z=22} end}
-  ge.require = function() return {objects=function() return {{id=-10, reported=true, obj=cop}} end} end
+  local captured, release, physicalSpeed, smoothedSpeed = nil, nil, 0, 0
+  local pendingSample, outgoing = false, nil
+  local elapsed = 0
+  ge.hptimer = function()
+    local started = elapsed
+    return {stop=function() return (elapsed - started) * 1000 end}
+  end
+  local function physics(dt)
+    elapsed = elapsed + dt
+    for _ = 1, math.floor(dt * 2000 + 0.5) do
+      smoothedSpeed = smoothedSpeed + (physicalSpeed - smoothedSpeed) * (50 / 2000)
+    end
+  end
+  local function vehicleFrame()
+    if pendingSample then outgoing = encode({vel={0,0,smoothedSpeed}}) end
+    pendingSample = false
+  end
+  local function gameEngineFrame()
+    if outgoing then ge.positionGE.sendVehiclePosRot(outgoing,7); outgoing=nil end
+  end
+  local cop = {getID=function() return 7 end, getRefNodeId=function() return 3 end,
+    applyClusterVelocityScaleAdd=function(_, node, scale, x, y, z)
+      assertEq(node,3); assertEq(x,0); assertEq(y,0)
+      physicalSpeed = physicalSpeed * scale + z
+    end,
+    getVelocity=function() return {z=2428.3} end,
+    queueLuaCommand=function(_, cmd)
+      assertEq(cmd,"positionVE.getVehicleRotation()")
+      pendingSample = true
+    end}
+  ge.be = {getObjectByID=function(_, id) return id == 7 and cop end}
+  local originalModel, originalCap = not stalled, stalled and 90 or 20
+  local modelEnabled = originalModel
+  ge.CppSettings = {fpsLimitBackgroundEnabled=true, fpsLimitBackground=originalCap}
+  ge.jsonReadFile = function() return {model=modelEnabled} end
+  ge.copsAndRobbers = {ui=function(msg)
+    assertEq(msg.action,"setting"); assertEq(msg.key,"model")
+    modelEnabled = msg.value
+  end}
+  ge.require = function(name)
+    if name == "copsAndRobbers/playerSettings" then return require(name) end
+    assertEq(name,"copsAndRobbers/ai")
+    return {objects=function() return {{id=-10, reported=true, obj=cop}} end}
+  end
   local ctx = {role="issuer", t=0, state={practiceRequest="extra-client", requestedPrep=true,
     panel={phase="prep", can={go=true}}, ends={}}, signaled=function() return true end,
     listen=function(event, fn) assertEq(event,"cnr_release"); release=fn end, note=function() end,
@@ -213,7 +252,10 @@ test("the one-tick crash waits for BeamMP movement before GO when local and publ
   assertEq(captured,nil,"local speed and another car's packets cannot arm GO")
   for i=11,20 do
     ctx.t=i / 10
-    ge.positionGE.sendVehiclePosRot('{"vel":[0,0,22]}',7)
+    physics(0.1)
+    pendingSample = true
+    vehicleFrame()
+    gameEngineFrame()
     step.poll(ctx)
   end
   assert(not server.logHas("Crash fixture sample"), "no prep diagnostics")
@@ -227,21 +269,59 @@ test("the one-tick crash waits for BeamMP movement before GO when local and publ
   tick()
   local releaseData = decodeJson(assert(server.lastSent("cnr_release")).data)
   assert(server.logHas("Crash fixture sample: release tick=" .. releaseData.practiceTick .. " AI cop 1 speed=79.2 km/h"))
+  pendingSample = true
+  vehicleFrame()
   release(releaseData)
-  assertEq(targetSpeed,0,"stop on the release callback")
-  ge.positionGE.sendVehiclePosRot('{"vel":[0,0,0]}',7)
+  assertEq(physicalSpeed,0,"stop on the release callback")
+  gameEngineFrame()
+  assertNear(ctx.state.lowestAfterRelease,22,0.01,"a queued moving packet can arrive after the stop")
+  assert(pendingSample,"request a genuine measurement of the stopped cop at release")
+  assert(not modelEnabled,"keep the synchronous helicopter mesh load outside the publication window")
+  assert(ge.CppSettings.fpsLimitBackground >= 60,"allow the background issuer to service the VE and GE queues")
+  physics(0.02)
+  vehicleFrame()
+  if not stalled then
+    gameEngineFrame()
+    assert(ctx.state.lowestAfterRelease > 7 and ctx.state.lowestAfterRelease < 9,
+      "the first new BeamMP sample still includes the smoother's moving history")
+    assert(step.poll(ctx), "advance to the verdict while the car is stopped")
+    assert(pendingSample, "keep requesting the vehicle's measurement while its published speed is settling")
+    physics(0.08)
+    vehicleFrame()
+    gameEngineFrame()
+    assertNear(ctx.state.stoppedMs,100,0.01)
+  end
   tick()
-  local freeze = decodeJson(assert(server.lastSent("cnr_penalty")).data)
   local result = decodeJson(assert(server.lastSent("cnr_roundEnd")).data)
-  assertEq(freeze.aiId,-10)
-  assertEq(freeze.practiceTick,releaseData.practiceTick+1)
-  assertEq(result.practiceTick,freeze.practiceTick)
-  assert(server.logHas("Crash fixture sample: first post-release tick=" .. freeze.practiceTick .. " AI cop 1 speed=0.0 km/h"))
+  assertEq(result.practiceTick,releaseData.practiceTick+1)
   assertEq(result.reason,"escaped")
+  local speed
+  if stalled then
+    assertEq(server.lastSent("cnr_penalty"),nil,"an undelivered stop cannot pass the crash check")
+    speed = "79.2"
+    gameEngineFrame()
+    assertEq(server.lastSent("cnr_penalty"),nil)
+  else
+    local freeze = decodeJson(assert(server.lastSent("cnr_penalty")).data)
+    assertEq(freeze.aiId,-10)
+    assertEq(result.practiceTick,freeze.practiceTick)
+    speed = "0.5"
+  end
+  assert(server.logHas("Crash fixture sample: first post-release tick=" .. result.practiceTick .. " AI cop 1 speed=" .. speed .. " km/h"))
   assertEq(copReads,2,"read the cop once per detector tick, including diagnostics")
   steps.cleanup(ctx)
+  assertEq(ge.CppSettings.fpsLimitBackground,originalCap,"restore the issuer frame limit")
+  assertEq(modelEnabled,originalModel,"restore the issuer helicopter preference")
   assertEq(ge.positionGE.sendVehiclePosRot,transmit,"restore normal BeamMP sender")
   server.cleanup()
+end
+
+test("the one-tick crash waits for published movement and samples physical braking through the VE and GE queues", function()
+  driveCrashFixture(false)
+end)
+
+test("a stopped car with its new packet queued past expiry reproduces identical detector samples", function()
+  driveCrashFixture(true)
 end)
 
 test("missing crash-fixture samples are explicit and ordinary Practice emits no sample diagnostics", function()
