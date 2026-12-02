@@ -468,7 +468,7 @@ From a read-only inventory, not yet confirmed in game:
 |---|---|---|
 | 1. A runner's light-bar signal isn't cleared at round end | `endRound` sends `set_lightbar_signal(0)` only for a cop (`main:684`) | The runner's signal is forced to 0 every patch tick (`main:879-880`) and its keys are locked, so this may not happen |
 | 2. The seat isn't returned after camera cycling | Cycling enters other cars (`main:1117`); at round end the player is re-seated only by the first restored parked car (`spectator.lua:145`) | Happens only for a spectator with no own car to put back |
-| 3. `isTraffic` is written on the own car | `deleteTraffic` calls `setDynDataFieldbyName(..., "isTraffic", 0, "")` on the seated car from `getPlayerVehicle(0)`, whether it's the player's own or not (`traffic.lua:101-104`). It runs at traffic start and at stop | The baseline tested the earlier assumption that an own lobby traffic car could be reused in a round. The code review found that round car selection excludes lobby traffic cars. The baseline confirmed that cleanup reached a spectator's foreign seat |
+| 3. `isTraffic` is written on the own car | `deleteTraffic` calls `setDynDataFieldbyName(..., "isTraffic", 0, "")` on the seated car from `getPlayerVehicle(0)`, whether it's the player's own or not (`traffic.lua:101-104`). It runs at traffic start and at stop | The baseline tested the earlier assumption that an own lobby traffic car could be reused in a round. The picker excludes AI traffic, registered parked cars, and vehicles in the `autoTraffic` or `autoParking` groups. A locally owned pickup can qualify after takeover if those markers are gone. The baseline confirmed that cleanup reached a spectator's foreign seat |
 | 4. The recovery patch isn't removed from other cars | The unpatch goes only to the seated car when the locks are released (`inputs.lua:186`) | Happens only if a patched own car survives a seat change |
 
 - **Checked in game first,** by the playtest suite `cnr_110_gaps` (see "In-game checks"). It runs on develop after #73 merges, before any code moves.
@@ -551,7 +551,7 @@ No new engine path is needed. The in-game checks confirm the assumptions this st
 - **The manager's safety net now also covers** traffic, parked cars, locks, tags, apps and the route, round cars, AI cars, headlights and the registry. Players see nothing unless the game's own cleanup fails.
 - **The manager ignores traffic, round-car and parking messages while no game is attached.** Today they reach no handler then either, since the game handles them.
 - **Gap 1** was inconclusive in the baseline playtest. The runner's light-bar input was blocked. [#144](https://github.com/softbody-arcade/cops-and-robbers/issues/144)
-- **Gap 3a** was inconclusive in the baseline playtest. The suite did not recognise the lobby traffic car. The code review found that round car selection excludes lobby traffic cars. [#145](https://github.com/softbody-arcade/cops-and-robbers/issues/145)
+- **Gap 3a** was inconclusive in the baseline playtest. The suite did not recognise the lobby traffic car. The picker excludes AI traffic, registered parked cars, and vehicles in the `autoTraffic` or `autoParking` groups. A locally owned pickup can qualify after takeover if those markers are gone. [#145](https://github.com/softbody-arcade/cops-and-robbers/issues/145)
 - **Gap 4** was inconclusive in the baseline playtest. The cop's switch input was blocked, so the recovery patch could only be observed on the seated car. Normal round end keeps the seated-car cleanup. [#146](https://github.com/softbody-arcade/cops-and-robbers/issues/146)
 - **A failed game cleanup** now always ends in the manager's resets, including at server leave and when the game is unloaded by itself.
 - **A stale game left loaded** is unloaded before a fresh load.
@@ -632,7 +632,7 @@ The checks:
 2. **Seat (two clients):**
    - **Setup:** the late joiner from the route above, with no own car to park, cycles to the runner's round car.
    - **Observation:** at the round's end, which car the late joiner sits in, or whether the free camera is on.
-3. **`isTraffic`.** The baseline investigated whether the own-car protection applied to a reused lobby traffic car and whether the write reached someone else's car. Task 2 found that the round car picker excludes lobby traffic.
+3. **`isTraffic`.** The baseline investigated whether the own-car protection applied to a reused lobby traffic car and whether the write reached someone else's car. The picker checks the vehicle’s current traffic and parking markers. The baseline did not establish which markers survived takeover.
    - **3a, the protection:**
      - **Setup:** a practice with traffic, in a lobby traffic car the player switched into. Lobby switching is off by default (`trafficEnableSwitching`), and the suite asks the human to turn it on.
      - **Observation:** the round car survives traffic start and stop.
