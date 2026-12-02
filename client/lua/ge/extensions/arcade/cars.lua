@@ -61,13 +61,13 @@ function M.clearPose()
   lastPose = nil
 end
 
-function M.queue(car, cmd)
+function M.queue(car, cmd, ownership)
   if type(car) == "number" then
     car = getObjectByID(car)
   elseif car and getObjectByID(car:getID()) ~= car then
     return
   end
-  if car then car:queueLuaCommand(cmd) end
+  if car and (not ownership or M.isDisposable(car, ownership)) then car:queueLuaCommand(cmd) end
 end
 
 function M.enter(veh)
@@ -79,7 +79,9 @@ function M.spawn(name, opt, lifetime)
   local veh = core_vehicles.spawnNewVehicle(name, opt)
   if veh then
     if lifetime == "disposable" then
-      disposable[veh:getID()] = veh
+      local ownership = { vehicle = veh }
+      disposable[veh:getID()] = ownership
+      return veh, ownership
     elseif lifetime == "round" then
       newRound(veh:getID())
       roundModel, retired, placement = name, nil, nil
@@ -90,13 +92,14 @@ end
 
 local function deleteVehicle(id, vehicle, byManager)
   local previous = deleting[id]
+  local ownership = disposable[id]
   local deletion = { vehicle = vehicle, byManager = byManager }
   deleting[id] = deletion
   local ok, err = pcall(function() vehicle:delete() end)
   deleting[id] = previous
   local removed = getObjectByID(id) ~= vehicle
   if removed then
-    if disposable[id] == vehicle then disposable[id] = nil end
+    if disposable[id] == ownership then disposable[id] = nil end
     if not deletion.handled then
       local pending = pendingDeletions[id] or {}
       pending[#pending + 1] = deletion
@@ -106,11 +109,12 @@ local function deleteVehicle(id, vehicle, byManager)
   return ok, err, removed
 end
 
-function M.delete(id, expected)
-  local original = disposable[id]
+function M.delete(id, expected, ownership)
   local veh = getObjectByID(id)
-  if expected and veh ~= expected then return end
-  if original and veh ~= original then
+  local current = disposable[id]
+  if ownership and ownership ~= current then return end
+  if expected and (veh ~= expected or not current or current.vehicle ~= expected) then return end
+  if current and veh ~= current.vehicle then
     disposable[id] = nil
   elseif veh then
     local ok, err = deleteVehicle(id, veh, false)
@@ -118,8 +122,9 @@ function M.delete(id, expected)
   end
 end
 
-function M.isDisposable(veh)
-  return disposable[veh:getID()] == veh
+function M.isDisposable(veh, ownership)
+  local current = disposable[veh:getID()]
+  return current ~= nil and current.vehicle == veh and (not ownership or current == ownership)
 end
 
 function M.vehicleReplaced(id)
@@ -325,7 +330,8 @@ end
 function M.leave()
   M.cancelCleanup()
   local thawed, thawError = pcall(M.endRound)
-  for id, original in pairs(disposable) do
+  for id, ownership in pairs(disposable) do
+    local original = ownership.vehicle
     if getObjectByID(id) ~= original then
       disposable[id] = nil
     else

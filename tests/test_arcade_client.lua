@@ -557,6 +557,92 @@ local function surviveManagerUnload(env)
   assertEq(_G.copsAndRobbers, env.M)
 end
 
+test("round setup after a refused unload leaves the environment available through reload", function()
+  local env = bootClient()
+  local rain = { weather = "rain", time = "night" }
+  setupRound(env, rain)
+  env.tick(8, 1)
+  assertEq(core_environment.canChange(), false)
+  surviveManagerUnload(env)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+  local writes = #env.sky.setStates
+  setupRound(env, rain)
+  env.tick(8, 1)
+  extensions.unload("copsAndRobbers")
+  assertEq(#env.sky.setStates, writes)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  setupRound(env, rain)
+  env.tick(8, 1)
+  assertEq(arcade.conditions.weather(), "rain")
+  assertEq(core_environment.canChange(), false)
+  unloadManager()
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+end)
+
+test("an orphaned game ignores AI setup and resumes it on a fresh manager", function()
+  local env = bootClient()
+  local setup = { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } }
+  surviveManagerUnload(env)
+  env.fire("cnr_setupAI", setup)
+  assertEq(#env.spawned, 0)
+  extensions.load("arcade")
+  env.fire("cnr_setupAI", setup)
+  local car = assert(env.spawned[1]).veh
+  env.tick(1)
+  assert(#car.commands > 0)
+  unloadManager()
+  assertEq(getObjectByID(car.id), nil)
+end)
+
+local function surviveWithPendingSkyRestore(env)
+  setupRound(env, { weather = "rain", time = "night" })
+  env.tick(8, 1)
+  local setState = core_environment.setState
+  core_environment.setState = failCleanup
+  surviveManagerUnload(env)
+  assertEq(env.sky.state.time, 0.5)
+  core_environment.setState = setState
+end
+
+test("reloading the manager retries its orphaned game's pending sky restore", function()
+  local env = bootClient()
+  surviveWithPendingSkyRestore(env)
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+end)
+
+test("an orphaned game's pending sky restore leaves a new mission alone", function()
+  local env = bootClient()
+  surviveWithPendingSkyRestore(env)
+  local expired = { __eq = function() error("expired mission group") end }
+  setmetatable(scenetree.MissionGroup, expired)
+  scenetree.MissionGroup = setmetatable({}, expired)
+  core_environment.setState({ time = 0.9 })
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  assertEq(env.sky.state.time, 0.9)
+end)
+
+test("an orphaned game leaves an AI car that survived deletion idle", function()
+  local env = bootClient()
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  local car = assert(env.spawned[1]).veh
+  car.delete = function() end
+  surviveManagerUnload(env)
+  assertEq(getObjectByID(car.id), car)
+  local before, sent = #car.commands, #env.sent
+  env.tick(3)
+  assertEq(#car.commands, before)
+  assertEq(#env.sent, sent)
+end)
+
 test("manager reload leaves a replacement at a stale AI car's ID untouched", function()
   local env = bootClient()
   env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
@@ -571,7 +657,7 @@ test("manager reload leaves a replacement at a stale AI car's ID untouched", fun
   assertHandlers(env, 1, true)
 end)
 
-test("an active game keeps updating after the manager unloads", function()
+test("engine updates are harmless after the manager unloads during an active round", function()
   local env = bootClient()
   local other = env.addObject(201, vec3(0, 40, 0))
   env.mpVehicles["2-201"] = { gameVehicleID = other:getID(), isSpawned = true }

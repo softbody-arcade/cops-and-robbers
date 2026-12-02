@@ -527,6 +527,70 @@ local function spawnPracticeCar()
   return assert(ai.objects()[1]).obj
 end
 
+test("replacing an AI car in place retires it from driving and cleanup", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local car = spawnPracticeCar()
+  ai.lightsOn(true)
+  assert(#car.commands > 0)
+  env.engineHook("onBeforeVehicleReplaced", car.id)
+  car.model = "etk800"
+  env.engineHook("onVehicleSpawned", car.id)
+  local before = #car.commands
+  ai.releaseCops(env.veh.id)
+  ai.lightsOn(true)
+  ai.tick(1)
+  ai.remove()
+  assertEq(#car.commands, before)
+  assertEq(getObjectByID(car.id), car)
+end)
+
+test("AI cleanup rechecks disposable ownership after queueing the disable command", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local car = spawnPracticeCar()
+  function car:queueLuaCommand(cmd)
+    assertEq(cmd, 'ai.setMode("disabled")')
+    env.engineHook("onBeforeVehicleReplaced", self.id)
+    self.model = "etk800"
+  end
+  ai.remove()
+  assertEq(car.model, "etk800")
+  assertEq(getObjectByID(car.id), car)
+end)
+
+test("a replacement during an AI light command cancels the rest of that car's commands", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local car = spawnPracticeCar()
+  local received = {}
+  function car:queueLuaCommand(cmd)
+    received[#received + 1] = cmd
+    env.engineHook("onBeforeVehicleReplaced", self.id)
+    env.engineHook("onVehicleDestroyed", self.id)
+    self.model = "etk800"
+  end
+  ai.lightsOn(true)
+  assertEq(table.concat(received, ","), "electrics.set_lightbar_signal(1)")
+end)
+
+test("a detached AI record cannot reclaim the same handle under a new disposable registration", function()
+  local env = bootClient()
+  local ai, cars = require("copsAndRobbers/ai"), env.manager.cars
+  local car = spawnPracticeCar()
+  local old = ai.detach()
+  env.engineHook("onBeforeVehicleReplaced", car.id)
+  core_vehicles.spawnNewVehicle = function() return car end
+  cars.spawn("etk800", {}, "disposable")
+  local commands = #car.commands
+  ai.removeCars(old)
+  assertEq(#car.commands, commands)
+  assertEq(getObjectByID(car.id), car)
+  assert(cars.isDisposable(car))
+  cars.leave()
+  assertEq(getObjectByID(car.id), nil)
+end)
+
 test("a reused ID is neither driven nor rebuilt as the old AI car", function()
   local env = bootClient()
   local ai = require("copsAndRobbers/ai")

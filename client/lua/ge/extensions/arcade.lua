@@ -69,6 +69,7 @@ M.apps = {
 local lightningState = lightning.new()
 local registeredEvents = {}
 local startupRefused = false
+local pendingSkyMission
 
 function conditions.apply(p, prep)
   if sky.apply(p, prep) then lightning.clear(lightningState) end
@@ -106,6 +107,10 @@ function conditions.reset()
   if not (sky.busy() or lightningState.seed) then return end
   protectedCleanup(conditions.clearLightning)
   protectedCleanup(conditions.restore, true)
+end
+
+function conditions.retryRestore()
+  if pendingSkyMission and scenetree and pendingSkyMission == scenetree.MissionGroup then conditions.reset() end
 end
 
 local function castUp(pos, range)
@@ -319,6 +324,7 @@ end
 
 function M.onExtensionUnloaded()
   if not startupRefused then unloadGame() end
+  if sky.busy() then pendingSkyMission = scenetree and scenetree.MissionGroup end
   for _, name in ipairs(world.pending()) do
     log("E", "arcade", "could not remove scene object: " .. name)
   end
