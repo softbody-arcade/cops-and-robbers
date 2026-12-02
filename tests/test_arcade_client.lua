@@ -527,11 +527,23 @@ local function assertStaleUnloadRefused(refuse)
   assertEq(#env.manualExtensions, 0)
   assertEq(require("arcade/game").attached(), false)
   for _, name in ipairs(managerEvents) do assertEq(env.handlerCount(name), 0, name) end
-  return errors[1]
+  extensions.unload = unload
+  return errors[1], env
 end
 
 test("reload leaves a stale game in auto mode when the engine refuses to unload it", function()
   assertEq(assertStaleUnloadRefused(function() end), "game extension is still loaded after unload")
+end)
+
+test("an ordinary manager load after refused startup receives sky updates exactly once", function()
+  local _, env = assertStaleUnloadRefused(function() end)
+  extensions.load("arcade")
+  assert(_G.copsAndRobbers ~= env.M)
+  assertEq(table.concat(env.manualExtensions, ","), "copsAndRobbers")
+  assertHandlers(env, 1, true)
+  setupRound(env)
+  env.fire("cnr_sky", { weather = "rain" })
+  assertEq(arcade.conditions.weather(), "rain")
 end)
 
 local function surviveManagerUnload(env)
@@ -544,6 +556,20 @@ local function surviveManagerUnload(env)
   assertEq(arcade, nil)
   assertEq(_G.copsAndRobbers, env.M)
 end
+
+test("manager reload leaves a replacement at a stale AI car's ID untouched", function()
+  local env = bootClient()
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  local car = assert(require("copsAndRobbers/ai").objects()[1]).obj
+  local id = car:getID()
+  surviveManagerUnload(env)
+  assertEq(getObjectByID(id), nil)
+  local replacement = env.addObject(id)
+  extensions.load("arcade")
+  assertEq(#replacement.commands, 0)
+  assertEq(getObjectByID(id), replacement)
+  assertHandlers(env, 1, true)
+end)
 
 test("an active game keeps updating after the manager unloads", function()
   local env = bootClient()

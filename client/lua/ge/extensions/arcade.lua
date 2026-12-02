@@ -68,6 +68,7 @@ M.apps = {
 }
 local lightningState = lightning.new()
 local registeredEvents = {}
+local startupRefused = false
 
 function conditions.apply(p, prep)
   if sky.apply(p, prep) then lightning.clear(lightningState) end
@@ -208,7 +209,8 @@ local function unloadGame(stale)
 end
 
 function M.onExtensionLoaded()
-  if extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true) then return end
+  startupRefused = extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true)
+  if startupRefused then return false end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart)
@@ -316,7 +318,7 @@ function M.vehicleModes(data)
 end
 
 function M.onExtensionUnloaded()
-  unloadGame()
+  if not startupRefused then unloadGame() end
   for _, name in ipairs(world.pending()) do
     log("E", "arcade", "could not remove scene object: " .. name)
   end

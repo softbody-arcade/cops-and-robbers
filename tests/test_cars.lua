@@ -446,6 +446,37 @@ local function spawnPracticeCar()
   return assert(ai.objects()[1]).obj
 end
 
+test("a reused ID is neither driven nor rebuilt as the old AI car", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local car = spawnPracticeCar()
+  local replacement = env.addObject(car.id)
+  ai.releaseCops(env.veh.id)
+  ai.lightsOn(true)
+  assertEq(#ai.tick(1), 0)
+  ai.rebuild("pickup", {})
+  assertEq(#replacement.commands, 0)
+  assertEq(getObjectByID(car.id), replacement)
+  assertEq(ai.nameOf(car.id), nil)
+  assertEq(#ai.objects(), 0)
+end)
+
+test("AI removal keeps a newer disposable car that takes the ID during disable", function()
+  local env = bootClient()
+  local ai = require("copsAndRobbers/ai")
+  local car = spawnPracticeCar()
+  local replacement
+  function car:queueLuaCommand(cmd)
+    assertEq(cmd, 'ai.setMode("disabled")')
+    env.nextId = self.id - 1
+    replacement = env.manager.cars.spawn("pickup", { autoEnterVehicle = false }, "disposable")
+  end
+  ai.remove()
+  assert(replacement and replacement.id == car.id)
+  assertEq(getObjectByID(car.id), replacement)
+  assertEq(env.manager.cars.isDisposable(replacement), true)
+end)
+
 for _, delayed in ipairs({ false, true }) do
   test("AI practice cars are deleted by the manager's leave when the game's cleanup throws (delayed callback: " .. tostring(delayed) .. ")", function()
     local env = bootClient()

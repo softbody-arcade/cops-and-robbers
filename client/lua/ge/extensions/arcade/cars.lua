@@ -93,9 +93,10 @@ local function deleteVehicle(id, vehicle, byManager)
   return ok, err, removed
 end
 
-function M.delete(id)
+function M.delete(id, expected)
   local original = disposable[id]
   local veh = getObjectByID(id)
+  if expected and veh ~= expected then return end
   if original and veh ~= original then
     disposable[id] = nil
   elseif veh then

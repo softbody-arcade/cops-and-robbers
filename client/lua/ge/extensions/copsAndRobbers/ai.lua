@@ -21,8 +21,14 @@ function M.setNotify(fn)
   notify = fn
 end
 
+local function liveVehicle(car)
+  local vehicle = car.gameId and getObjectByID(car.gameId)
+  if vehicle == car.vehicle then return vehicle end
+end
+
 local function command(car, cmd)
-  arcade.cars.queue(car.gameId, cmd)
+  local vehicle = liveVehicle(car)
+  if vehicle and arcade then arcade.cars.queue(vehicle, cmd) end
 end
 
 local function setFreeze(car, on)
@@ -32,7 +38,7 @@ end
 
 local function runnerGameId(humanRunnerId)
   for _, car in pairs(cars) do
-    if car.role == "runner" then return car.gameId end
+    if car.role == "runner" and liveVehicle(car) then return car.gameId end
   end
   return humanRunnerId
 end
@@ -45,7 +51,7 @@ local function startChase(car, humanRunnerId)
 end
 
 local function positionOf(car)
-  local obj = car.gameId and getObjectByID(car.gameId)
+  local obj = liveVehicle(car)
   return obj and obj:getPosition()
 end
 
@@ -85,13 +91,16 @@ function M.detach()
   return detached
 end
 
+local function removeVehicle(id, vehicle)
+  arcade.cars.queue(vehicle, 'ai.setMode("disabled")')
+  arcade.cars.delete(id, vehicle)
+end
+
 function M.removeCars(list)
+  if not arcade then return end
   for _, car in pairs(list) do
-    local obj = car.gameId and getObjectByID(car.gameId)
-    if obj then
-      arcade.cars.queue(obj, 'ai.setMode("disabled")')
-      arcade.cars.delete(car.gameId)
-    end
+    local obj = liveVehicle(car)
+    if obj then removeVehicle(car.gameId, obj) end
   end
 end
 
@@ -142,20 +151,19 @@ function M.setup(d, center, heading)
     local veh, instance = spawnCar(d.model, d.config, a, pos, rot)
     if veh then
       cars[a.id] = { id = a.id, role = a.role, name = a.name, color = a.color,
-        gameId = veh:getID(), instance = instance, frozen = true, reported = false }
+        gameId = veh:getID(), vehicle = veh, instance = instance, frozen = true, reported = false }
     end
   end
 end
 
 function M.rebuild(model, config)
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
       local pos, rot = obj:getPosition(), game.uprightRotation(obj)
-      arcade.cars.queue(obj, 'ai.setMode("disabled")')
-      arcade.cars.delete(car.gameId)
+      removeVehicle(car.gameId, obj)
       local veh, instance = spawnCar(model, config, car, pos, rot)
-      car.gameId, car.instance = veh and veh:getID(), instance
+      car.gameId, car.vehicle, car.instance = veh and veh:getID(), veh, instance
       car.reported, car.lastFreeze = false, nil
     end
   end
@@ -201,7 +209,7 @@ end
 function M.tick(clock)
   local report = {}
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
       if not car.reported then
         local vid = game.serverVid(obj)
@@ -225,7 +233,7 @@ end
 
 function M.lightsOn(headlights)
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
       if car.role == "cop" then arcade.cars.queue(obj, LIGHTS_ON) end
       if headlights then
@@ -241,20 +249,20 @@ end
 
 function M.runnerObject()
   for _, car in pairs(cars) do
-    if car.role == "runner" then return car.gameId and getObjectByID(car.gameId) end
+    if car.role == "runner" then return liveVehicle(car) end
   end
   return nil
 end
 
 function M.destroyed(gameId)
   for _, car in pairs(cars) do
-    if car.gameId == gameId then car.gameId = nil end
+    if car.gameId == gameId then car.gameId, car.vehicle = nil, nil end
   end
 end
 
 function M.nameOf(gameId)
   for _, car in pairs(cars) do
-    if gameId ~= nil and car.gameId == gameId then return car.name end
+    if gameId ~= nil and car.gameId == gameId and liveVehicle(car) then return car.name end
   end
   return nil
 end
@@ -262,7 +270,7 @@ end
 function M.objects()
   local list = {}
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then list[#list + 1] = { id = car.id, obj = obj, role = car.role, instance = car.instance, reported = car.reported } end
   end
   return list
