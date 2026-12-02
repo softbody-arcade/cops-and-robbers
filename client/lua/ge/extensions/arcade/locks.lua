@@ -38,6 +38,7 @@ local RESET_ACTIONS = { "reset_physics" }
 local PARTS_ACTIONS = { "parts_selector" }
 local LIGHTBAR_ACTIONS = { "toggle_lightbar_signal", "toggleLightbarMode" }
 local VEHICLE_PATCH_INTERVAL = 2
+local GROUP_RELEASE_RETRY_INTERVAL = 1
 local VEHICLE_UNPATCH = "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
 
 M.VEHICLE_PATCH = table.concat({
@@ -59,7 +60,10 @@ local REMOVE_MESSAGE = "You can't remove a car while watching the AI"
 
 local editMode
 local spawnsLocked = false
-local wrapped, blockedGroups, patched = {}, {}, {}
+local wrapped, patched = {}, {}
+local pendingGroupKey = "arcade/pendingLockGroups"
+local blockedGroups = package.loaded[pendingGroupKey] or {}
+package.loaded[pendingGroupKey] = nil
 
 local function blocker()
   game.notify(LOCK_MESSAGE, "warn")
@@ -73,17 +77,6 @@ local function removeBlocker()
   game.notify(REMOVE_MESSAGE, "warn")
 end
 
-local function wrap(moduleName, name, block)
-  block = block or blocker
-  local key = moduleName .. "." .. name
-  local tbl = rawget(_G, moduleName)
-  if type(tbl) ~= "table" or type(tbl[name]) ~= "function" then return end
-  local w = wrapped[key]
-  if w and w.tbl == tbl and tbl[name] == block then return end
-  wrapped[key] = { tbl = tbl, name = name, fn = tbl[name], block = block }
-  tbl[name] = block
-end
-
 local function setSlot(owner, name, value)
   if owner == _G then
     rawset(owner, name, value)
@@ -93,7 +86,29 @@ local function setSlot(owner, name, value)
 end
 
 local function restoreSlot(w)
-  if w.tbl[w.name] == w.block then setSlot(w.tbl, w.name, w.fn) end
+  if w.tbl[w.name] == w.wrapper then setSlot(w.tbl, w.name, w.fn) end
+end
+
+local function hookSlot(hooks, key, owner, name, block)
+  local previous = hooks[key]
+  local gate = previous and previous.gate or { block = block }
+  if previous then
+    if previous.tbl == owner and owner[name] == previous.wrapper then return end
+    restoreSlot(previous)
+  end
+  local original = owner[name]
+  local function wrapper(...)
+    local handler = gate.block or original
+    if handler then return handler(...) end
+  end
+  hooks[key] = { tbl = owner, name = name, fn = original, wrapper = wrapper, gate = gate }
+  setSlot(owner, name, wrapper)
+end
+
+local function wrap(moduleName, name, block)
+  local tbl = rawget(_G, moduleName)
+  if type(tbl) ~= "table" or type(tbl[name]) ~= "function" then return end
+  hookSlot(wrapped, moduleName .. "." .. name, tbl, name, block or blocker)
 end
 
 local function cleanup(label, fn, ...)
@@ -108,7 +123,10 @@ end
 
 local function restoreHook(hooks, name)
   local hook = hooks[name]
-  if hook and cleanup(name, restoreSlot, hook) then hooks[name] = nil end
+  if hook and cleanup(name, restoreSlot, hook) then
+    hook.gate.block = nil
+    hooks[name] = nil
+  end
 end
 
 local function restore(moduleName, name)
@@ -143,6 +161,7 @@ end
 local resetHooks = {}
 local unlockedActions
 local lastVehiclePatch = -math.huge
+local lastGroupRetry = -math.huge
 
 local function actionTemplates()
   local templates = core_input_actionFilter.getActionTemplates and core_input_actionFilter.getActionTemplates()
@@ -178,8 +197,7 @@ end
 
 local function installHook(owner, name, block)
   if not owner or resetHooks[name] then return end
-  resetHooks[name] = { tbl = owner, name = name, fn = owner[name], block = block }
-  setSlot(owner, name, block)
+  hookSlot(resetHooks, name, owner, name, block)
 end
 
 local function installResetHooks()
@@ -199,14 +217,23 @@ end
 
 local function setGroup(name, actions, blocked)
   core_input_actionFilter.setGroup(name, actions)
-  if blocked then blockedGroups[name] = true end
+  if blocked then blockedGroups[name] = "locked" end
   core_input_actionFilter.addAction(0, name, blocked)
   if not blocked then blockedGroups[name] = nil end
 end
 
 local function releaseGroup(name)
+  if blockedGroups[name] then blockedGroups[name] = "pending release" end
   core_input_actionFilter.addAction(0, name, false)
   blockedGroups[name] = nil
+end
+
+local function retryGroupReleases(now)
+  if now - lastGroupRetry < GROUP_RELEASE_RETRY_INTERVAL then return end
+  lastGroupRetry = now
+  for name, state in pairs(blockedGroups) do
+    if state == "pending release" then cleanup(name, releaseGroup, name) end
+  end
 end
 
 local function configureUnlockedGroup()
@@ -266,6 +293,13 @@ function M.held()
   return not not (next(blockedGroups) or next(resetHooks) or next(wrapped) or next(patched))
 end
 
+function M.preservePendingGroups()
+  if next(blockedGroups) then
+    package.loaded[pendingGroupKey] = blockedGroups
+    blockedGroups = {}
+  end
+end
+
 function M.forget(id)
   patched[id] = nil
 end
@@ -287,6 +321,7 @@ end
 
 function M.reset()
   lastVehiclePatch = -math.huge
+  lastGroupRetry = -math.huge
   M.leave()
 end
 
@@ -300,13 +335,14 @@ function M.resetIsBound()
 end
 
 function M.patchStep()
+  local now = clock.now()
+  retryGroupReleases(now)
   local ok, active = game.call("active")
   active = ok and active == true
   if not active then
     local watching, spectating = game.call("spectating")
     if not watching or spectating ~= true then return false, nil end
   end
-  local now = clock.now()
   if now - lastVehiclePatch < VEHICLE_PATCH_INTERVAL then return false, nil end
   lastVehiclePatch = now
   local vehicle = active and carUtil.ownVehicle() or nil

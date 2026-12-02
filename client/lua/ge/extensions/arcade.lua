@@ -330,6 +330,7 @@ function M.onExtensionUnloaded()
   end
   registeredEvents = {}
   protectedCleanup(clearModules, "arcade")
+  locks.preservePendingGroups()
 end
 
 return M
