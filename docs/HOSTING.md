@@ -21,6 +21,10 @@ repair in place. Load home and Recover to last road repair the runner in place a
 
 ## Upgrade an existing server
 
+For the planned 2.15.1 to 3.0 upgrade, see the [hand-install rehearsal guide](UPGRADE-3.md).
+
+### Upgrading from 2.x to another 2.x release
+
 Overlay the packaged client ZIP and server plugin files. Keep the server's existing `config.json` and `data/`
 inside `Resources/Server/CopsAndRobbers/`.
 

@@ -208,7 +208,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -476,6 +476,140 @@ function vector:distance(b) return math.sqrt((self.x-b.x)^2 + (self.y-b.y)^2 + (
 function vector:normalized() local n = math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) return self * (1 / n) end
 function vector:cross(b) return setmetatable({x = self.y * b.z - self.z * b.y, y = self.z * b.x - self.x * b.z, z = self.x * b.y - self.y * b.x}, vector) end
 game.vec3 = function(x, y, z) return setmetatable({x = x, y = y, z = z}, vector) end
+do
+  local env = setmetatable({vec3 = game.vec3}, {__index = _G})
+  env._G = env
+  local position = game.vec3(0, -640, 1200)
+  local vehicle = {getPosition = function() return position end, getID = function() return 7 end,
+    getVelocity = function() return {length = function() return 0 end} end,
+    queueLuaCommand = function() end, getRefNodeId = function() return 0 end,
+    setClusterPosRelRot = function(_, _, x, y, z) position = game.vec3(x, y, z) end,
+    applyClusterVelocityScaleAdd = function() end}
+  local seated, assignedKey = vehicle, nil
+  local vehicles = {}
+  env.MPConfig = {getPlayerServerID = function() return 3 end}
+  env.MPVehicleGE = {getVehicles = function() return vehicles end}
+  local function panel() end
+  env.copsAndRobbers = {panel = panel}
+  env.require = function(name)
+    if name == "copsAndRobbers/game" then return {ownVehicle = function() return seated end} end
+    if name == "copsAndRobbers/traffic" then return {roundCar = function(pid)
+      assert(pid == 3)
+      return assignedKey
+    end} end
+    assert(name == "copsAndRobbers/apps")
+    return {isOpen = function() return false end}
+  end
+  local units = "imperial"
+  env.settings = {getValue = function() return units end, setValue = function(_, value) units = value end}
+  env.core_environment = {getGravity = function() return -9.81 end}
+  env.be = {queueJS = function() end, getObjectByID = function(_, id) if id == 7 then return vehicle end end}
+  env.jsonEncode = function(value) return value end
+  local response
+  env.TriggerClientEvent = function(name, data) if name == "cnr_stationList" then response = data end end
+  local reports = {{data = {pos = {x = 0, y = 0, z = 1200}}, at = 0}}
+  local ctx = {role = "you", t = 10, state = {}, pass = function() end, listen = function() end,
+    send = function() end, events = function() return reports end}
+  local suite, byName = loadSuite("cnr_177_displays", env), {}
+  for _, step in ipairs(suite) do byName[step.name] = step end
+  byName["you listens"].enter(ctx)
+  assert(units == "metric")
+  local s = ctx.state
+  local go, signals = 0, {}
+  ctx.send = function(_, msg) if msg.text == "go" then go = go + 1 end end
+  ctx.store = {get = function() return "Guest" end}
+  ctx.signal = function(name) signals[ctx.role .. "/" .. name] = true end
+  ctx.signaled = function(role, name) return signals[role .. "/" .. name] end
+  s.panel = {can = {go = true}}
+  local start = byName["start chase"]
+  start.enter(ctx)
+  start.poll(ctx)
+  assert(go == 0, "random-car GO must wait even when the panel enables it immediately")
+  local release = byName["release ready cars"]
+  for _, role in ipairs({"you", "runner"}) do
+    ctx.role = role
+    local ready = byName[role .. " confirms round car"]
+    s.setup, assignedKey, seated = nil, nil, nil
+    assert(not ready.poll(ctx), "wait for round setup")
+    s.setup = {role = role == "you" and "cop" or "runner"}
+    seated = vehicle
+    assert(not ready.poll(ctx), "an unrelated owned seat before assignment is insufficient")
+    assignedKey = "3-1"
+    vehicles[assignedKey] = {gameVehicleID = 7, isSpawned = false}
+    assert(not ready.poll(ctx), "wait for the assigned car to spawn")
+    vehicles[assignedKey].isSpawned = true
+    seated = {getID = function() return 19 end}
+    assert(not ready.poll(ctx), "another owned car cannot stand in for the assigned car")
+    seated = nil
+    assert(not ready.poll(ctx), "wait for the assigned seat")
+    seated = vehicle
+    assert(ready.poll(ctx), "signal readiness from the assigned seat")
+    if role == "you" then
+      assert(not release.poll(ctx) and go == 0, "GO must also wait for the guest")
+    end
+  end
+  ctx.role = "you"
+  seated = nil
+  assert(not release.poll(ctx), "recheck the host's seat before GO")
+  seated = vehicle
+  assert(release.poll(ctx) and go == 1, "both assigned clients are ready")
+  s.released, s.setup = true, {role = "cop"}
+  seated = {getID = function() return 19 end}
+  assert(not byName["you takes position"].poll(ctx) and not s.vehicle, "never capture or move an unrelated seat")
+  seated = vehicle
+  local placeCop = byName["you takes position"]
+  assert(not placeCop.poll(ctx) and s.vehicle == vehicle, "capture the assigned car and move it into place")
+  assert(placeCop.poll(ctx), "require a stationary cop at the placement point")
+  local wirePoint = game.vec3(1.7, -2.4, 1200.8)
+  local acquire = byName["acquire then lose sight"]
+  assert(not acquire.poll(ctx), "ignore reports from before the runner settled")
+  reports[#reports + 1] = {data = {live = true, pos = game.vec3(8, 0, 1200)}, at = -3}
+  assert(not acquire.poll(ctx), "one report cannot prove the runner is stationary")
+  reports[#reports + 1] = {data = {live = true, pos = wirePoint}, at = -2}
+  assert(not acquire.poll(ctx), "wait while live positions are changing")
+  reports[#reports + 1] = {data = {live = true, pos = wirePoint}, at = -1}
+  assert(acquire.poll(ctx), "acquire the stationary live point with a nonzero center-of-gravity offset")
+  assert(position:distance(wirePoint + game.vec3(0, -640, 0)) < 0.001, "place the cop south of the wire point")
+  local lost = byName["record single lost sighting"]
+  reports[#reports + 1] = {data = {pos = game.vec3(0, 0, 1200)}, at = 0}
+  assert(not pcall(lost.poll, ctx), "reject a lost point at the reference node instead of the observed live point")
+  reports[#reports].data.pos = wirePoint
+  table.insert(reports, #reports, {data = {live = true, pos = wirePoint + game.vec3(40, 0, 0)}, at = -0.5})
+  assert(not pcall(lost.poll, ctx), "reject an intervening live position even when the loss returns to the anchor")
+  reports[#reports - 1].data.pos = wirePoint
+  assert(lost.poll(ctx), "accept stationary reports through loss")
+  local hud = byName["hidden movement keeps reading"]
+  hud.enter(ctx)
+  env.cnrDisplayReading(s.token, 1)
+  assert(not hud.poll(ctx), "a reset age must not pass")
+  env.cnrDisplayReading(s.token, 10)
+  assert(hud.poll(ctx), "the age must come from the original packet")
+  reports[#reports + 1] = reports[1]
+  assert(not pcall(hud.poll, ctx), "an extra sight report invalidates the run")
+
+  byName["isolate panel fixtures"].enter(ctx)
+  local inside, outside = byName["station at 50 m"], byName["station at 50.4 m"]
+  inside.enter(ctx)
+  env.copsAndRobbers.panel({action = "stations"})
+  local firstToken, firstMap = s.token, response.map
+  env.cnrDisplayReading(firstToken, 1)
+  assert(inside.poll(ctx))
+  outside.enter(ctx)
+  env.cnrDisplayReading(firstToken, 1)
+  assert(not outside.poll(ctx), "old DOM replies cannot authorize the next check")
+  env.cnrDisplayReading(s.token, 1)
+  assert(not outside.poll(ctx), "a DOM verdict without a fresh station response cannot pass")
+  local measured = position
+  position = s.station - game.vec3(50, 0, 0)
+  env.copsAndRobbers.panel({action = "stations"})
+  assert(response.map == firstMap and not outside.poll(ctx), "refuse a request sampled at the old position")
+  position = measured
+  env.copsAndRobbers.panel({action = "stations"})
+  assert(response.map ~= firstMap and outside.poll(ctx), "new position requires its own station response")
+  suite.cleanup(ctx)
+  assert(units == "imperial" and env.copsAndRobbers.panel == panel and not env.cnrDisplayReading)
+end
+
 local rotDirections, placement, spawned = {}, nil, {}
 game.quatFromDir = function(d) rotDirections[#rotDirections + 1] = d return {x = d.x, y = d.y, z = d.z, w = 1} end
 local position, direction = game.vec3(0, 0, 2), game.vec3(0, 1, 0)
