@@ -151,7 +151,7 @@ Done before any panel change, so the fixtures record 2.19.0's behaviour.
   - `tests/test_arcade_settings.lua`: each new `combine` assert (unknown display key, unknown `OWN_CONTROLS` key, unknown key in a nested `any` condition, differing choices, invalid extra field); `combine` returns today's defaults (the file's existing literal defaults fixture at `:7`) and today's choice sets, written out as literals in the test.
   - Ranges: for each numeric item with `min`/`max`, `settings.setValue({ <companion> = <allowing value> }, key, tostring(endpoint), decl)` is not `nil`; `copSpawnMaxMeters = "0"` is rejected with `copSpawnMinMeters` 50 and accepted with 0.
 - [ ] **Step 2: Run** `make test` — expected: the new tests fail.
-- [ ] **Step 3: Implement** the four files and symlinks (`ln -s`, relative, like `strikeSchedule.lua`). Copy every label, help, unit and option text from the fixture verbatim. Then run `CNR_WRITE_SETTINGS_LIST=1 lua5.3 tests/run.lua tests/test_settings_list.lua` once to write `tests/fixtures/settings_list_4a.json`.
+- [ ] **Step 3: Implement** the four files and symlinks (`ln -s`, relative, like `strikeSchedule.lua`). Copy every label, help, unit and option text from the fixture verbatim. Then run `CNR_WRITE_SETTINGS_LIST=1 $(command -v lua5.3 || command -v lua) tests/run.lua tests/test_settings_list.lua` once to write `tests/fixtures/settings_list_4a.json`.
 - [ ] **Step 4: Run** `make test` (includes `tests/condition_names_test.sh` and the package tests) — expected: PASS. Run `luajit -bl` on the three client paths.
 - [ ] **Step 5: Commit** `git commit -m "Describe settings in shared declaration files (#74)"`.
 
