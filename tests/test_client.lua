@@ -6313,6 +6313,13 @@ test("a LIVE place disappears on IN SIGHT", function()
   end)
 end)
 
+test("a LIVE report without a position drops the old place", function()
+  sightingFixture(function(env, pos)
+    assertEq(reportSighting(env, { live = true, route = true, pos = pos }).info.place, apexName)
+    assertEq(reportSighting(env, { live = true, route = true }).info, nil)
+  end)
+end)
+
 test("the place survives losing the cop's car", function()
   sightingFixture(function(env, pos)
     assertEq(reportSighting(env, { pos = pos }).info.place, apexName)

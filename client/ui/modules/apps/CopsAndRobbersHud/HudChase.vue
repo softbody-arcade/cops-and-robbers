@@ -123,9 +123,6 @@ const percent = computed(() => Math.max(0, Math.min(100, Number(props.bar && pro
   flex: 0 1 auto;
   min-width: 0;
 }
-.chase-top.cop .info {
-  flex: 1 1 0;
-}
 .info-text {
   min-width: 0;
   overflow: hidden;
