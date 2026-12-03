@@ -136,27 +136,28 @@ local function readDom(s, script, parameters, once)
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
     const text = el => el?.innerText.replace(/\s+/g, " ").trim()
+    const eq = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase()
     const report = result => {
       const data = encodeURIComponent(JSON.stringify({value: result}))
       window.bngApi.engineLua("if cnrSettingsReading then cnrSettingsReading(" + token + ",[=[" + data + "]=]) end")
     }
-    const button = (root, label) => all(root + " button").find(el => !el.disabled && text(el) === label)
+    const button = (root, label) => all(root + " button").find(el => !el.disabled && eq(text(el), label))
     const tab = (root, label) => {
-      const item = all(root + " .tab-item").find(el => text(el) === label)
+      const item = all(root + " .tab-item").find(el => eq(text(el), label))
       if (!item) return false
       if (item.classList.contains("tab-active-tab")) return true
       item.click()
       return false
     }
-    const setting = label => all(".cnr-panel .p-tab .set").find(el => text(el.querySelector(".set-name")) === label)
-    const cardRow = label => all(".hud-settings .row").find(el => text(el.querySelector(".name")) === label)
+    const setting = label => all(".cnr-panel .p-tab .set").find(el => eq(text(el.querySelector(".set-name")), label))
+    const cardRow = label => all(".hud-settings .row").find(el => eq(text(el.querySelector(".name")), label))
     const rowTexts = (root, selector) => all(selector, root).map(text)
     const selectFilter = (index, label) => {
       const filter = all(".cnr-board .b-filter")[index]
       if (!filter) return
-      if (text(filter) === label) return true
+      if (eq(text(filter), label)) return true
       const options = all(".bng-dropdown-content .dropdown-option")
-      const choice = options.find(el => text(el) === label)
+      const choice = options.find(el => eq(text(el), label))
       if (choice) choice.click()
       else if (!options.length) filter.click()
     }
@@ -356,7 +357,12 @@ return function(h)
       local p = ctx.state.panel
       if not current then return end
       local expected = settingsOrder(p.settings, more)
-      if not same(current.order, expected) then
+      local function upper(list)
+        local out = {}
+        for i, v in ipairs(list) do out[i] = type(v) == "string" and v:upper() or v end
+        return out
+      end
+      if not same(upper(current.order), upper(expected)) then
         local seen = table.concat(current.order, " | ")
         if ctx.state.lastMismatch ~= seen then
           ctx.state.lastMismatch = seen
