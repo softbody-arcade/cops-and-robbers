@@ -335,3 +335,28 @@ engineTest("at ranks each polygon by its own area", function()
   assertAt(pointB, "Commercial Garage")
   assertAt(pointA, "Apex Fuel")
 end)
+
+engineTest("at keeps raw keys and the level so the map-wide zone is skipped", function()
+  local zones, names = {}, {}
+  for _, zone in ipairs(fx.points.italy_town.zones) do
+    zones[#zones + 1] = engineZone(zone.key, zone.priority, zone.area)
+    names[zone.key] = zone.key == "levels.italy.zones.italy" and "意大利" or zone.name
+  end
+  getCurrentLevelIdentifier = function() return "italy" end
+  _tr = function(key) return names[key] or key end
+  useSites(sitesFor(zones))
+  assertAt(high, "Lucera", "Island Center")
+end)
+
+engineTest("at prefers _tr over translateLanguage", function()
+  useSites(sitesFor({ westCoastZones() }))
+  _tr = westCoastTranslation
+  translateLanguage = function() return "Wrong" end
+  assertAt(high, "Apex Fuel", "Sunray Logistics Park")
+end)
+
+engineTest("at skips a zone key translated to an empty string", function()
+  useSites(sitesFor({ engineZone(apex.key, 5, 100), engineZone("Old Mill", 0, 100) }))
+  _tr = function(key) if key == apex.key then return "" end return key end
+  assertAt(high, "Old Mill")
+end)
