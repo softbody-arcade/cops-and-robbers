@@ -40,20 +40,20 @@ call "cnr_rain_sound" "setVolumePitchCT" 0.3333 1.0000 0.0000 0.0000
 be:queueAllObjectLua "obj:setWind(5.000000,0.000000,0.000000)"
 be:setGroundWind {["x"]=5.0000,["y"]=0.0000,["z"]=0.0000}
 TriggerServerEvent "cnr_myVehicle" {["vid"]=100.0000}
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:01"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:01"},["visible"]=true}
 field "cnr_precipitation" "numDrops" 1000.0000
 call "cnr_rain_sound" "setVolumePitchCT" 0.6667 1.0000 0.0000 0.0000
 be:queueAllObjectLua "obj:setWind(5.000000,0.000000,0.000000)"
 be:setGroundWind {["x"]=5.0000,["y"]=0.0000,["z"]=0.0000}
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:02"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:02"},["visible"]=true}
 field "cnr_precipitation" "numDrops" 1500.0000
 call "cnr_rain_sound" "setVolumePitchCT" 1.0000 1.0000 0.0000 0.0000
 be:queueAllObjectLua "obj:setWind(5.000000,0.000000,0.000000)"
 be:setGroundWind {["x"]=5.0000,["y"]=0.0000,["z"]=0.0000}
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:03"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:03"},["visible"]=true}
 be:queueAllObjectLua "obj:setWind(5.000000,0.000000,0.000000)"
 be:setGroundWind {["x"]=5.0000,["y"]=0.0000,["z"]=0.0000}
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:04"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:04"},["visible"]=true}
 call "cnr_precipitation" "delete"
 call "cnr_rain_sound" "delete"
 core_environment.enableChanges true
