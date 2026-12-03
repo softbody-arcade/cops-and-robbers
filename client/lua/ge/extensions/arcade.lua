@@ -311,6 +311,10 @@ function M.ui(msg)
     end
     return
   end
+  if msg.action == "prefsList" then
+    guihooks.trigger("ArcadePrefsList", { rows = prefs.rows() })
+    return
+  end
   local changed = false
   if msg.action == "setting" then
     changed = prefs.set(msg.key, msg.value)

@@ -1,4 +1,5 @@
 dofile("tests/client_trace.lua")
+dofile("tests/server_boot.lua")
 
 test("station discovery echoes the request id and works with an older server", function()
   local env = bootClient()
@@ -111,6 +112,52 @@ test("a game without settingsDisplay gets no answer", function()
   env.manager.ui({ action = "settingsList" })
   assertEq(#settingsListEvents(env), 0, "non-table result")
   assertEq(calls, 0, "settingsList must not reach the game UI hook")
+end)
+
+test("prefs rows equal the committed fixture", function()
+  local env = bootClient()
+  local file = assert(io.open("tests/fixtures/prefs_rows_4a.json", "r"))
+  local expected = decodeJson(assert(file:read("*a")))
+  file:close()
+  env.manager.ui({ action = "prefsList" })
+  local actual = env.lastTrigger("ArcadePrefsList")
+  assertEq(type(actual), "table", "prefsList answer")
+  assertEq(serverBoot.encode(actual, true), serverBoot.encode(expected, true))
+end)
+
+test("hudHidden is not a prefs row", function()
+  bootClient()
+  local prefs = require("arcade/prefs")
+  assertEq(prefs.values().hudHidden, false)
+  assertEq(type(prefs.rows), "function", "prefs row builder")
+  local rows = prefs.rows()
+  assertEq(#rows, 7)
+  for _, row in ipairs(rows) do assert(row.key ~= "hudHidden") end
+end)
+
+test("prefsList answers only when asked", function()
+  local env = bootClient({ beforeLoad = function()
+    require("arcade").ui({ action = "prefsList" })
+  end })
+  assertEq(env.lastTrigger("ArcadePrefsList"), nil, "request before attach and attach")
+  local actions = {}
+  env.manager.game.attach({ ui = function(msg) actions[#actions + 1] = msg.action end })
+  env.manager.ui({ action = "hello" })
+  assertEq(env.lastTrigger("ArcadePrefsList"), nil, "other action")
+  env.manager.ui({ action = "prefsList" })
+  local replies = 0
+  for _, event in ipairs(env.triggers) do
+    if event.name == "ArcadePrefsList" then replies = replies + 1 end
+  end
+  assertEq(replies, 1)
+  assertEq(table.concat(actions, ","), "hello", "actions passed to the game")
+  env.triggers = {}
+  env.manager.game.detach()
+  env.manager.ui({ action = "prefsList" })
+  assertEq(env.lastTrigger("ArcadePrefsList"), nil, "detach and request after detach")
+  env = bootClient()
+  extensions.unload("arcade")
+  assertEq(env.lastTrigger("ArcadePrefsList"), nil, "unload")
 end)
 
 test("a throwing ui hook is logged and nothing else runs", function()

@@ -203,3 +203,73 @@ test("an initial snapshot received while mounting requests the list", async t =>
   await emit("CnRPanel", connected)
   assert.equal(requests().length, 1)
 })
+
+async function mountHud(t) {
+  const events = new EventEmitter()
+  const calls = []
+  const module = await loadUi(new URL("CopsAndRobbersHud/app.vue", apps), {
+    "@/bridge": { useBridge: () => ({ api: { serializeToLua: JSON.stringify, engineLua: code => calls.push(code) } }) },
+    "@/services/events": { useEvents: () => ({
+      on(name, listener) {
+        events.on(name, listener)
+        Vue.onBeforeUnmount(() => events.off(name, listener))
+      },
+    }) },
+  })
+  await module.evaluate()
+  const root = node("root")
+  const app = renderer.createApp(module.namespace.default)
+  app.mount(root)
+  t.after(() => app.unmount())
+  const requests = () => calls.filter(code => code === 'if arcade then arcade.ui({"action":"prefsList"}) end')
+  const state = { visible: true, mode: "round", settings: { sirensAllowed: true, route: "sight" } }
+  events.emit("CnRHud", state)
+  await Vue.nextTick()
+  assert.equal(requests().length, 0)
+  buttonFor(root, "Settings").props.onClick()
+  await Vue.nextTick()
+  const names = () => descendants(root).filter(el => el.props.class === "name").map(el => el.text)
+  return { root, events, requests, state, names }
+}
+
+test("the HUD requests preference rows on open and clears them across reconnects", async t => {
+  const { root, events, requests, state, names } = await mountHud(t)
+  const payload = fixture("prefs_rows_4a")
+  assert.equal(requests().length, 1)
+  assert.deepEqual(names(), [])
+  events.emit("ArcadePrefsList", payload)
+  await Vue.nextTick()
+  assert.deepEqual(names(), payload.rows.map(row => row.label))
+
+  events.emit("CnRHud", { visible: false })
+  await Vue.nextTick()
+  assert.equal(buttonFor(root, "Done"), undefined)
+  events.emit("ArcadePrefsList", payload)
+  events.emit("CnRHud", state)
+  await Vue.nextTick()
+  assert.ok(buttonFor(root, "Done"))
+  assert.equal(requests().length, 2)
+  assert.deepEqual(names(), [])
+  events.emit("ArcadePrefsList", payload)
+  await Vue.nextTick()
+  assert.deepEqual(names(), payload.rows.map(row => row.label))
+
+  events.emit("CnRHud", { visible: false })
+  events.emit("CnRHud", state)
+  await Vue.nextTick()
+  assert.equal(requests().length, 3)
+  assert.deepEqual(names(), [])
+})
+
+test("the HUD treats non-array preference rows and choices as empty", async t => {
+  const { root, events, names } = await mountHud(t)
+  const { rows } = fixture("prefs_rows_4a")
+  const route = rows.find(row => row.key === "route")
+  events.emit("ArcadePrefsList", { rows: { route } })
+  await Vue.nextTick()
+  assert.deepEqual(names(), [])
+  events.emit("ArcadePrefsList", { rows: [{ ...route, options: { sight: route.options[1] } }] })
+  await Vue.nextTick()
+  assert.deepEqual(names(), [route.label])
+  assert.equal(buttonFor(root, "Out of sight"), undefined)
+})

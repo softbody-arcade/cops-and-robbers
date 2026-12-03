@@ -1214,11 +1214,32 @@ local function onExtensionLoaded()
   conditions = arcade.conditions
   initHeli(arcade and arcade.world)
   arcade.prefs.declare({
-    siren = { default = false },
-    beam = { default = true },
-    sound = { default = true },
-    model = { default = true },
-    route = { default = "sight", choices = { always = true, sight = true, never = true } },
+    beam = {
+      default = true, kind = "bool", order = 20,
+      label = "Searchlight beam", desc = "The helicopter's beam in the air; off helps the frame rate",
+    },
+    sound = {
+      default = true, kind = "bool", order = 30,
+      label = "Helicopter sound", desc = "The police helicopter's rotor; heard from far off",
+    },
+    model = {
+      default = true, kind = "bool", order = 40,
+      label = "Helicopter model", desc = "The police helicopter's body and lights, seen from far off",
+    },
+    siren = {
+      default = false, kind = "bool", order = 60,
+      label = "Siren", desc = "As a cop, once cops are released",
+      disabled = { when = { key = "sirensAllowed", is = false }, desc = "Turned off by the host" },
+    },
+    route = {
+      default = "sight", choices = { always = true, sight = true, never = true },
+      label = "Route to the runner", desc = "As a cop", kind = "choice", order = 70,
+      options = {
+        { value = "always", label = "Always" },
+        { value = "sight", label = "Out of sight" },
+        { value = "never", label = "Never" },
+      },
+    },
   })
   prefs = arcade.prefs.values()
   hudfeed.settings(prefs)
