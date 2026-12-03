@@ -86,8 +86,8 @@ Player settings are declared in `main.lua` `onExtensionLoaded` through `arcade.p
 - The game translates with `_tr` (set up in `core/locales.lua:351`). `translateLanguage` still works but is marked deprecated (`lua/ge/main.lua:1065`).
 - `gameplay_city` is one of the extensions the game loads at startup (`lua/ge/main.lua:373`). On `onClientStartMission` it loads the current level's `city.sites.json` into module state. `gameplay_city.getSites()` returns that object. `gameplay_city.loadSites()` returns nothing, so a caller reads `getSites()` again afterwards. `sites:getZonesForPosition(pos)` returns every zone containing the point. Each zone has `name`, `vertices` (a list of `{ pos = vec3, ... }`) and `customFields`.
 - **The lookup is height-aware.** `zone:containsPoint2D` checks the zone's bounding box and its active top and bottom planes before the outline (`gameplay/sites/zone.lua:252`). West Coast uses those planes, so the same x and y at a different height can give a different answer, for example on an overpass.
-- **Each zone has a priority** (`customFields` value `priority`, missing means 0). The game's own location label picks the highest-priority zone at a point (`gameplay_city.getHighestPrioZone`, used by the minimap in `ui/apps/minimap/additionalInfo.lua:51`). On West Coast USA, districts are negative: East Spearleaf Island -201, Downtown, North and West Belasco and Belasco Motorsports Park -200, East Belasco -199, South Belasco -198, Oceancrest -180, Mount Wallis -100, Sunray Logistics Park -95, Ursa Grande -80, Sunset Beach -70, Belasco Boulevard -50. Landmarks, businesses and roads are 0 or above. Italy has a zone named "Italy" covering the map (-100), plus Island Center (-10) and Somewhere Near Castelletto (-99). The other maps' zones are all 0.
-- **Zones overlap, and don't always nest.** Apex Fuel lies inside Oceancrest and East Belasco. Chinatown lies inside North Belasco. Pit Lane lies inside the BMRA Paddock and Belasco Motorsports Park. But neighbouring districts overlap at their borders (North and East Belasco, South and West Belasco, Downtown and East Belasco). Roads cross: at (930.1, 880.3, 127.0) a point lies in both US Route 110 North and Mojave Road. US Route 110 North and South are each split into 16 strips, and Apex Fuel is two separate polygons.
+- **Each zone has a priority** (`customFields` value `priority`, missing means 0). The game's own location label picks the highest-priority zone at a point (`gameplay_city.getHighestPrioZone`, used by the minimap in `ui/apps/minimap/additionalInfo.lua:51`). On West Coast USA, districts are negative: East Spearleaf Island -201, Downtown, North and West Belasco and Belasco Motorsports Park -200, East Belasco -199, South Belasco -198, Oceancrest -180, Mount Wallis -100, Sunray Logistics Park -95, Ursa Grande -80, Sunset Beach -70, Belasco Boulevard -50. Most landmarks, businesses and roads are 0 or above, though Belasco Boulevard (-50) shows the sign is the map author's choice, not a strict category. Italy has a zone named "Italy" covering the map (-100), plus Island Center (-10) and Somewhere Near Castelletto (-99). The other maps' zones are all 0.
+- **Zones overlap, and don't always nest.** One Apex Fuel polygon lies inside Oceancrest and East Belasco, the other inside Sunray Logistics Park. Chinatown lies inside North Belasco. Pit Lane lies inside the BMRA Paddock and Belasco Motorsports Park. But neighbouring districts overlap at their borders (North and East Belasco, South and West Belasco, Downtown and East Belasco). Roads cross: at (930.1, 880.3, 127.0) a point lies in both US Route 110 North and Mojave Road. US Route 110 North and South are each split into 16 strips, and Apex Fuel is two separate polygons.
 
 ## Approaches
 
@@ -143,10 +143,10 @@ When the watched car is the runner's, it reads `SPECTATING · Bob   Runner: Bob`
 
 A new pure module, `places.lua`, with two layers:
 
-- **`places.pick(zones, mapTitle)`** takes a list of `{ name = <display text>, priority = <number>, area = <m²> }`, one entry per zone polygon containing the point, and returns `{ place = <text>, district = <text or nil> }`, or `nil`:
+- **`places.pick(zones, levelId)`** takes a list of `{ key = <raw zone name>, name = <display text>, priority = <number>, area = <m²> }`, one entry per zone polygon containing the point, and the current level id (`"italy"`), and returns `{ place = <text>, district = <text or nil> }`, or `nil`:
   - No usable zones: `nil`.
   - **The place** is the zone with the highest priority, the same rule as the game's minimap label. A tie goes to the smaller area, and a further tie to the name in alphabetical order, so the answer is deterministic. Mojave Road and the US Route 110 North strip both have priority 0, so the crossing at (930.1, 880.3, 127.0) shows the smaller of the two.
-  - **The district** is added only when the place's priority is 0 or more, which marks a landmark, business or road rather than an area. It is the zone with the lowest priority among those below 0, with ties going to the larger area. A zone whose name equals the map's own title (Italy's "Italy") is never a district. A district with the same name as the place is dropped.
+  - **The district** is added only when the place's priority is 0 or more, which marks a landmark, business or road rather than an area. It is the zone with the lowest priority among those below 0, with ties going to the larger area. A map-wide zone is never a district: one whose raw key is `levels.<levelId>.zones.<levelId>`, compared without case (Italy's `levels.italy.zones.italy`). It is matched on the raw key, not the translated name, because translated map titles and zone names differ (in Simplified Chinese the map is 模拟意大利 and the zone 意大利). A district with the same name as the place is dropped.
   - Examples: Apex Fuel → place "Apex Fuel", district "East Belasco" (lower than Oceancrest). Oceancrest alone → place "Oceancrest", no district, because Oceancrest is itself an area. The North and East Belasco border → place "East Belasco" (-199 beats -200), no district. Mojave Road crossing US Route 110 North → one road name, no district unless a negative zone also contains the point.
   - The ranking uses the actual polygons. Duplicate names (the US Route 110 strips, the two Apex Fuel polygons) only matter at display time.
   - There is no character limit in Lua. The HUD truncates (see "What the player sees").
@@ -156,7 +156,7 @@ A new pure module, `places.lua`, with two layers:
   - **Names:** for each zone, translates `zone.name` with `_tr` (or `translateLanguage` if `_tr` is missing). If the raw name looks like a translation key (starts with `levels.` and contains `.zones.`) and the translation returns the key unchanged, the zone has no display name and is skipped. A literal name, such as a custom map's "Old Mill", is used as it is.
   - **Priority:** `zone.customFields:get("priority")`, or 0.
   - **Area:** the 2D shoelace area of `zone.vertices`, cached per zone object for the current sites object.
-  - **Map title:** comes from `game.mapTitle` for the current level.
+  - **Level id:** `getCurrentLevelIdentifier()`, passed to `pick` with each zone's raw `key`.
   - **Errors:** every engine call is guarded with `pcall`. Any failure, or a missing module or function, returns `nil`, which means "use distance".
 
 ### When the lookup runs
@@ -178,7 +178,7 @@ A new pure module, `places.lua`, with two layers:
 - Declared next to `route`: `sighting = { default = "place", choices = { place = true, distance = true } }`.
 - `HudSettings.vue` adds a row under "Route to the runner": the name "Runner's position", the description "As a cop", and two buttons, "Place name" and "Distance", built like the route row.
 - Stored with the other player settings, so it persists across sessions. Older settings files without the key get the default.
-- `hud.lua` copies it into the HUD payload's `settings` as `sighting`, next to `route` (`hud.lua:273`), so the selected button stays lit after reopening Settings. This adds a field to every recorded HUD payload and preference write in the client traces.
+- `hud.lua` copies it into the HUD payload's `settings` as `sighting`, next to `route` (`hud.lua:273`), so the selected button stays lit after reopening Settings. This adds a field to every recorded HUD payload that carries `settings` (not result payloads, which have none) and to every preference write in the client traces.
 
 ## Testing
 
@@ -187,12 +187,12 @@ A new pure module, `places.lua`, with two layers:
 - **`places.pick`** with a fixture recorded from the installed West Coast USA `city.sites.json` and Italy's. It records, for each test point (full x, y, z), the zones `getZonesForPosition` returns: name, priority and area. Cases:
   - Apex Fuel point → place "Apex Fuel", district "East Belasco".
   - Chinatown point → "Chinatown", "North Belasco".
-  - Pit Lane point → place "Pit Lane" (smaller than the BMRA Paddock at equal priority), district "Belasco Motorsports Park".
+  - Pit Lane where it overlaps the BMRA Paddock, at (596, -208, 146) → place "Pit Lane" (smaller at equal priority), district "Belasco Motorsports Park".
   - Oceancrest point outside Apex Fuel → "Oceancrest", no district.
   - North/East Belasco border point → "East Belasco", no district.
   - The crossing at (930.1, 880.3, 127.0) → one road name, no road as a district.
   - A US Route 110 strip inside a district → the road once, plus the district.
-  - An Italy point → its town, never "Italy" as the district.
+  - An Italy point → its town, never the map-wide Italy zone as the district, also when the zone names are in another language.
   - Empty list → `nil`.
 - **`places.at`** with a stubbed `gameplay_city`:
   - sites missing, then loaded by `loadSites` (the stub returns nothing from `loadSites`, like the engine);
