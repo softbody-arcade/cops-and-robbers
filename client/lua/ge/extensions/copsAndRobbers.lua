@@ -14,7 +14,7 @@ local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
 
-local CLIENT_VERSION = "2.19.0"
+local CLIENT_VERSION = "2.19.1"
 local CHANGE_CHECK_INTERVAL = 1
 local BASELINE_DELAY = 1.5
 local RESET_LOCK = 2
