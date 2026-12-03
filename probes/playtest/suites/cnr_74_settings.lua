@@ -36,6 +36,7 @@ local prefsRows = {
   {"Lightning flashes", "Show flashes and bolts during thunderstorms. Thunder still plays."},
   {"Siren", "As a cop, once cops are released"},
   {"Route to the runner", "As a cop"},
+  {"Runner's position", "As a cop"},
 }
 local disabledSiren = "Turned off by the host"
 local edited = {headStartSeconds = "Head start", catchRadiusMeters = "Catch distance", resetWaitSeconds = "Reset wait"}

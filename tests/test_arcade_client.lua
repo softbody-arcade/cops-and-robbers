@@ -169,7 +169,7 @@ test("hudHidden is not a prefs row", function()
   assertEq(prefs.values().hudHidden, false)
   assertEq(type(prefs.rows), "function", "prefs row builder")
   local rows = prefs.rows()
-  assertEq(#rows, 7)
+  assertEq(#rows, 8)
   for _, row in ipairs(rows) do assert(row.key ~= "hudHidden") end
 end)
 

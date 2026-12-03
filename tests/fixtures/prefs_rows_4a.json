@@ -22,6 +22,16 @@
         { "value": "sight", "label": "Out of sight" },
         { "value": "never", "label": "Never" }
       ]
+    },
+    {
+      "key": "sighting",
+      "label": "Runner's position",
+      "desc": "As a cop",
+      "kind": "choice",
+      "options": [
+        { "value": "place", "label": "Place name" },
+        { "value": "distance", "label": "Distance" }
+      ]
     }
   ]
 }

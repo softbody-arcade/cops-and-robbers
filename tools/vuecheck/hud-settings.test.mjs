@@ -94,7 +94,7 @@ test("the card preserves the declared order, wording and route choices", async t
   await Vue.nextTick()
   prefsRows.value = [rows.at(-1), rows[0]]
   await Vue.nextTick()
-  assert.deepEqual(texts("name"), ["Route to the runner", "Auto headlights"])
+  assert.deepEqual(texts("name"), ["Runner's position", "Auto headlights"])
 })
 
 test("the host lock shows the siren as off and restores the saved value without writing", async t => {
