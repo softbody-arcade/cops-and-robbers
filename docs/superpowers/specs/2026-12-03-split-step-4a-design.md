@@ -48,10 +48,10 @@ Step 4 was split in two (decision on #74, 2026-12-03): 4a settles how game data 
 
 The data that describes settings moves into two pure-data Lua files with no `require`, so the client can read the same file through a symlink, as it already does for `arcade/strikeSchedule.lua` and `cnr/groundingWeather.lua`:
 
-| File (server) | Client symlink | Holds |
-|---|---|---|
-| `server/CopsAndRobbers/arcade/settingsGlobal.lua` | `client/lua/ge/extensions/arcade/settingsGlobal.lua` | Today's `arcade.settings.GLOBAL` (defaults, choices, ranges, maxima, whole, retired keys and values) plus `SHOW` (display data for global settings) and `OWN_CONTROLS` |
-| `server/CopsAndRobbers/cnr/settingsGame.lua` | `client/lua/ge/extensions/copsAndRobbers/settingsGame.lua` | Today's `GAME` table from `cnr/config.lua` plus its `SHOW`, `SHOW_EXTRA`, `OWN_CONTROLS` and `LAYOUT` (below) |
+| File (server)                                     | Client symlink                                             | Holds                                                                                                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server/CopsAndRobbers/arcade/settingsGlobal.lua` | `client/lua/ge/extensions/arcade/settingsGlobal.lua`       | Today's `arcade.settings.GLOBAL` (defaults, choices, ranges, maxima, whole, retired keys and values) plus `SHOW` (display data for global settings) and `OWN_CONTROLS` |
+| `server/CopsAndRobbers/cnr/settingsGame.lua`      | `client/lua/ge/extensions/copsAndRobbers/settingsGame.lua` | Today's `GAME` table from `cnr/config.lua` plus its `SHOW`, `SHOW_EXTRA`, `OWN_CONTROLS` and `LAYOUT` (below)                                                          |
 
 `arcade/settings.lua` and `cnr/config.lua` require these files and otherwise keep their behaviour. `settings.combine` ignores the display tables for validation and asserts that every key they name is a declared setting.
 
