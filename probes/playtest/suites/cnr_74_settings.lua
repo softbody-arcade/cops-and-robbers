@@ -420,16 +420,16 @@ return function(h)
     return edited
   end)
   local function acknowledged(ctx, after, values)
+    local keys = {}
     for i, event in ipairs(ctx.events("cnr_panelReply")) do
       local reply = event.data
       if i > after and reply.id ~= nil and type(reply.keys) == "table" then
-        local keys = {}
+        if reply.ok ~= true then return false end
         for _, key in ipairs(reply.keys) do keys[key] = true end
-        local covers = true
-        for key in pairs(values) do if not keys[key] then covers = false end end
-        if covers then return reply.ok == true and matches(ctx.state.panel.settings, values) end
       end
     end
+    for key in pairs(values) do if not keys[key] then return false end end
+    return matches(ctx.state.panel.settings, values)
   end
   step("you", "wait for panel save", "Wait for the setting save reply and server readback before closing.", nil, function(ctx)
     return acknowledged(ctx, ctx.state.beforeEdits, ctx.state.edits)
