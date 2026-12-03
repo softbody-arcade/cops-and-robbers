@@ -563,12 +563,13 @@ local function onSide(side, step)
   end
 end
 
-return function(helpers, release)
+return function(helpers, release, takeover)
   if release == nil then
     local manager = rawget(_G, "arcade")
     release = manager and manager.traffic and manager.spectate and manager.locks and manager.cars
   end
-  local steps = {cleanup = cleanup, required = release and RELEASE_REQUIRED or REQUIRED}
+  local steps = {cleanup = cleanup}
+  if not takeover then steps.required = release and RELEASE_REQUIRED or REQUIRED end
   local switchStep = helpers.input("vehicle switch", "switch_next_vehicle")
   local lightBarStep = helpers.input("light-bar key", "toggle_lightbar_signal")
 
@@ -617,7 +618,7 @@ return function(helpers, release)
         ctx.fail(name, tostring(r.text))
         return "abort"
       end
-      ctx.pass(name, tostring(r.text or "accepted"))
+      if not takeover then ctx.pass(name, tostring(r.text or "accepted")) end
       return true
     end, function() sent = false end)
   end
@@ -730,21 +731,213 @@ return function(helpers, release)
     end)
   end
 
-  act(nil, "setup / client", "Reading which client this is and installing the reply hook for vehicle queries.", function(ctx)
-    local g = gap(ctx)
-    ctx.note("gap suite running on the " .. role(ctx) .. " client")
-    local original = rawget(_G, "cnr110Reply")
-    _G.cnr110Reply = function(id, key, value)
-      local r = {id = id, value = value, at = ctx.t}
-      if key == "base" or key == "press" then
-        r.unusable = vehicleId(g.c1.registeredKey) ~= id
-      elseif key == "c4patch" then
-        r.seat, r.own = try(seatedId), try(isOwn, id)
+  local function addCheck3a()
+    act("first", "check 3a / record traffic start and stop", "Recording what traffic.start and traffic.stop really do on this client: the seat, whether your placed round car exists, and whether deleteVehicles and spawnTraffic ran.", function(ctx)
+      local g = gap(ctx)
+      local module = service("traffic", "copsAndRobbers/traffic")
+      local originalStart, originalStop = module.start, module.stop
+      local function observed(record, names, original, ...)
+        local gt = gameplay_traffic
+        local originals = {}
+        if type(gt) == "table" then
+          for _, name in ipairs(names) do
+            local fn = gt[name]
+            if type(fn) == "function" then
+              originals[name] = fn
+              gt[name] = function(...)
+                local function ran(...)
+                  record[name] = true
+                  return ...
+                end
+                return ran(fn(...))
+              end
+            end
+          end
+        end
+        local function finish(ok, ...)
+          for name, fn in pairs(originals) do gt[name] = fn end
+          if not ok then error((...), 0) end
+          record.returned = true
+          if takeover and record == g.c3a.trafficStart then
+            local c = g.c3a
+            record.roundId = c.registeredCar
+            if c.lobbyCar then record.pickupAfter = try(exists, c.lobbyCar) end
+            if record.roundId then record.roundAfter = try(exists, record.roundId) end
+          end
+          return ...
+        end
+        return finish(pcall(original, ...))
       end
-      g.reads[key] = r
+      local function before(c)
+        local record = {at = ctx.t, seat = try(seatedId)}
+        if c.car ~= nil then record.existed = try(exists, c.car) end
+        try(currentRegistration, ctx, c)
+        return record
+      end
+      module.start = function(...)
+        local c = g.c3a
+        if g.activeKey ~= "c3a" or c.registrationClosed or (c.trafficStart and c.trafficStart.spawnTraffic) then return originalStart(...) end
+        c.trafficStart = before(c)
+        return observed(c.trafficStart, {"deleteVehicles", "spawnTraffic"}, originalStart, ...)
+      end
+      module.stop = function(...)
+        local c = g.c3a
+        if g.activeKey ~= "c3a" or not c.trafficStart or c.trafficStop or
+          (c.registrationClosed and c.registrationClosed ~= ctx.t) then return originalStop(...) end
+        c.trafficStop = before(c)
+        return observed(c.trafficStop, {"deleteVehicles"}, originalStop, ...)
+      end
+      addRestore(g, "traffic start", function() module.start = originalStart end)
+      addRestore(g, "traffic stop", function() module.stop = originalStop end)
+    end)
+
+    settingsStep("check 3a / traffic settings", "Saving the traffic setting for the practice and waiting up to 30 seconds for confirmation.", function()
+      return {trafficPerPlayer = 3}
+    end)
+
+    poll("first", "check 3a / switch into a traffic car", 120, "Turn on lobby traffic switching in the game settings yourself. The suite then spawns three lobby traffic cars and uses the vehicle switch input. It waits up to two minutes.", function(ctx)
+      local g = gap(ctx)
+      local id = seatedId()
+      local gt = gameplay_traffic
+      local switching = settings.getValue("trafficEnableSwitching") == true
+      local c = g.c3a
+      if c.guestMissing then return true end
+      if switching and not c.spawnAttempted then
+        local previousEnd = g.c1.endAt or g.c1.registrationClosed
+        if previousEnd and ctx.t - previousEnd < LATE_TRAFFIC_CLEANUP_SECONDS then return end
+        c.spawnAttempted = true
+        local ok, result = false, "gameplay_traffic.spawnTraffic is unavailable"
+        if type(gt) == "table" and type(gt.spawnTraffic) == "function" then
+          c.spawned = {}
+          c.trafficTag = "cnr_110_gaps:" .. tostring(c.spawned)
+          local group = {}
+          for i = 1, 3 do group[i] = {model = "pickup", spawnMeta = c.trafficTag} end
+          addRestore(g, "lobby traffic", function()
+            recordLobbyTraffic(c)
+            local seated = seatedId()
+            for vid in pairs(c.spawned) do
+              local vehicle = be:getObjectByID(vid)
+              if vid ~= seated and vehicle and vehicle:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag then
+                local deleted, err = pcall(vehicle.delete, vehicle)
+                if not deleted then ctx.fail("cleanup lobby traffic", tostring(err)) end
+              end
+            end
+          end)
+          ok, result = pcall(gt.spawnTraffic, #group, group)
+        end
+        if not ok then
+          c.spawnFailed = true
+          ctx.note("check 3a inconclusive: the suite could not spawn lobby traffic: " .. tostring(result))
+        else
+          ctx.note("check 3a: lobby traffic spawn requested (group " .. tostring(result) .. ")")
+        end
+      end
+      if c.spawnFailed or not c.spawned then return end
+      recordLobbyTraffic(c)
+      local pool = c.aiPool
+      local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
+      local entry = type(data) == "table" and data[id]
+      local registered = type(entry) == "table" and type(entry.isAi) == "boolean"
+      local seat = id and be:getObjectByID(id)
+      if switching and id ~= c.startSeat and seat and (pool[id] or registered) and
+          seat:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag and isOwn(id) == true then
+        c.lobbyCar = id
+        if takeover then c.afterTakeover = takeover.pickup(id, try(isOwn, id), entry, seat) end
+        ctx.note("check 3a precondition met: switched from car " .. tostring(c.startSeat) .. " into suite traffic car " .. id ..
+          " with trafficEnableSwitching on")
+        return true
+      end
+      if type(data) == "table" then
+        for vid, vehicle in pairs(data) do
+          if vid ~= id and c.spawned[vid] and type(vehicle) == "table" and vehicle.isAi == true then
+            pool[vid] = true
+            if takeover then
+              c.beforeTakeover = c.beforeTakeover or {}
+              c.beforeTakeover[vid] = takeover.pickup(vid, try(isOwn, vid), vehicle, try(function() return be:getObjectByID(vid) end))
+            end
+          end
+        end
+      end
+      if switching and (g.nextSwitch == nil or ctx.t >= g.nextSwitch) then
+        g.nextSwitch = ctx.t + SWITCH_EVERY
+        local ok, err = press(ctx, switchStep)
+        if not ok and err ~= g.switchError then
+          g.switchError = err
+          ctx.note("check 3a: the vehicle switch input failed: " .. err)
+        end
+      end
+    end, function(ctx)
+      local g = gap(ctx)
+      g.c3a.startSeat, g.c3a.aiPool = seatedId(), {}
+      if g.switchSaved == nil then
+        local saved = settings.getValue("trafficEnableSwitching")
+        g.switchSaved = {value = saved}
+        addRestore(g, "trafficEnableSwitching reminder", function()
+          if settings.getValue("trafficEnableSwitching") ~= saved then
+            ctx.note("trafficEnableSwitching is now " .. tostring(settings.getValue("trafficEnableSwitching")) .. " (it was " ..
+              tostring(saved) .. " before check 3a); change it back in the game settings if you want, the suite never writes your settings")
+          end
+        end)
+      end
+      g.nextSwitch = nil
+      say(ctx, "Turn on traffic switching in the game settings. The suite then spawns lobby traffic and switches into a traffic car.")
+    end, function(ctx)
+      ctx.note("check 3a inconclusive: no lobby traffic car was entered with traffic switching on within two minutes")
+    end)
+
+    local function lobbyCar(g) return g.c3a.lobbyCar ~= nil end
+    local function registration(ctx, g)
+      if phase(ctx) ~= "idle" then currentRegistration(ctx, g.c3a) end
     end
-    addRestore(g, "reply hook", function() _G.cnr110Reply = original end)
-  end)
+    practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar, registration)
+    goStep("check 3a / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c3a", 3, nil, registration)
+    endStep("check 3a", "Ending the round and noting whether the round car survived traffic start.", "c3a", nil, registration)
+
+    poll("first", "check 3a / observe", 15, "Checking that the round car still exists two seconds after traffic stopped.", function(ctx)
+      local c = gap(ctx).c3a
+      local stop = c.trafficStop
+      local aliveAfter
+      local pickupAfterStop
+      if type(stop) == "table" and type(stop.at) == "number" then
+        local cleaned = stop.returned and stop.deleteVehicles
+        if c.registeredCar ~= nil or (takeover and cleaned) then
+          if ctx.t - stop.at < AFTER_SECONDS then return end
+          if c.registeredCar then aliveAfter = try(exists, c.registeredCar) end
+          if takeover and cleaned and c.lobbyCar then pickupAfterStop = try(exists, c.lobbyCar) end
+        end
+      end
+      if takeover then
+        if not (stop and stop.returned and stop.deleteVehicles) then aliveAfter = nil end
+        local kind, detail = verdict3a(c, aliveAfter)
+        takeover.report(ctx, c, pickupAfterStop, aliveAfter, kind, detail)
+        return true
+      end
+      if c.lobbyCar and c.registeredCar and not c.registeredOther then
+        ctx.note("check 3a: the round car " .. c.registeredCar .. " reused the lobby traffic car: " ..
+          (c.registeredCar == c.lobbyCar and "yes" or "no"))
+      end
+      report(ctx, "check 3a round car survives traffic", "check 3a", verdict3a(c, aliveAfter))
+      return true
+    end)
+  end
+
+  if not takeover then
+    act(nil, "setup / client", "Reading which client this is and installing the reply hook for vehicle queries.", function(ctx)
+      local g = gap(ctx)
+      ctx.note("gap suite running on the " .. role(ctx) .. " client")
+      local original = rawget(_G, "cnr110Reply")
+      _G.cnr110Reply = function(id, key, value)
+        local r = {id = id, value = value, at = ctx.t}
+        if key == "base" or key == "press" then
+          r.unusable = vehicleId(g.c1.registeredKey) ~= id
+        elseif key == "c4patch" then
+          r.seat, r.own = try(seatedId), try(isOwn, id)
+        end
+        g.reads[key] = r
+      end
+      addRestore(g, "reply hook", function() _G.cnr110Reply = original end)
+    end)
+  end
 
   local guestPanelAt, worldReadyAt, nextPanelOpen
   poll("second", "setup / second client in game", 180, "Waiting for this client to load the world and receive the Cops and Robbers panel state.", function(ctx)
@@ -780,7 +973,7 @@ return function(helpers, release)
       return "abort"
     end
     gap(ctx).saved = s.panel.settings
-    ctx.pass("preflight", "idle, host settings read")
+    if not takeover then ctx.pass("preflight", "idle, host settings read") end
     return true
   end, function(ctx)
     assert(AddEventHandler and TriggerServerEvent, "not connected to a BeamMP server")
@@ -791,6 +984,23 @@ return function(helpers, release)
     g.panelOpen = true
     ctx.send("cnr_panel", {action = "open"})
   end)
+
+  if takeover then
+    poll("first", "setup / wait for second client", 185, "Waiting for the guest to confirm it has joined before starting the takeover.", function(ctx)
+      return ctx.signaled("second", "in-game")
+    end, nil, function(ctx)
+      gap(ctx).c3a.guestMissing = true
+    end)
+    addCheck3a()
+    steps.cleanup = function(ctx)
+      local c = gap(ctx).c3a
+      if role(ctx) == "first" and not c.reported then
+        takeover.report(ctx, c, nil, nil, "inconclusive", "the observation step did not finish")
+      end
+      cleanup(ctx)
+    end
+    return steps
+  end
 
   settingsStep("setup / settings", "Saving host settings for the gap checks and waiting up to 30 seconds for confirmation.", function(saved)
     return {catchHoldSeconds = 3600, runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0,
@@ -1299,168 +1509,7 @@ return function(helpers, release)
     return true
   end)
 
-  act("first", "check 3a / record traffic start and stop", "Recording what traffic.start and traffic.stop really do on this client: the seat, whether your placed round car exists, and whether deleteVehicles and spawnTraffic ran.", function(ctx)
-    local g = gap(ctx)
-    local module = service("traffic", "copsAndRobbers/traffic")
-    local originalStart, originalStop = module.start, module.stop
-    local function observed(record, names, original, ...)
-      local gt = gameplay_traffic
-      local originals = {}
-      if type(gt) == "table" then
-        for _, name in ipairs(names) do
-          local fn = gt[name]
-          if type(fn) == "function" then
-            originals[name] = fn
-            gt[name] = function(...)
-              local function ran(...)
-                record[name] = true
-                return ...
-              end
-              return ran(fn(...))
-            end
-          end
-        end
-      end
-      local function finish(ok, ...)
-        for name, fn in pairs(originals) do gt[name] = fn end
-        if not ok then error((...), 0) end
-        record.returned = true
-        return ...
-      end
-      return finish(pcall(original, ...))
-    end
-    local function before(c)
-      local record = {at = ctx.t, seat = try(seatedId)}
-      if c.car ~= nil then record.existed = try(exists, c.car) end
-      try(currentRegistration, ctx, c)
-      return record
-    end
-    module.start = function(...)
-      local c = g.c3a
-      if g.activeKey ~= "c3a" or c.registrationClosed or (c.trafficStart and c.trafficStart.spawnTraffic) then return originalStart(...) end
-      c.trafficStart = before(c)
-      return observed(c.trafficStart, {"deleteVehicles", "spawnTraffic"}, originalStart, ...)
-    end
-    module.stop = function(...)
-      local c = g.c3a
-      if g.activeKey ~= "c3a" or not c.trafficStart or c.trafficStop or
-        (c.registrationClosed and c.registrationClosed ~= ctx.t) then return originalStop(...) end
-      c.trafficStop = before(c)
-      return observed(c.trafficStop, {"deleteVehicles"}, originalStop, ...)
-    end
-    addRestore(g, "traffic start", function() module.start = originalStart end)
-    addRestore(g, "traffic stop", function() module.stop = originalStop end)
-  end)
-
-  settingsStep("check 3a / traffic settings", "Saving the traffic setting for the practice and waiting up to 30 seconds for confirmation.", function()
-    return {trafficPerPlayer = 3}
-  end)
-
-  poll("first", "check 3a / switch into a traffic car", 120, "Turn on lobby traffic switching in the game settings yourself. The suite then spawns three lobby traffic cars and uses the vehicle switch input. It waits up to two minutes.", function(ctx)
-    local g = gap(ctx)
-    local id = seatedId()
-    local gt = gameplay_traffic
-    local switching = settings.getValue("trafficEnableSwitching") == true
-    local c = g.c3a
-    if switching and not c.spawnAttempted then
-      local previousEnd = g.c1.endAt or g.c1.registrationClosed
-      if previousEnd and ctx.t - previousEnd < LATE_TRAFFIC_CLEANUP_SECONDS then return end
-      c.spawnAttempted = true
-      local ok, result = false, "gameplay_traffic.spawnTraffic is unavailable"
-      if type(gt) == "table" and type(gt.spawnTraffic) == "function" then
-        c.spawned = {}
-        c.trafficTag = "cnr_110_gaps:" .. tostring(c.spawned)
-        local group = {}
-        for i = 1, 3 do group[i] = {model = "pickup", spawnMeta = c.trafficTag} end
-        addRestore(g, "lobby traffic", function()
-          recordLobbyTraffic(c)
-          local seated = seatedId()
-          for vid in pairs(c.spawned) do
-            local vehicle = be:getObjectByID(vid)
-            if vid ~= seated and vehicle and vehicle:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag then
-              local deleted, err = pcall(vehicle.delete, vehicle)
-              if not deleted then ctx.fail("cleanup lobby traffic", tostring(err)) end
-            end
-          end
-        end)
-        ok, result = pcall(gt.spawnTraffic, #group, group)
-      end
-      if not ok then
-        c.spawnFailed = true
-        ctx.note("check 3a inconclusive: the suite could not spawn lobby traffic: " .. tostring(result))
-      else
-        ctx.note("check 3a: lobby traffic spawn requested (group " .. tostring(result) .. ")")
-      end
-    end
-    if c.spawnFailed or not c.spawned then return end
-    recordLobbyTraffic(c)
-    local pool = c.aiPool
-    local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
-    local entry = type(data) == "table" and data[id]
-    local registered = type(entry) == "table" and type(entry.isAi) == "boolean"
-    local seat = id and be:getObjectByID(id)
-    if switching and id ~= c.startSeat and seat and (pool[id] or registered) and
-        seat:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag and isOwn(id) == true then
-      c.lobbyCar = id
-      ctx.note("check 3a precondition met: switched from car " .. tostring(c.startSeat) .. " into suite traffic car " .. id ..
-        " with trafficEnableSwitching on")
-      return true
-    end
-    if type(data) == "table" then
-      for vid, vehicle in pairs(data) do
-        if vid ~= id and c.spawned[vid] and type(vehicle) == "table" and vehicle.isAi == true then pool[vid] = true end
-      end
-    end
-    if switching and (g.nextSwitch == nil or ctx.t >= g.nextSwitch) then
-      g.nextSwitch = ctx.t + SWITCH_EVERY
-      local ok, err = press(ctx, switchStep)
-      if not ok and err ~= g.switchError then
-        g.switchError = err
-        ctx.note("check 3a: the vehicle switch input failed: " .. err)
-      end
-    end
-  end, function(ctx)
-    local g = gap(ctx)
-    g.c3a.startSeat, g.c3a.aiPool = seatedId(), {}
-    if g.switchSaved == nil then
-      local saved = settings.getValue("trafficEnableSwitching")
-      g.switchSaved = {value = saved}
-      addRestore(g, "trafficEnableSwitching reminder", function()
-        if settings.getValue("trafficEnableSwitching") ~= saved then
-          ctx.note("trafficEnableSwitching is now " .. tostring(settings.getValue("trafficEnableSwitching")) .. " (it was " ..
-            tostring(saved) .. " before check 3a); change it back in the game settings if you want, the suite never writes your settings")
-        end
-      end)
-    end
-    g.nextSwitch = nil
-    say(ctx, "Turn on traffic switching in the game settings. The suite then spawns lobby traffic and switches into a traffic car.")
-  end, function(ctx)
-    ctx.note("check 3a inconclusive: no lobby traffic car was entered with traffic switching on within two minutes")
-  end)
-
-  local function lobbyCar(g) return g.c3a.lobbyCar ~= nil end
-  local function registration(ctx, g)
-    if phase(ctx) ~= "idle" then currentRegistration(ctx, g.c3a) end
-  end
-  practiceStep("check 3a / practice with traffic", "Starting a cop practice with traffic and waiting up to 90 seconds for preparation.", "cop", "c3a", lobbyCar, registration)
-  goStep("check 3a / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c3a", 3, nil, registration)
-  endStep("check 3a", "Ending the round and noting whether the round car survived traffic start.", "c3a", nil, registration)
-
-  poll("first", "check 3a / observe", 15, "Checking that the round car still exists two seconds after traffic stopped.", function(ctx)
-    local c = gap(ctx).c3a
-    local stop = c.trafficStop
-    local aliveAfter
-    if c.registeredCar ~= nil and type(stop) == "table" and type(stop.at) == "number" then
-      if ctx.t - stop.at < AFTER_SECONDS then return end
-      aliveAfter = try(exists, c.registeredCar)
-    end
-    if c.lobbyCar and c.registeredCar and not c.registeredOther then
-      ctx.note("check 3a: the round car " .. c.registeredCar .. " reused the lobby traffic car: " ..
-        (c.registeredCar == c.lobbyCar and "yes" or "no"))
-    end
-    report(ctx, "check 3a round car survives traffic", "check 3a", verdict3a(c, aliveAfter))
-    return true
-  end)
+  addCheck3a()
 
   practiceStep("check 4 / practice as cop", "Starting a cop practice and waiting up to 90 seconds for preparation.", "cop", "c4")
   goStep("check 4 / go", "The suite presses GO itself as soon as the round allows it; nothing to do.", "c4", 0)

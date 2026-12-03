@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -2930,6 +2930,116 @@ do
   drive(gapStep(unstopped, "check 3a / observe"), unstoppedCtx)
   assert(hasNote(unstoppedCtx, "traffic stop was not observed") and #unstoppedCtx.checks == 0, "no traffic stop is inconclusive")
   noFails(unstoppedCtx, "3a unstopped")
+end
+
+do
+  local function takeover(missingAi, lostAtStart)
+    local world = gapWorld()
+    local suite = loadSuite("cnr_147_takeover", world.game)
+    local ctx = gapCtx()
+    ctx.role = "first"
+    world.game.AddEventHandler, world.game.TriggerServerEvent = true, true
+    world.seat, world.switching, world.lobbySpawnId = 10, true, 50
+    world.myKey = "7-0"
+    world.vehicles["7-0"].gameVehicleID = 50
+    local getCar = world.game.be.getObjectByID
+    world.game.be.getObjectByID = function(be, id)
+      local car = getCar(be, id)
+      if car and id == 50 then car.vehicleGroup = world.seat == 50 and "player" or "autoTraffic" end
+      return car
+    end
+    local isOwn = world.game.MPVehicleGE.isOwn
+    world.game.MPVehicleGE.isOwn = function(id)
+      if id == 50 then return world.seat == 50 end
+      return isOwn(id)
+    end
+    ctx.input = function(action)
+      assert(action == "switch_next_vehicle")
+      world.seat = 50
+      world.traffic[50].isAi = false
+      if missingAi then world.traffic[50].isAi = nil end
+    end
+
+    local originalDelete = world.game.gameplay_traffic.deleteVehicles
+    local originalStart = world.trafficModule.start
+    local originalStop = world.trafficModule.stop
+    world.game.gameplay_traffic.deleteVehicles = function()
+      originalDelete()
+      if lostAtStart then world.existing[50] = nil end
+    end
+    local panel = {phase = "idle", can = {go = true}, settings = {trafficPerPlayer = 0}}
+    local runPractice = panelDriver(world, {placeSeat = 50})
+    local driver = function(c)
+      for _, sent in ipairs(c.sent) do
+        if not sent.done and sent.payload.action == "open" then
+          sent.done = true
+          c.emit("cnr_panelState", panel)
+        elseif not sent.done and sent.payload.action == "settings" then
+          sent.done = true
+          c.emit("cnr_panelReply", {id = sent.payload.id, ok = true})
+        end
+      end
+      local before = panel.phase
+      runPractice(c)
+      if before == "idle" and panel.phase == "prep" then
+        c.emit("cnr_roundCars", {keys = {"7-0"}})
+      elseif before == "prep" and panel.phase == "running" then
+        world.trafficModule.start()
+      elseif before == "running" and panel.phase == "idle" then
+        c.emit("cnr_roundEnd", {})
+        world.trafficModule.stop()
+      end
+    end
+    local guest = gapCtx()
+    guest.role = "second"
+    guest.signal = function(name) ctx.signalSet["second:" .. name] = true end
+    world.game.worldReadyState = 2
+    for _, step in ipairs(suite) do
+      assert(step.name:match("^setup / ") or step.name:match("^check 3a / "), step.name)
+      assert(not step.ask and not step.look, "check 3a asks no visual questions")
+      assert(drive(step, guest, function(c) c.emit("cnr_panelState", panel) end), step.name)
+      assert(drive(step, ctx, driver), step.name)
+    end
+    suite.cleanup(ctx)
+    suite.cleanup(guest)
+    assert(world.trafficModule.start == originalStart and world.trafficModule.stop == originalStop,
+      "cleanup restores the traffic functions")
+    assert(world.settingsWrites == 0 and not sentCommand(guest, "test cop"), "only the host runs Practice")
+    noFails(ctx, "focused takeover")
+    assert(#ctx.passes == 0, "setup must not add PASS results to a focused verdict")
+    return ctx, byCheck(ctx)["check 3a round car survives traffic"]
+  end
+
+  local failures = {}
+  local function case(name, test)
+    local ok, err = pcall(test)
+    if not ok then failures[#failures + 1] = name .. ": " .. tostring(err) end
+  end
+  case("focused takeover survives", function()
+    local ctx, result = takeover(false, false)
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+    for _, note in ipairs({
+      "before takeover: pickup 50, ownership=remote, isAi=true, vehicleGroup=autoTraffic",
+      "after takeover: pickup 50, ownership=local, isAi=false, vehicleGroup=player",
+      "Practice selected pickup 50 as round car 50: yes",
+      "after traffic start: pickup 50 exists=true, round car 50 exists=true",
+      "after traffic stop: pickup 50 exists=true, round car 50 exists=true",
+    }) do
+      assert(hasNote(ctx, note), note)
+    end
+  end)
+  case("focused takeover missing a reading", function()
+    local ctx, result = takeover(true, false)
+    assert(not result, "missing isAi must not pass")
+    assert(hasNote(ctx, "after takeover") and hasNote(ctx, "isAi unavailable"), "explain the missing isAi")
+    assert(#ctx.skips == 1 and hasNote(ctx, "check 3a inconclusive"), "record inconclusive with a skip")
+  end)
+  case("focused takeover loses the round car", function()
+    local ctx, result = takeover(false, true)
+    assert(result and result.ok == false, "start deleted the round car")
+    assert(hasNote(ctx, "after traffic start: pickup 50 exists=false, round car 50 exists=false"))
+  end)
+  assert(#failures == 0, table.concat(failures, "\n"))
 end
 
 local function panelPhase(c, phase)
