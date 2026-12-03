@@ -408,16 +408,21 @@ return function(h)
   end)
   dom("you", "edit three controls", "Press plus on Head start, Catch distance and Reset wait in one save batch.", [[
     if (!tab(".cnr-panel", "Settings")) return
-    const controls = Object.values(params).map(label => setting(label)?.querySelector(".set-control button:last-child"))
+    if (Object.entries(params).some(([label, value]) => text(setting(label)?.querySelector(".set-value")) !== value)) return
+    const controls = Object.keys(params).map(label => setting(label)?.querySelector(".set-control button:last-child"))
     if (controls.some(el => !el || el.disabled)) return
     controls.forEach(el => el.click())
     return true
   ]], function(ctx)
     local s, values = ctx.state, {}
     s.beforeEdits = #ctx.events("cnr_panelReply")
-    for key in pairs(edited) do values[key] = s.defaults[key] + 1 end
+    local shownDefaults = {}
+    for key, label in pairs(edited) do
+      values[key] = s.defaults[key] + 1
+      shownDefaults[label] = s.defaults[key] .. (key == "catchRadiusMeters" and " m" or " s")
+    end
     s.edits = values
-    return edited
+    return shownDefaults
   end)
   local function acknowledged(ctx, after, values)
     local keys = {}
