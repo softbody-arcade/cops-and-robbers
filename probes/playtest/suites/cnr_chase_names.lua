@@ -168,10 +168,6 @@ return function(h)
       s.units = assert(settings.getValue("uiUnitLength"))
       local prefs = arcade.prefs.values()
       s.sighting = assert(prefs.sighting)
-      if prefs.hudHidden then
-        s.restoreHidden = true
-        arcade.ui({action = "setting", key = "hudHidden", value = false})
-      end
       settings.setValue("uiUnitLength", "metric")
       sighting("place")
       s.serverSightings = 0
@@ -412,7 +408,11 @@ return function(h)
   step("cop", "cop rejoins the roster", "Join the second round after the first returns to idle.", nil, function(ctx)
     local s = ctx.state
     if not ctx.signaled("you", "idle 1") then return end
-    if not s.rejoinSent then sitOut(false); s.rejoinSent = true end
+    if not s.rejoinSent then
+      s.setup, s.released, s.ended = nil, nil, nil
+      sitOut(false)
+      s.rejoinSent = true
+    end
     if s.sittingOut == false then ctx.signal("second-ready"); return true end
   end, 180)
   step("you", "host sits out", "Sit out and wait for both guests to be eligible for the second round.", function(ctx)
@@ -497,12 +497,13 @@ return function(h)
 
   steps.cleanup = function(ctx)
     local s = ctx.state
-    restoreCar(s)
+    if ctx.role == "you" then
+      if s.units then pcall(settings.setValue, "uiUnitLength", s.units) end
+      if s.sighting then pcall(sighting, s.sighting) end
+    end
+    pcall(restoreCar, s)
     if ctx.role == "cop" and s.sittingOut == true then sitOut(false) end
     if ctx.role ~= "you" then return end
-    if s.units then settings.setValue("uiUnitLength", s.units) end
-    if s.sighting then sighting(s.sighting) end
-    if s.restoreHidden then arcade.ui({action = "setting", key = "hudHidden", value = true}) end
     if _G.cnrChaseNamesReading == s.callback then _G.cnrChaseNamesReading = nil end
     if s.callback then be:queueJS("(() => {" .. restoreWidth .. "})()") end
     if s.round then command(ctx, "stop") end
