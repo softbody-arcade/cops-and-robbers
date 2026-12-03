@@ -43,7 +43,7 @@ local function minimapCleared()
   local index = 1
   while true do
     local name, value = debug.getupvalue(draw, index)
-    if not name then return true end
+    if not name then return nil end
     if name == "target" then return value == nil end
     index = index + 1
   end
@@ -1023,7 +1023,7 @@ return function(helpers, release)
                 if mapCleared == true then ctx.pass(cleared) return true end
                 if ctx.elapsed() >= 40 then
                   if mapCleared == false then ctx.fail(cleared, "the minimap still filters vehicles")
-                  else ctx.skip(cleared, "the minimap drawing function was unavailable") end
+                  else ctx.skip(cleared, "the minimap filter state was unavailable") end
                   return true
                 end
               end

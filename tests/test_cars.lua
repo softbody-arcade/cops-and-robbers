@@ -475,6 +475,30 @@ test("a modes reply counts only for the car and placement it was requested from"
   assertEq(env.written[MODES_FILE].byModel.pickup, nil)
 end)
 
+test("an in-place replacement accepts only modes requested after replacement", function()
+  local env = bootClient()
+  startCop(env)
+  local cars = env.manager.cars
+  local id = cars.roundCar()
+  local function capture()
+    local mark = #env.veh.commands + 1
+    env.tick(4)
+    for i = mark, #env.veh.commands do
+      local token = env.veh.commands[i]:match("arcade%.vehicleModes.-obj:getId%(%) %.%. ', (%d+)%)")
+      if token then return tonumber(token) end
+    end
+    error("no mode capture requested")
+  end
+  local old = capture()
+  env.engineHook("onBeforeVehicleReplaced", id)
+  env.veh.model = "etk800"
+  env.engineHook("onVehicleSpawned", id)
+  arcade.vehicleModes({ controller = { escMode = "sport" } }, id, old)
+  assertEq(env.written[MODES_FILE], nil, "old capture wrote to the modes file")
+  arcade.vehicleModes({ controller = { escMode = "comfort" } }, id, capture())
+  assertEq(env.written[MODES_FILE].byModel.etk800.controller.escMode, "comfort")
+end)
+
 test("a modes reply from before a manager reload does not count for the next car", function()
   local env = bootClient()
   startCop(env)
@@ -746,6 +770,22 @@ test("failed disposable deletion keeps the car for retry and other cars are clea
   assertEq(env.objects[first.id], nil)
 end)
 
+test("a disposable car survives a failed ownership check for the next cleanup", function()
+  local env = bootClient()
+  local cars = toolsFor(env)
+  local car = cars.spawn("pickup", {}, "disposable")
+  local lookup = getObjectByID
+  getObjectByID = function(id)
+    if id == car.id then error("temporary lookup failure") end
+    return lookup(id)
+  end
+  cars.leave()
+  getObjectByID = lookup
+  assertEq(lookup(car.id), car)
+  cars.reset()
+  assertEq(lookup(car.id), nil, "reset should retry ownership and delete the car")
+end)
+
 test("a failed round thaw cannot block disposable car deletion", function()
   local env = bootClient()
   startCop(env)
@@ -836,6 +876,21 @@ for _, scenario in ipairs({ { "game" }, { "manager" }, { "manager", "manager" } 
     assertEq(destroyed, 1, "current destruction reached the game")
   end)
 end
+
+test("a destroy callback from before a manager reload preserves the new round car", function()
+  local env = bootClient()
+  local old = spawnAtId(env, env.manager.cars, 201, "disposable")
+  env.unload("arcade")
+  assertEq(getObjectByID(old.id), nil)
+  extensions.load("arcade")
+  local current = spawnAtId(env, arcade.cars, old.id, "round")
+  env.engineHook("onVehicleDestroyed", old.id)
+  assertEq(getObjectByID(old.id), current)
+  assertEq(arcade.cars.roundCar(), current.id, "old destruction retired a live round car")
+  current:delete()
+  env.engineHook("onVehicleDestroyed", current.id)
+  assertEq(arcade.cars.roundCar(), nil)
+end)
 
 test("a delayed game-requested deletion reaches the game when the ID is unused", function()
   local env = bootClient()
