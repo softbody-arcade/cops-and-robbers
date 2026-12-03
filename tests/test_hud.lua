@@ -19,6 +19,45 @@ test("formatTime", function()
   assertEq(hud.formatTime(0), "0:00"); assertEq(hud.formatTime(192.7), "3:12")
 end)
 
+test("status carries the runner label for cops only", function()
+  local info = { active = true, role = "cop", chaseStart = 0, runnerName = "Bob" }
+  local label = hud.payload(hud.new(), 10, info).status.runner
+  assertEq(label.name, "Bob")
+  assertEq(label.full, "Bob")
+  info.role = "runner"
+  assertEq(hud.payload(hud.new(), 10, info).status.runner, nil)
+end)
+
+test("spectate carries the runner apart from the watched name", function()
+  local info = { spectate = { name = "Alice" }, runnerName = "Bob", chaseStart = 0 }
+  local spectate = hud.payload(hud.new(), 10, info).spectate
+  assertEq(spectate.name, "Alice")
+  assertEq(spectate.runner.name, "Bob")
+end)
+
+test("spectate shows the runner only once the chase runs", function()
+  local info = { spectate = { name = "Alice" }, runnerName = "Bob" }
+  assertEq(hud.payload(hud.new(), 10, info).spectate.runner, nil)
+end)
+
+test("an empty runner name is hidden", function()
+  local info = { active = true, role = "cop", chaseStart = 0, runnerName = "" }
+  assertEq(hud.payload(hud.new(), 10, info).status.runner, nil)
+end)
+
+test("runnerLabel cuts at 20 characters, counting UTF-8", function()
+  local ascii = "ABCDEFGHIJKLMNOPQRSTU"
+  local label = hud.runnerLabel(ascii)
+  assertEq(label.name, "ABCDEFGHIJKLMNOPQRST…")
+  assertEq(label.full, ascii)
+  local twenty = string.rep("Ä", 20)
+  assertEq(hud.runnerLabel(twenty).name, twenty)
+  local twentyOne = twenty .. "Ä"
+  label = hud.runnerLabel(twentyOne)
+  assertEq(label.name, twenty .. "…")
+  assertEq(label.full, twentyOne)
+end)
+
 test("catchAt extrapolates between samples", function()
   local s = hud.new()
   hud.catchSample(s, 10.0, 0.10); hud.catchSample(s, 10.25, 0.14)
@@ -478,3 +517,21 @@ test("lobby and round settings expose the lightning preference", function()
 end)
 
 arcade = savedArcade
+
+test("a place info renders as place text with its age", function()
+  local status = hud.payload(hud.new(), 10, {
+    active = true, role = "cop", chaseStart = 0, infoSeenAt = 7,
+    infoParts = { before = "Runner seen", place = { place = "Apex Fuel", district = "Sunray Logistics Park" } },
+  }).status
+  assertEq(status.info.before, "Runner seen")
+  assertEq(status.info.place, "Apex Fuel, Sunray Logistics Park")
+  assertEq(status.info.dist, nil)
+  assertEq(status.info.age, "3 s ago")
+end)
+
+test("settings carry sighting with place as default", function()
+  for _, value in ipairs({ {}, { sighting = "bogus" }, { sighting = "distance" } }) do
+    local expected = value.sighting == "distance" and "distance" or "place"
+    assertEq(hud.payload(hud.new(), 0, { settings = value }).settings.sighting, expected)
+  end
+end)

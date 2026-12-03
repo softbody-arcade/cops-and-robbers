@@ -128,6 +128,8 @@ return function(h)
         s.opened = {}
         s.units = assert(settings.getValue("uiUnitLength"))
         settings.setValue("uiUnitLength", "metric")
+        s.sighting = arcade.prefs.values().sighting
+        arcade.ui({action = "setting", key = "sighting", value = "distance"})
         ctx.listen("cnr_lastSeen")
         ctx.listen("cnr_panelState", function(d) if not s.fixture then s.panel = d end end)
         ctx.listen("cnr_panelReply", function(d) if d.id == "177-settings" then s.settingsReply = d end end)
@@ -242,8 +244,8 @@ return function(h)
     local read
     step("you", name, "Read " .. expected .. " and the original sighting age on the visible chase HUD.", function(ctx)
       read = readDom(ctx.state, [[
-        const row = all(".hud-chase .info-text")[0]
-        const match = row && text(row).match(/\b]] .. expected .. [[ · (\d+) s ago$/)
+        const row = all(".hud-chase .info")[0]
+        const match = row && text(row).match(/\b]] .. expected .. [[\s*· (\d+) s ago$/)
         if (match) return Number(match[1])
       ]])
     end, function(ctx)
@@ -383,6 +385,7 @@ return function(h)
     if s.saved then ctx.send("cnr_panel", {action = "settings", id = "177-restore", values = s.saved}) end
     if s.restoreAuto then command(ctx, "auto on") end
     if s.units then settings.setValue("uiUnitLength", s.units) end
+    if s.sighting then arcade.ui({action = "setting", key = "sighting", value = s.sighting}) end
     if s.helpWasOpen ~= nil then require("copsAndRobbers/hudfeed").help(s.helpWasOpen) end
     for name in pairs(s.opened or {}) do arcade.apps.close(name) end
     if s.opened then

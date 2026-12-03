@@ -11,6 +11,10 @@
         <span class="cnr-mono">{{ status.time }}</span>
         <span v-if="status.limit" class="cnr-mono limit">/ {{ status.limit }}</span>
       </span>
+      <span v-if="status.runner" class="item">
+        <BngIcon :type="icons.person" />
+        <span>Runner: {{ status.runner.name }}</span>
+      </span>
       <span v-if="status.tag" class="item" :class="'cnr-tone-' + tagTone">
         <BngIcon :type="status.tag === 'HIDDEN' ? icons.eyeSolidClosed : icons.eyeSolidOpened" />
         <span>{{ status.tag }}</span>
@@ -22,7 +26,8 @@
       </span>
       <span v-if="status.info" class="item info">
         <BngIcon :type="role === 'runner' ? icons.carChase01 : icons.mapPoint" />
-        <span class="info-text"><span v-if="status.info.before">{{ status.info.before }}</span><span v-if="status.info.dist" class="cnr-mono">{{ status.info.before ? ' ' : '' }}{{ status.info.dist }}</span><span v-if="status.info.after">{{ status.info.before || status.info.dist ? ' ' : '' }}{{ status.info.after }}</span><span v-if="status.info.age">{{ ' · ' + status.info.age }}</span></span>
+        <span class="info-text"><span v-if="status.info.before">{{ status.info.before }}</span><span v-if="status.info.place">{{ (status.info.before ? ' ' : '') + 'near ' + status.info.place }}</span><span v-if="status.info.dist" class="cnr-mono">{{ status.info.before ? ' ' : '' }}{{ status.info.dist }}</span><span v-if="status.info.after">{{ status.info.before || status.info.dist ? ' ' : '' }}{{ status.info.after }}</span></span>
+        <span v-if="status.info.age" class="info-age">{{ '· ' + status.info.age }}</span>
       </span>
     </div>
     <div v-if="status && status.forecast" class="chase-forecast">
@@ -119,6 +124,11 @@ const percent = computed(() => Math.max(0, Math.min(100, Number(props.bar && pro
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.info-age {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .limit {
   font-weight: 600;

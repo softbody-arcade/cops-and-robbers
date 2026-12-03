@@ -83,6 +83,21 @@
           >{{ c.label }}</BngButton>
         </div>
       </div>
+      <div class="row stack">
+        <div class="label">
+          <div class="name">Runner's position</div>
+          <div class="desc">As a cop</div>
+        </div>
+        <div class="choices">
+          <BngButton
+            v-for="c in SIGHTINGS"
+            :key="c.value"
+            class="cnr-btn"
+            :accent="(settings.sighting || 'place') === c.value ? ACCENTS.main : ACCENTS.secondary"
+            @click="emit('setting', 'sighting', c.value)"
+          >{{ c.label }}</BngButton>
+        </div>
+      </div>
     </div>
     <template #actions>
       <BngButton class="cnr-btn" :accent="ACCENTS.main" :disabled="!!draft && !valid" @click="done">Done</BngButton>
@@ -101,6 +116,11 @@ const ROUTES = [
   { value: "always", label: "Always" },
   { value: "sight", label: "Out of sight" },
   { value: "never", label: "Never" },
+]
+
+const SIGHTINGS = [
+  { value: "place", label: "Place name" },
+  { value: "distance", label: "Distance" },
 ]
 
 const HEX = /^#?[0-9a-fA-F]{6}$/

@@ -204,6 +204,7 @@ local function legacyPreferences(decoded)
   end
   local route = decoded.route
   prefs.route = (route == "always" or route == "never") and route or "sight"
+  prefs.sighting = decoded.sighting == "distance" and "distance" or "place"
   return prefs
 end
 
@@ -1385,7 +1386,7 @@ return function(helpers, areas, options)
     run("local preferences kept after reload", "Checking that the reloaded game retained the saved local preferences.", function(ctx)
       local live = arcade and arcade.prefs
       if not live then return ctx.skip("local preferences kept after reload", "arcade preferences unavailable after reload") end
-      local loadedPrefs, source = live.values(), "reloaded arcade preferences versus the 2.18.0 loader"
+      local loadedPrefs, source = live.values(), "reloaded arcade preferences versus the saved settings"
       assert(type(loadedPrefs) == "table", "could not read preferences from " .. source)
       local expected, differences = ctx.state.reloadPreferences, {}
       for key, value in pairs(expected) do
