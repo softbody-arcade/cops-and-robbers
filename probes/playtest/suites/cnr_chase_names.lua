@@ -202,7 +202,7 @@ return function(h)
     local s = ctx.state
     local values = {helicopter = false, sightMaxMeters = 200, catchHoldSeconds = 3600, timeOfDay = "noon",
       weather = "clear", weatherChanges = false, carMode = "random", headStartSeconds = 0,
-      runnerCountdownSeconds = 0, roundTimeLimitSeconds = 0, trafficPerPlayer = 0}
+      runnerCountdownSeconds = 0, roundTimeLimitSeconds = 1800, trafficPerPlayer = 0}
     local saved = {}
     for key in pairs(values) do
       assert(s.panel.settings[key] ~= nil, "missing original " .. key)
@@ -288,7 +288,7 @@ return function(h)
   local function runnerItem(root, name)
     assert(type(name) == "string" and name ~= "", "missing runnerName from the round event")
     return "all(" .. jsonEncode(root .. " .item > span") .. ").some(el => text(el) === " ..
-      jsonEncode(("Runner: " .. name):gsub("%s+", " ")) .. ")"
+      jsonEncode(("Runner: " .. require("copsAndRobbers/hud").runnerLabel(name).name):gsub("%s+", " ")) .. ")"
   end
   local read
   step("you", "The round", "Read the runner name from the chase HUD once both cars are stationary.", function(ctx)
@@ -374,28 +374,33 @@ return function(h)
   ]], function(ctx, _, detail)
     ctx.note(string.format("Normal HUD width: %s, truncated=%s, visible ratio=%.3f",
       detail.place, tostring(detail.truncated), detail.ratio))
+    ctx.check("Width at normal size", detail.ratio >= 0.8, string.format("visible ratio %.3f at the normal HUD width", detail.ratio))
     return true
   end)
   screenshot("normal width screenshot", "Last sighting at the HUD's normal width.")
-  sightCheck("Width", "Force 30rem and check the row, truncation and the age bounds.", points[3], false, [[
+  sightCheck("Width", "Force 20rem and check the row, truncation and the age bounds.", points[3], false, [[
       const root = info.closest(".hud-chase")
       const row = root?.querySelector(".chase-top")
       const chip = row?.querySelector(".chase-chip")
       const age = row?.querySelector(".info-age")
       if (!chip || !age) return
       if (root.dataset.cnrChaseNamesWidth === undefined) root.dataset.cnrChaseNamesWidth = root.style.maxWidth
-      root.style.maxWidth = "30rem"
-      const oneRow = [...row.querySelectorAll(".item")].every(el => el.offsetTop === chip.offsetTop)
+      root.style.maxWidth = "20rem"
+      const item = info.closest(".item")
+      const topRow = [...row.querySelectorAll(".item")].filter(el => el !== item).every(el => el.offsetTop === chip.offsetTop)
       const truncated = info.scrollWidth > info.clientWidth
       const a = age.getBoundingClientRect(), r = row.getBoundingClientRect()
       const ageInside = a.left >= r.left && a.right <= r.right && a.top >= r.top && a.bottom <= r.bottom
-      return [Number(oneRow && truncated && ageInside), {oneRow, truncated, ageInside}]
+      const ownRow = item.offsetTop > chip.offsetTop
+      const ratio = info.clientWidth / info.scrollWidth
+      const readable = ratio >= 0.4
+      return [Number(topRow && ownRow && truncated && ageInside && readable), {topRow, ownRow, truncated, ageInside, ratio}]
   ]], function(ctx, verdict, detail)
     ctx.check("Width", verdict == 1, jsonEncode(detail))
     return true
   end, true)
-  screenshot("30rem screenshot", "Last sighting at 30rem with the row and age visible.")
-  step("you", "restore HUD width", "Remove the 30rem override.", function() be:queueJS("(() => {" .. restoreWidth .. "})()") end)
+  screenshot("20rem screenshot", "Last sighting at 20rem with the info on its own row and the age visible.")
+  step("you", "restore HUD width", "Remove the 20rem override.", function() be:queueJS("(() => {" .. restoreWidth .. "})()") end)
 
   stopRound(1, "you")
   step("runner", "runner resets round observations", "Wait for the first round to end before listening for the next.", nil, function(ctx)

@@ -6279,6 +6279,38 @@ local function setSighting(env, value)
   env.tick(0.2)
 end
 
+test("an unknown sighting value in the settings file reads as place", function()
+  local env = bootClient({ files = { ["settings/cnr_settings.json"] = { sighting = "bogus" } } })
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  env.tick(0.2)
+  assertEq(env.hud().settings.sighting, "place")
+end)
+
+test("place names come back on a second visit to the same map", function()
+  local env = bootClient()
+  local loaded, loads = false, 0
+  local sites = { getZonesForPosition = function() return apex end }
+  _G.gameplay_city = {
+    getSites = function() if loaded then return sites end end,
+    loadSites = function() loads = loads + 1; loaded = true end,
+  }
+  _G._tr = function(k) return k end
+  require("copsAndRobbers/places").reset()
+  local ok, err = pcall(function()
+    copInChase(env)
+    env.veh.pos = vec3(0, 0, 0)
+    assertEq(reportSighting(env, { pos = { x = 0, y = 640, z = 0 } }).info.place, apexName)
+    env.engineHook("onClientEndMission")
+    loaded = false
+    env.fire("cnr_mode", { version = CNR_VERSION })
+    copInChase(env)
+    assertEq(reportSighting(env, { pos = { x = 0, y = 640, z = 0 } }).info.place, apexName)
+    assertEq(loads, 2)
+  end)
+  _G.gameplay_city, _G._tr = nil, nil
+  if not ok then error(err, 0) end
+end)
+
 test("switching the setting between LIVE reports changes the line at once", function()
   sightingFixture(function(env, pos)
     local live = reportSighting(env, { live = true, route = true, pos = pos })

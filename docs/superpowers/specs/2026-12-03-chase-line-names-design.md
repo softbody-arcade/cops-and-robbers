@@ -117,7 +117,7 @@ Player settings are declared in `main.lua` `onExtensionLoaded` through `arcade.p
 
 **With the setting on "Distance",** every row reads exactly as today, apart from the "Runner: Bob" item.
 
-**Long place names:** both names are always sent to the HUD. The info item has a maximum width and ends in an ellipsis when it would overflow ("Runner seen near Pit Lane, Belasco Motorspo… · 3 s ago"). The age stays visible, outside the truncated part. The chase line stays on one row: the info item takes the remaining width and shrinks. The playtest suite confirms the width.
+**Long place names:** both names are always sent to the HUD. The info item has a maximum width and ends in an ellipsis when it would overflow ("Runner seen near Pit Lane, Belasco Motorspo… · 3 s ago"). The age stays visible, outside the truncated part. When the row is full (a time limit, the runner's name and the helicopter item together), the info item moves to its own row under the timer and tags, as in 2.19.0, and shortens only when it is longer than a whole row. The timer and tags never move off the first row. The playtest suite checks the visible share of the place at normal width and in a narrowed HUD. (Changed after the final review, 2026-12-03: a one-row line left no room for the info.)
 
 **A spectator's HUD:**
 
@@ -216,7 +216,7 @@ The repo's launcher-driven playtest tooling (`make playtest SUITE=cnr_chase_name
 1. **The zone module:** in a BeamMP session on West Coast USA, `gameplay_city.getSites()` has the level's sites. If it doesn't, `places.at` loads them itself.
 2. **The zones:** at the fixture's points, the lookup returns the zones and English names the tests expect, and a lookup costs under a millisecond.
 3. **A cop's chase line:** the cop sees `Runner: <name>`, a LIVE place, and a last-seen place with its age. Switching to Distance changes the line at once.
-4. **Width:** with a long place name in a narrowed HUD, the chase line stays on one row, the place ends in an ellipsis, and the age stays visible.
+4. **Width:** at normal width, with a time limit, at least 80% of the place shows. In a narrowed HUD, the timer and tags stay on the first row, the info takes its own row and ends in an ellipsis, at least 40% of it shows, and the age stays visible.
 5. **Spectating:** the runner label stays put while the spectator cycles cameras.
 6. **Other maps:** on Italy a town is named. On Industrial lookups return nothing without errors.
 

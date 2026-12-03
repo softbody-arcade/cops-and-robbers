@@ -1140,6 +1140,7 @@ local function missionEnd()
   local m = manager()
   if m then protectedCleanup(m.conditions.drop) end
   protectedCleanup(leaveServer)
+  protectedCleanup(places.reset)
 end
 
 local function serverLeave()

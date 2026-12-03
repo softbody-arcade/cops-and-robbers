@@ -1,6 +1,6 @@
 <template>
   <div class="hud-chase">
-    <div v-if="status" class="chase-top" :class="role">
+    <div v-if="status" class="chase-top">
       <RoleChip class="chase-chip" :role="role" :label="role === 'runner' ? 'Runner' : 'Cop'" />
       <span v-if="status.releaseIn" class="item">
         <BngIcon :type="icons.strobeLights" />
@@ -88,9 +88,6 @@ const percent = computed(() => Math.max(0, Math.min(100, Number(props.bar && pro
   font-weight: 700;
   white-space: nowrap;
   --bng-icon-size: 1.5rem;
-}
-.chase-top.cop {
-  flex-wrap: nowrap;
 }
 .chase-top .chase-chip {
   font-size: 0.875rem;
