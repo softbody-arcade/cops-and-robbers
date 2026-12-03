@@ -1,0 +1,82 @@
+[
+  {
+    "cond": { "key": "helicopter", "is": true },
+    "values": { "helicopter": true },
+    "expect": true
+  },
+  {
+    "cond": { "key": "helicopter", "is": true },
+    "values": { "helicopter": false },
+    "expect": false
+  },
+  {
+    "cond": { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+    "values": { "weather": "thunderstorm" },
+    "expect": true
+  },
+  {
+    "cond": { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+    "values": { "weather": "random" },
+    "expect": true
+  },
+  {
+    "cond": { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+    "values": { "weather": "clear" },
+    "expect": false
+  },
+  {
+    "cond": { "key": "trafficPerPlayer", "above": 0 },
+    "values": { "trafficPerPlayer": 3 },
+    "expect": true
+  },
+  {
+    "cond": { "key": "trafficPerPlayer", "above": 0 },
+    "values": { "trafficPerPlayer": 0 },
+    "expect": false
+  },
+  {
+    "cond": { "key": "trafficPerPlayer", "above": 0 },
+    "values": { "trafficPerPlayer": "3" },
+    "expect": false
+  },
+  {
+    "cond": {
+      "any": [
+        { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+        { "key": "weatherChanges", "is": true }
+      ]
+    },
+    "values": { "weather": "clear", "weatherChanges": false },
+    "expect": false
+  },
+  {
+    "cond": {
+      "any": [
+        { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+        { "key": "weatherChanges", "is": true }
+      ]
+    },
+    "values": { "weather": "clear", "weatherChanges": true },
+    "expect": true
+  },
+  {
+    "cond": {
+      "any": [
+        { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+        { "key": "weatherChanges", "is": true }
+      ]
+    },
+    "values": { "weather": "thunderstorm", "weatherChanges": false },
+    "expect": true
+  },
+  {
+    "cond": {
+      "any": [
+        { "key": "weather", "oneOf": ["thunderstorm", "random"] },
+        { "key": "weatherChanges", "is": true }
+      ]
+    },
+    "values": { "weather": "thunderstorm", "weatherChanges": true },
+    "expect": true
+  }
+]
