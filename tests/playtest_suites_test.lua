@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -326,6 +326,20 @@ local function validateClientDeclaration(spec, file)
   end
   assert(own == 1, file .. " needs exactly one own role")
   assert(extra <= 2, file .. " has more than two extra roles")
+end
+
+do
+  local suite = loadSuite("cnr_chase_names", setmetatable({}, {__index = _G}))
+  local byName = {}
+  for _, step in ipairs(suite) do
+    assert(not step.ask, "chase names must run unattended")
+    byName[step.name] = step
+  end
+  assert(suite[1].name == "West Coast USA" and suite[1].fatal, "check the staged map first")
+  for _, name in ipairs({"The engine", "The round", "LIVE", "Last seen", "The setting", "Width",
+      "spectate next 1", "spectate next 2", "Spectator", "Other maps"}) do
+    assert(byName[name], "missing chase names step: " .. name)
+  end
 end
 
 local declarations = io.popen('ls probes/playtest/suites')
