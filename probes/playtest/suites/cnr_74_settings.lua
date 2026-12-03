@@ -432,7 +432,26 @@ return function(h)
     return matches(ctx.state.panel.settings, values)
   end
   step("you", "wait for panel save", "Wait for the setting save reply and server readback before closing.", nil, function(ctx)
-    return acknowledged(ctx, ctx.state.beforeEdits, ctx.state.edits)
+    local s = ctx.state
+    local done = acknowledged(ctx, s.beforeEdits, s.edits)
+    if not done then
+      local parts = {}
+      for i, event in ipairs(ctx.events("cnr_panelReply")) do
+        if i > s.beforeEdits then
+          local r = event.data
+          parts[#parts + 1] = tostring(r.id) .. ":" .. tostring(r.ok) .. ":" .. (type(r.keys) == "table" and table.concat(r.keys, ",") or "-")
+        end
+      end
+      for key, value in pairs(s.edits) do
+        parts[#parts + 1] = key .. "=" .. tostring(s.panel.settings[key]) .. "/" .. tostring(value)
+      end
+      local seen = table.concat(parts, " ")
+      if s.lastSaveSeen ~= seen then
+        s.lastSaveSeen = seen
+        log("W", "cnr74", "panel save: " .. seen)
+      end
+    end
+    return done
   end)
   dom("you", "close edited panel", "Close the host panel and wait for its Vue view to unmount.", [[
     const panel = all(".cnr-panel")[0]
