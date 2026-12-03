@@ -6180,3 +6180,180 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
   end
 end)
 end
+
+local function stubZones(env, zonesFor)
+  local sites = { getZonesForPosition = function(_, pos)
+    env.zoneLookups = (env.zoneLookups or 0) + 1
+    return zonesFor(pos)
+  end }
+  _G.gameplay_city = { getSites = function() return sites end }
+  _G._tr = function(k) return k end
+  require("copsAndRobbers/places").reset()
+end
+
+local function withZones(env, zones, check)
+  stubZones(env, function() return zones end)
+  local ok, err = pcall(check)
+  _G.gameplay_city, _G._tr = nil, nil
+  if not ok then error(err, 0) end
+end
+
+local function rectangle(name, priority, area)
+  return {
+    name = name,
+    customFields = { get = function() return priority end },
+    vertices = { { pos = vec3(0, 0, 0) }, { pos = vec3(area, 0, 0) },
+      { pos = vec3(area, 1, 0) }, { pos = vec3(0, 1, 0) } },
+  }
+end
+
+local apex = { rectangle("Apex Fuel", 5, 481), rectangle("Sunray Logistics Park", -95, 40956) }
+local apexName = "Apex Fuel, Sunray Logistics Park"
+local function reportSighting(env, msg)
+  env.fire("cnr_lastSeen", msg)
+  env.tick(0.2)
+  return env.hud().status
+end
+
+test("the chase line matrix", function()
+  local fixtures = {
+    { zones = apex, place = apexName },
+    { zones = { rectangle("Sunset Beach", -70, 100000) }, place = "Sunset Beach" },
+    { zones = {} },
+  }
+  for _, sighting in ipairs({ "place", "distance" }) do
+    for _, route in ipairs({ "always", "sight", "never" }) do
+      for _, fixture in ipairs(fixtures) do
+        local env = bootClient({ files = { ["settings/cnr_settings.json"] = { route = route, sighting = sighting } } })
+        copInChase(env, { runnerName = "Bob" })
+        env.veh.pos = vec3(0, 0, 0)
+        withZones(env, fixture.zones, function()
+          env.tick(0.2)
+          local start = env.hud().status
+          assertEq(start.tag, nil)
+          assertEq(start.info, nil)
+          assertEq(start.runner.name, "Bob")
+
+          local place = sighting == "place" and fixture.place or nil
+          local function checkReport(status, before, age, lookups)
+            assertEq(status.info.before, before)
+            assertEq(status.info.place, place)
+            assertEq(status.info.dist, not place and "640 m" or nil)
+            assertEq(status.info.after, not place and "N" or nil)
+            assertEq(status.info.age, age)
+            assertEq(env.zoneLookups, lookups)
+          end
+
+          local live = reportSighting(env, { live = true, route = true, pos = { x = 0, y = 640, z = 0 } })
+          assertEq(live.tag, "LIVE")
+          checkReport(live, "Runner", nil, 1)
+
+          local close = reportSighting(env, { live = true, route = false, pos = { x = 0, y = 100, z = 0 } })
+          assertEq(close.tag, "IN SIGHT")
+          if route == "always" then
+            assertEq(close.info.dist, "100 m")
+            assertEq(close.info.place, nil)
+          else
+            assertEq(close.info, nil)
+          end
+          assertEq(env.zoneLookups, 1)
+
+          local seen = reportSighting(env, { pos = { x = 0, y = 640, z = 0 } })
+          assertEq(seen.tag, nil)
+          checkReport(seen, "Runner seen", "0 s ago", 2)
+        end)
+      end
+    end
+  end
+end)
+
+local function sightingFixture(check)
+  local env = bootClient()
+  copInChase(env)
+  env.veh.pos = vec3(0, 0, 0)
+  withZones(env, apex, function() check(env, { x = 0, y = 640, z = 0 }) end)
+end
+
+local function setSighting(env, value)
+  arcade.ui({ action = "setting", key = "sighting", value = value })
+  env.tick(0.2)
+end
+
+test("switching the setting between LIVE reports changes the line at once", function()
+  sightingFixture(function(env, pos)
+    local live = reportSighting(env, { live = true, route = true, pos = pos })
+    assertEq(live.info.place, apexName)
+    arcade.ui({ action = "setting", key = "sighting", value = "distance" })
+    env.veh.pos = vec3(0, 100, 0)
+    env.tick(0.2)
+    assertEq(env.hud().status.info.dist, "640 m")
+    assertEq(env.hud().status.info.place, nil)
+    setSighting(env, "place")
+    assertEq(env.hud().status.info.place, apexName)
+    assertEq(env.zoneLookups, 1)
+  end)
+end)
+
+test("switching the setting on a last sighting changes the line at once", function()
+  sightingFixture(function(env, pos)
+    assertEq(reportSighting(env, { pos = pos }).info.place, apexName)
+    setSighting(env, "distance")
+    assertEq(env.hud().status.info.dist, "640 m")
+    assertEq(env.hud().status.info.age, "0 s ago")
+    setSighting(env, "place")
+    assertEq(env.hud().status.info.place, apexName)
+    assertEq(env.zoneLookups, 1)
+  end)
+end)
+
+test("a LIVE place disappears on IN SIGHT", function()
+  sightingFixture(function(env, pos)
+    assertEq(reportSighting(env, { live = true, route = true, pos = pos }).info.place, apexName)
+    assertEq(reportSighting(env, { live = true, route = false }).info, nil)
+  end)
+end)
+
+test("the place survives losing the cop's car", function()
+  sightingFixture(function(env, pos)
+    assertEq(reportSighting(env, { pos = pos }).info.place, apexName)
+    local getCar = getPlayerVehicle
+    _G.getPlayerVehicle = function() return nil end
+    local ok, err = pcall(env.tick, 0.2)
+    _G.getPlayerVehicle = getCar
+    if not ok then error(err, 0) end
+    assertEq(env.hud().status.info.place, apexName)
+  end)
+end)
+
+test("a new round forgets the place", function()
+  sightingFixture(function(env, pos)
+    assertEq(reportSighting(env, { pos = pos }).info.place, apexName)
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    copInChase(env)
+    env.tick(0.2)
+    assertEq(env.hud().status.info, nil)
+  end)
+end)
+
+test("an old settings file defaults to place", function()
+  local path = "settings/cnr_settings.json"
+  local env = bootClient({ files = { [path] = { route = "sight" } } })
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  env.tick(0.2)
+  assertEq(env.hud().settings.sighting, "place")
+  arcade.ui({ action = "setting", key = "route", value = "never" })
+  assertEq(env.written[path].sighting, "place")
+end)
+
+test("a saved Distance choice survives a restart", function()
+  local path = "settings/cnr_settings.json"
+  local env = bootClient()
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  setSighting(env, "distance")
+  local saved = env.written[path]
+  assertEq(saved and saved.sighting, "distance")
+  local restarted = bootClient({ files = { [path] = saved } })
+  restarted.fire("cnr_mode", { version = CNR_VERSION })
+  restarted.tick(0.2)
+  assertEq(restarted.hud().settings.sighting, "distance")
+end)

@@ -1,6 +1,7 @@
 local M = {}
 
 local game = require("copsAndRobbers/game")
+local places = require("copsAndRobbers/places")
 local startGrid = require("copsAndRobbers/startGrid")
 local roads = require("copsAndRobbers/roads")
 local vehicles = require("copsAndRobbers/vehicles")
@@ -38,6 +39,7 @@ local statusActive = false
 local chaseStart
 local infoParts
 local lastSighting
+local livePlace
 local pendingAISetup, drivingPractice
 local rebuildId, pendingRebuild
 local runnerId
@@ -131,7 +133,7 @@ end
 local function startStatus()
   statusActive = true
   chaseStart = clock
-  infoParts, infoTag, lastSighting = nil, nil, nil
+  infoParts, infoTag, lastSighting, livePlace = nil, nil, nil, nil
 end
 
 local function watchCenter()
@@ -311,7 +313,7 @@ local function onRoundSetup(data)
   routeDrawn = false
   active = true
   role = d.role
-  lastSighting = nil
+  lastSighting, livePlace = nil, nil
   runnerId = d.runnerId
   runnerName = runnerNameOf(d)
   runnerShown = d.runnerShown ~= false
@@ -566,7 +568,7 @@ local function onLastSeen(data)
   local apps = m and m.apps
   local never, always = prefs.route == "never", prefs.route == "always"
   infoTag = d.live and "LIVE" or nil
-  lastSighting = nil
+  lastSighting, livePlace = nil, nil
   if never and routeDrawn then
     if apps then apps.clearRoute() end
     routeDrawn = false
@@ -586,9 +588,10 @@ local function onLastSeen(data)
   local target = vec3(d.pos.x, d.pos.y, d.pos.z)
   if not never and apps and apps.setRoute(target) then routeDrawn = true end
   if d.live then
+    if not inSight then livePlace = places.at(target) end
     infoParts = game.directionTo(target, "Runner")
   else
-    lastSighting = { pos = target, at = clock }
+    lastSighting = { pos = target, at = clock, place = places.at(target) }
   end
 end
 
@@ -713,7 +716,7 @@ local function endRound(leaving, managerWillCleanUp)
   end
   infoParts = nil
   infoTag = nil
-  lastSighting = nil
+  lastSighting, livePlace = nil, nil
   spotted, nearestParts = nil, nil
   runnerId = nil
   runnerName = nil
@@ -1068,7 +1071,7 @@ local function onUpdate(dtReal, dtSim)
   hudfeed.update(clock, {
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
     runnerName = runnerName,
-    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, lastSighting = lastSighting, infoTag = infoTag,
+    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, lastSighting = lastSighting, livePlace = livePlace, infoTag = infoTag,
     timer = timerEnd and { label = timerLabel, endsAt = timerEnd } or nil,
     spectate = spectating and { name = spectate and spectate.watchedName() } or nil,
     heliOn = heliOn,
@@ -1230,6 +1233,7 @@ local function onExtensionLoaded()
     sound = { default = true },
     model = { default = true },
     route = { default = "sight", choices = { always = true, sight = true, never = true } },
+    sighting = { default = "place", choices = { place = true, distance = true } },
   })
   prefs = arcade.prefs.values()
   hudfeed.settings(prefs)

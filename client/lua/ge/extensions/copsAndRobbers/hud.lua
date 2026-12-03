@@ -1,3 +1,5 @@
+local places = require("copsAndRobbers/places")
+
 local M = {}
 
 local EXTRAPOLATE_MAX = 0.3
@@ -202,7 +204,11 @@ local function statusBlock(info, now, units)
   status.resetFlash = type(info.resetFlashUntil) == "number" and now < info.resetFlashUntil
   local p = info.infoParts
   if type(p) == "table" then
-    status.info = { before = p.before, dist = p.meters and units and units.distance(p.meters, info.units) or nil, after = p.after }
+    if p.place then
+      status.info = { before = p.before, place = places.text(p.place) }
+    else
+      status.info = { before = p.before, dist = p.meters and units and units.distance(p.meters, info.units) or nil, after = p.after }
+    end
     if type(info.infoSeenAt) == "number" then status.info.age = M.ageText(now - info.infoSeenAt) end
   end
   status.tag = info.infoTag
@@ -293,6 +299,7 @@ function M.payload(state, now, info)
     model = prefs.model ~= false,
     lightning = prefs.lightning ~= false,
     route = (prefs.route == "always" or prefs.route == "never") and prefs.route or "sight",
+    sighting = prefs.sighting == "distance" and "distance" or "place",
     sirensAllowed = not (type(info.rules) == "table" and info.rules.sirensAllowed == false),
   }
   if mode ~= "result" then payload.settings = settings end

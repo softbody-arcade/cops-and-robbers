@@ -668,10 +668,16 @@ do
     assert(name == "copsAndRobbers/game")
     return {ownVehicle = function() return seated end}
   end
+  local sighting, dom = "place", nil
+  env.arcade.prefs = {values = function() return {sighting = sighting} end}
+  env.arcade.ui = function(msg)
+    assert(msg.action == "setting" and msg.key == "sighting")
+    sighting = msg.value
+  end
   local units = "imperial"
   env.settings = {getValue = function() return units end, setValue = function(_, value) units = value end}
   env.core_environment = {getGravity = function() return -9.81 end}
-  env.be = {queueJS = function() end, getObjectByID = function(_, id) if id == 7 then return vehicle end end}
+  env.be = {queueJS = function(_, js) dom = js end, getObjectByID = function(_, id) if id == 7 then return vehicle end end}
   env.jsonEncode = function(value) return value end
   local response
   env.TriggerClientEvent = function(name, data) if name == "cnr_stationList" then response = data end end
@@ -682,6 +688,7 @@ do
   for _, step in ipairs(suite) do byName[step.name] = step end
   byName["you listens"].enter(ctx)
   assert(units == "metric")
+  assert(sighting == "distance", "show distance for the measured sightings")
   local s = ctx.state
   local go, signals = 0, {}
   ctx.send = function(_, msg) if msg.text == "go" then go = go + 1 end end
@@ -750,6 +757,7 @@ do
   hud.enter(ctx)
   env.cnrDisplayReading(s.token, 1)
   assert(not hud.poll(ctx), "a reset age must not pass")
+  assert(dom:find('all(".hud-chase .info")', 1, true), "read the full HUD item with its age")
   env.cnrDisplayReading(s.token, 10)
   assert(hud.poll(ctx), "the age must come from the original packet")
   reports[#reports + 1] = reports[1]
@@ -775,7 +783,7 @@ do
   env.copsAndRobbers.panel({action = "stations"})
   assert(response.map ~= firstMap and outside.poll(ctx), "new position requires its own station response")
   suite.cleanup(ctx)
-  assert(units == "imperial" and env.copsAndRobbers.panel == panel and not env.cnrDisplayReading)
+  assert(sighting == "place" and units == "imperial" and env.copsAndRobbers.panel == panel and not env.cnrDisplayReading)
 end
 
 local rotDirections, placement, spawned = {}, nil, {}
@@ -1895,12 +1903,12 @@ do
   local prefStep = steps[indexOf("#73 reload / local preferences kept after reload")]
   local reloadUnload = steps[indexOf("#73 reload / unload arcade")]
   local originalPrefs, originalUi, originalRead = game.arcade.prefs, game.arcade.ui, game.jsonReadFile
-  local prefs = {headlights = true, siren = false, beam = true, sound = true, model = true, lightning = false, hudHidden = true, route = "never"}
-  local savedPrefs = {lightning = false, hudHidden = true, route = "never"}
+  local prefs = {headlights = true, siren = false, beam = true, sound = true, model = true, lightning = false, hudHidden = true, route = "never", sighting = "distance"}
+  local savedPrefs = {lightning = false, hudHidden = true, route = "never", sighting = "distance"}
   game.arcade.prefs = {FILE = "prefs.json", values = function() return prefs end}
   game.jsonReadFile = function(path)
     assert(path == (game.arcade and "prefs.json" or "settings/cnr_settings.json"))
-    return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route, extra = "saved"}
+    return {lightning = savedPrefs.lightning, hudHidden = savedPrefs.hudHidden, route = savedPrefs.route, sighting = savedPrefs.sighting, extra = "saved"}
   end
   game.arcade.ui = function(msg) savedPrefs.route = msg.value prefs.route = msg.value end
   game.extensions = {isExtensionLoaded = function() return true end, unload = function() end}
@@ -1912,6 +1920,10 @@ do
   prefCtx.state.unloaded = nil
   prefStep.enter(prefCtx)
   assert(prefResult == true, "compare loaded preferences with the saved file")
+  prefs.sighting = "place"
+  prefStep.enter(prefCtx)
+  assert(prefResult == false, "detect changed sighting preferences")
+  prefs.sighting = "distance"
   prefs.hudHidden = false
   prefStep.enter(prefCtx)
   assert(prefResult == false, "detect changed preferences, including keys absent from HUD settings")

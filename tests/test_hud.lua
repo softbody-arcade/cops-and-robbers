@@ -517,3 +517,21 @@ test("lobby and round settings expose the lightning preference", function()
 end)
 
 arcade = savedArcade
+
+test("a place info renders as place text with its age", function()
+  local status = hud.payload(hud.new(), 10, {
+    active = true, role = "cop", chaseStart = 0, infoSeenAt = 7,
+    infoParts = { before = "Runner seen", place = { place = "Apex Fuel", district = "Sunray Logistics Park" } },
+  }).status
+  assertEq(status.info.before, "Runner seen")
+  assertEq(status.info.place, "Apex Fuel, Sunray Logistics Park")
+  assertEq(status.info.dist, nil)
+  assertEq(status.info.age, "3 s ago")
+end)
+
+test("settings carry sighting with place as default", function()
+  for _, value in ipairs({ {}, { sighting = "bogus" }, { sighting = "distance" } }) do
+    local expected = value.sighting == "distance" and "distance" or "place"
+    assertEq(hud.payload(hud.new(), 0, { settings = value }).settings.sighting, expected)
+  end
+end)

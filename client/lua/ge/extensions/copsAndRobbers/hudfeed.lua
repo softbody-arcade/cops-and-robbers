@@ -215,7 +215,13 @@ local function push(clock, info)
   end
   local parts = info.infoParts
   local sighting = info.lastSighting
-  if sighting then parts = game.directionTo(sighting.pos, "Runner seen") end
+  local names = not (prefs and prefs.sighting == "distance")
+  if sighting then
+    parts = (names and sighting.place) and { before = "Runner seen", place = sighting.place }
+      or game.directionTo(sighting.pos, "Runner seen")
+  elseif names and info.infoTag == "LIVE" and info.livePlace then
+    parts = { before = "Runner", place = info.livePlace }
+  end
   guihooks.trigger("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
     runnerName = info.runnerName,
