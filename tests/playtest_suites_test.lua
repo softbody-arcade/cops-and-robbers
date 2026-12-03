@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
