@@ -1,4 +1,4 @@
-local placement = require("copsAndRobbers/placement")
+local placement = require("arcade/placement")
 
 local function deepcopy(t)
   if type(t) ~= "table" then return t end
@@ -8,7 +8,7 @@ local function deepcopy(t)
 end
 
 local function fakeGame(layoutApps, currentName)
-  local g = { disk = {}, current = currentName, adds = 0, failAdd = false }
+  local g = { disk = {}, current = currentName, adds = 0, failAdd = false, userCopies = {} }
   for name, apps in pairs(layoutApps) do
     g.disk[name] = { filename = name, apps = apps }
   end
@@ -24,6 +24,7 @@ local function fakeGame(layoutApps, currentName)
     saveLayout = function(layout)
       if g.failAdd then return end
       g.adds = g.adds + 1
+      g.userCopies[layout.filename] = true
       g.disk[layout.filename] = deepcopy(layout)
     end,
     addApp = function(name, app, pl)
@@ -35,13 +36,18 @@ local function fakeGame(layoutApps, currentName)
     removeApp = function(name, idx0) table.remove(g.disk[name].apps, idx0 + 1); return true end,
   }
   g.resets = {}
-  g.api.resetLayout = function(name) g.resets[#g.resets + 1] = name; return name end
-  g.originals = deepcopy(g.disk)
+  g.api.resetLayout = function(name)
+    g.resets[#g.resets + 1] = name
+    g.userCopies[name] = nil
+    return name
+  end
   g.env = {
     api = g.api,
     appExists = true,
     readLayout = function(name) return deepcopy(g.disk[name]) end,
-    readOriginal = function(name) return deepcopy(g.originals[name]) end,
+    fileExists = function(name) return g.userCopies[name] ~= false end,
+    readOriginal = function(name) return deepcopy(g.disk[name]) end,
+    copyGone = function(name) return not g.userCopies[name] end,
   }
   return g
 end
@@ -154,7 +160,7 @@ end)
 
 test("leave resets a stock layout copy that only existed because the app was added", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local s = placement.new("hud", PLACE)
   placement.activate(s)
   placement.tick(s, g.env)
@@ -164,7 +170,7 @@ end)
 
 test("leave keeps a layout copy the player changed meanwhile", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local s = placement.new("hud", PLACE)
   placement.activate(s)
   placement.tick(s, g.env)
@@ -188,7 +194,11 @@ local function modLayout()
   g.cache.userFileExists = true
   g.deleted = {}
   g.env.fromMod = function(name) return name == "beammp" end
-  g.env.removeUserFile = function(name) g.deleted[#g.deleted + 1] = name end
+  g.env.removeUserFile = function(name)
+    g.deleted[#g.deleted + 1] = name
+    g.userCopies[name] = nil
+    return true
+  end
   return g
 end
 
@@ -234,7 +244,7 @@ end)
 
 test("apps that share a group reset a stock layout copy once the last of them leaves", function()
   local g = fakeGame({ beammp = { { appName = "chat" } } }, "beammp")
-  g.cache.userFileExists = false
+  g.userCopies.beammp = false
   local group = placement.group()
   local a = placement.new("hud", PLACE, { sticky = true, group = group })
   local b = placement.new("announce", PLACE, { sticky = true, group = group })

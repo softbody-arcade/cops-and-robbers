@@ -2,11 +2,14 @@ local saved = { vec3 = _G.vec3, log = _G.log, createObject = _G.createObject, Si
 local NAME = "cnr_heli_sound"
 local sound
 local objects, made, logs
-local finds = 0
+local finds, nextId = 0, 0
 local noRegister = false
 
 local function newEmitter(class)
   local obj = { class = class, fields = {}, writes = {}, positions = 0, calls = {} }
+  nextId = nextId + 1
+  local id = nextId
+  function obj:getID() return id end
   function obj:setField(name, _, value) self.fields[name] = value end
   function obj:setVolumePitchCT(v, pitch, cone, t)
     self.writes[#self.writes + 1] = { v = v, pitch = pitch, cone = cone, t = t }
@@ -50,6 +53,11 @@ local function load()
       finds = finds + 1
       return objects[name]
     end,
+    findObjectById = function(id)
+      for _, obj in pairs(objects) do
+        if obj.getID and obj:getID() == id then return obj end
+      end
+    end,
     MissionGroup = { addObject = function(_, obj)
       obj.inMission = true
       obj.calls[#obj.calls + 1] = "addObject"
@@ -57,6 +65,7 @@ local function load()
   }
   package.loaded["copsAndRobbers/heliSound"] = nil
   sound = require("copsAndRobbers/heliSound")
+  sound.setWorld(assert(loadfile("client/lua/ge/extensions/arcade/world.lua"))())
 end
 
 local P = { x = 100, y = 200, z = 50 }
@@ -466,7 +475,7 @@ test("a failing cleanup between rounds retries at the idle rate and the next rot
   assertEq(#logs, 2)
 end)
 
-test("a stale emitter that resists deletion is cleaned up before next-round playback", function()
+test("the rotor sound's repeated failed delete keeps its retry", function()
   for _, failsAt in ipairs({ "round end", "idle tick" }) do
     load()
     local s = sound.new()
@@ -554,6 +563,62 @@ test("clear deletes it at once and resets", function()
   objects[NAME].setPosition = function() error("boom") end
   run(s, 45, 46, P, 1)
   assertEq(#logs, logged + 1)
+end)
+
+local function staleEmitter()
+  local stale = newEmitter("SFXEmitter")
+  stale:registerObject(NAME)
+  local held = { attempts = 0, occupied = true, obj = stale }
+  local remove = stale.delete
+  function stale:delete()
+    held.attempts = held.attempts + 1
+    if held.occupied then error("scene unloading") end
+    remove(self)
+  end
+  return held
+end
+
+test("a stale emitter that cannot be deleted at first use is retried about once a second and the rotor plays in the same round", function()
+  load()
+  local held = staleEmitter()
+  local s = sound.new()
+  run(s, 0, 45, P, 1)
+  assertEq(held.attempts, 3)
+  assertEq(#made, 0)
+  assertEq(objects[NAME], held.obj)
+  assertEq(s.failed, nil)
+  assertEq(#logs, 1)
+  assertEq(logs[1].level, "E")
+  assertEq(logs[1].msg:find("scene unloading", 1, true) ~= nil, true, logs[1].msg)
+  held.occupied = false
+  run(s, 46, 110, P, 1)
+  assertEq(held.obj.deleted, true)
+  assertEq(held.attempts, 4)
+  assertEq(#made, 1)
+  assertEq(objects[NAME], made[1])
+  assertEq(made[1].playing, true)
+  assertEq(made[1].deleted, nil)
+  assertEq(written(made[1]), 1)
+  assertEq(s.failed, nil)
+  assertEq(#logs, 1)
+end)
+
+test("a pending first-use sweep keeps the emitter another state made once the name was free", function()
+  load()
+  local held = staleEmitter()
+  local a, b = sound.new(), sound.new()
+  sound.tick(a, P, 1, 0)
+  assertEq(held.attempts, 1)
+  held.occupied = false
+  sound.tick(b, P, 1, STEP)
+  assertEq(held.obj.deleted, true)
+  assertEq(#made, 1)
+  run(a, 2, 60, P, 1)
+  assertEq(held.attempts, 2)
+  assertEq(#made, 1)
+  assertEq(made[1].deleted, nil)
+  assertEq(objects[NAME], made[1])
+  assertEq(a.failed, nil)
 end)
 
 _G.vec3, _G.log, _G.createObject, _G.Sim, _G.scenetree = saved.vec3, saved.log, saved.createObject, saved.Sim, saved.scenetree

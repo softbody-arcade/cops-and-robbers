@@ -1,9 +1,21 @@
-local roof = require("arcade/roof")
-
 local M = {}
 
-M.new = roof.new
-M.step = roof.step
+local function roofService()
+  local manager = rawget(_G, "arcade")
+  return manager and manager.conditions and manager.conditions.roof
+end
+
+function M.new()
+  local roof = roofService()
+  if roof then return roof.new() end
+  return { covered = false, count = 0 }
+end
+
+function M.step(state, now)
+  local roof = roofService()
+  if roof then return roof.step(state, now) end
+  return false
+end
 
 local SIGHT_REACH = 2
 local SIGHT_SLACK = 0.5

@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y lua5.3
+      - run: sudo apt-get update && sudo apt-get install -y lua5.3 acl
       - run: make test
 
   luajit:
@@ -64,6 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make package
+      - run: bash tests/package_contents_test.sh
       - uses: actions/upload-artifact@v7
         with:
           name: cops-and-robbers-${{ github.event.pull_request.head.sha || github.sha }}

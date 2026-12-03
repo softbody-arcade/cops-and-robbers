@@ -1,4 +1,3 @@
-local sky = require("arcade/sky")
 local visibility = require("copsAndRobbers/visibility")
 
 local M = {}
@@ -68,8 +67,12 @@ local function sampleDaylight(env)
 end
 
 local function sampleWeather(env)
-  local from, to, progress = sky.weatherBlend()
-  local fromPreset, toPreset = sky.WEATHER[from], sky.WEATHER[to]
+  local manager = rawget(_G, "arcade")
+  local conditions = manager and manager.conditions
+  local from, to, progress
+  if conditions then from, to, progress = conditions.weatherBlend() end
+  local weather = conditions and conditions.WEATHER
+  local fromPreset, toPreset = weather and weather[from], weather and weather[to]
   local fromFog = fromPreset and fromPreset.fogDensity or 15
   local toFog = toPreset and toPreset.fogDensity or 15
   local fromPrecipitation = precipitationFactors[from] or 0.70

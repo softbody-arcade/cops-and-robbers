@@ -1,4 +1,5 @@
 local playerColors = require("arcade.playerColors")
+local stationHost = require("arcade.stationHost")
 local roster = require("arcade.roster")
 local messages = require("arcade.messages")
 dofile("tests/server_boot.lua")
@@ -42,13 +43,13 @@ test("get ignores a colour saved under the bare player name", function()
   assertEq(loadColors("legacy.json"):get(1), nil)
 end)
 
-test("clear removes only the identity-keyed colour across reloads", function()
+test("clear removes the target and legacy colours across reloads", function()
   local c = loadColors("clear.json")
   assertEq(c:get(1).hex, "#ff0000")
   c:clear(1)
   local saved = require("arcade.store").decode(env.dir .. "clear.json")
   assertEq(saved["beammp:42"], nil)
-  assertEq(saved.Reinder, "#00ff00")
+  assertEq(saved.Reinder, nil)
   assertEq(c:get(1), nil)
   local reloaded = loadColors("clear.json")
   assertEq(reloaded:get(1), nil)
@@ -73,10 +74,10 @@ for _, method in ipairs({ "set", "clear" }) do
   test("a failed " .. method .. " reports the error and keeps the saved colour", function()
     local c = loadColors(method .. "-failed.json")
     assert(c:set(1, "#ff0000"))
-    local rename = FS.Rename
-    FS.Rename = function() return false, "denied" end
+    local move = stationHost.moveExclusive
+    stationHost.moveExclusive = function() return false, "denied" end
     local called, ok, err = pcall(c[method], c, 1, "#00ff00")
-    FS.Rename = rename
+    stationHost.moveExclusive = move
     assert(called, ok)
     assertEq(ok, false)
     assertEq(err, "Could not save " .. method .. "-failed.json")

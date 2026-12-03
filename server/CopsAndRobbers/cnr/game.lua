@@ -1,3 +1,4 @@
+local stationHost = require("arcade.stationHost")
 local parseVehicleData = require("arcade.cycle").parseVehicleData
 local parseText = require("arcade.commands").parseText
 local colors = require("arcade.colors")
@@ -71,6 +72,8 @@ function M.new(ctx)
   local send, log = ctx.messages.send, ctx.messages.log
   local now = ctx.clock.now
   local gridClients = roster:perPlayer("gridClients", "early")
+  local stationSnapshot, discoveryEpoch
+  local discoverySerial = 0
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
@@ -81,14 +84,25 @@ function M.new(ctx)
   local board, leaderboardLocked
 
   function game:loadLeaderboard()
-    local decoded, corrupt, _, readErr, code = ctx.store.decode(leaderboardPath)
+    local decoded, corrupt, bytes, readErr, code = ctx.store.decode(leaderboardPath, log)
     leaderboardLocked = nil
     if readErr and code ~= 2 then
       leaderboardLocked = "the old file could not be read"
       log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
-    elseif corrupt or not leaderboard.validShape(decoded) then
-      local aside = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
-      local moved, err = FS.Rename(leaderboardPath, aside)
+    elseif corrupt or bytes == "" or not leaderboard.validShape(decoded) then
+      local prefix = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
+      local aside, index = prefix, 1
+      local ok, moved, err = pcall(function()
+        while FS.Exists(aside) do
+          index = index + 1
+          aside = prefix .. "-" .. index
+        end
+        local archived, archive = ctx.store.archiveSavingBackup(leaderboardPath, aside)
+        if not archived then return nil, archive end
+        if archive then log("kept the previous leaderboard backup at " .. archive) end
+        return FS.Rename(leaderboardPath, aside)
+      end)
+      if not ok then err, moved = moved, nil end
       if not moved then
         leaderboardLocked = "the old file could not be moved aside"
         log(string.format("leaderboard.json was unreadable but could not be moved to %s (%s): runs are not saved until the server restarts", aside, tostring(err)))
@@ -180,7 +194,9 @@ function M.new(ctx)
   end
 
   function game:pushRules(pid, onlyChanged)
-    local cfg = self.current.cfg
+    local current = self.current
+    local cfg = current.cfg
+    if current.test and current.practiceRequest and pid ~= current.issuerId then cfg = ctx.settings:effective() end
     local payload = rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
     local signature = panel.signature(payload)
     if onlyChanged and signature == sharedRulesSignature then return end
@@ -200,6 +216,7 @@ function M.new(ctx)
   function game:rulesChanged()
     if not self.current:isActive() then self.current.cfg = ctx.settings:effective() end
     self:pushRules()
+    if self.current.test and self.current.practiceRequest then self:pushRules(self.current.issuerId) end
   end
 
   function game:settingsChanged(keys)
@@ -258,6 +275,7 @@ function M.new(ctx)
     end
     self.pendingAISetup = nil
     self.aiSpawnsLeft = payload.aiOnly and #payload.ai or 0
+    payload.instanceFloor = self.connectionSerial[pid]
     send(pid, "cnr_setupAI", payload)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
   end
@@ -348,28 +366,29 @@ function M.new(ctx)
       elseif e.kind == "penalty" then
         local msg = string.format("%s: crash penalty %gs%s", tostring(e.name), e.seconds, e.cause == "traffic" and " (traffic)" or "")
         log(msg)
-        send(current.test and current.issuerId or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid })
+        send(e.to or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid, practiceTick = self.crashFixtureTick })
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penalty", { seconds = e.seconds, aiId = e.pid })
+          send(e.to, "cnr_penalty", { seconds = e.seconds, aiId = e.pid, practiceTick = self.crashFixtureTick })
         else
           send(e.pid, "cnr_penalty", { seconds = e.seconds })
         end
       elseif e.kind == "penaltyEnd" then
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penaltyEnd", { aiId = e.pid })
+          send(e.to, "cnr_penaltyEnd", { aiId = e.pid })
         else
           send(e.pid, "cnr_penaltyEnd", {})
         end
       elseif e.kind == "release" then
-        send(e.to or -1, "cnr_release", {})
+        send(e.to or -1, "cnr_release", { practiceTick = self.crashFixtureTick })
       elseif e.kind == "state" then
         send(e.pid, "cnr_state", { resetAllowed = e.resetAllowed, resetHint = e.resetHint, catchProgress = e.catchProgress })
       elseif e.kind == "roundEnd" then
         local hasResult = not current.test and not e.to and e.reason ~= "cancelled"
         ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
-          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message,
+          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
         }, e.to or -1, hasResult)
+        self.crashFixtureTick = nil
         self.aiSpawnsLeft = 0
         self.pendingAISetup = nil
         self.partsBaseline = {}
@@ -489,7 +508,7 @@ function M.new(ctx)
   function game:removeAICar(id)
     if id and self.aiCars[id] then
       self.aiCars[id] = nil
-      self.current:forgetVehicleSight(id)
+      self.current:vehicleChanged(id)
     end
   end
 
@@ -554,10 +573,13 @@ function M.new(ctx)
   function game:onVehicle(kind, pid, vid, decoded, facts, at)
     local current = self.current
     if kind == "replaced" then
-      current:forgetVehicleSight(pid)
+      current:vehicleChanged(pid)
     elseif kind == "delete" then
+      if not facts.confirmed and facts.activeVid == vid then current:forgetCrashSamples(pid) end
       if pid == current.issuerId then self:removeAICar(self:aiSlotForVid(vid)) end
     elseif kind == "reset" then
+      local ai = pid == current.issuerId and self:aiSlotForVid(vid)
+      if ai then return self:applyEffects(current:vehicleReset(at, ai)) end
       if (facts.activeVid or facts.confirmed or facts.trafficOpen) and facts.activeVid ~= vid then return end
       self:applyEffects(current:vehicleReset(at, pid))
     else
@@ -571,6 +593,7 @@ function M.new(ctx)
           and not facts.confirmed and not facts.trafficOpen and cars:activeVid(pid) ~= vid then
         cars:setActive(pid, vid)
       end
+      if not facts.confirmed and facts.activeVid ~= cars:activeVid(pid) then current:forgetCrashSamples(pid) end
     end
   end
 
@@ -588,31 +611,111 @@ function M.new(ctx)
 
   local function stationsPath() return ctx.dataDir .. "stations/" .. game.mapName .. ".json" end
 
-  function game:loadStations()
-    local decoded = ctx.store.decode(stationsPath())
-    game.stations = {}
-    local stations = decoded and decoded.stations
-    for _, s in ipairs(type(stations) == "table" and stations or {}) do
+  local function readStationFile(path)
+    local ok, bytes, err, code = pcall(ctx.store.read, path)
+    if not ok then return nil, tostring(bytes) end
+    if code == 2 then return false end
+    return bytes, err
+  end
+
+  local function decodeStationList(bytes)
+    if bytes:find("\0", 1, true) then return nil end
+    local ok, decoded = pcall(Util.JsonDecode, bytes)
+    if not ok or type(decoded) ~= "table" or type(decoded.stations) ~= "table" then return nil end
+    local diffOk, changes = pcall(function()
+      return Util.JsonDecode(Util.JsonDiff('{"stations":[]}', bytes))
+    end)
+    if not diffOk or type(changes) ~= "table" then return nil end
+    for _, change in ipairs(changes) do
+      if change.path == "" or change.path == "/stations" then return nil end
+    end
+    return decoded.stations
+  end
+
+  local function backupBrokenStations(path, source, bytes)
+    local name, err = ctx.store.archiveCorrupt(path, source, bytes, ctx.clock.unixTime())
+    if not name then return nil, "could not back up station data: " .. tostring(err) end
+    log("kept a copy of station data as " .. name)
+    return true
+  end
+
+  local function stationPositions(list)
+    local stations = {}
+    for _, s in ipairs(list or {}) do
       local v = vec.toVec(s)
       if v then
         v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
+        stations[#stations + 1] = v
       end
     end
+    return stations
+  end
+
+  local function adoptStationFile(bytes)
+    stationSnapshot = { map = game.mapName, bytes = bytes }
+    game.stations = stationPositions(bytes and decodeStationList(bytes))
+  end
+
+  local function refreshStationFile(path, reload)
+    local bytes, err = readStationFile(path)
+    if bytes == nil then log("could not read station data for " .. game.mapName .. ": " .. tostring(err)) end
+    if reload or stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then adoptStationFile(bytes) end
+  end
+
+  function game:loadStations()
+    local path = stationsPath()
+    local inspected, pending = pcall(ctx.store.pendingConditional, path)
+    if not inspected then
+      log("could not check for a pending station save for " .. game.mapName .. ": " .. tostring(pending))
+    elseif pending then
+      log(pending)
+    end
+    refreshStationFile(path, true)
     log(string.format("%d gas stations loaded for %s", #game.stations, game.mapName))
   end
 
   function game:saveStations(updated)
-    local ok, err = saveJson(stationsPath(), { stations = updated })
-    if not ok then return nil, err end
+    local path = stationsPath()
+    local bytes, readErr = readStationFile(path)
+    if bytes == nil then return saveError(path, tostring(readErr)) end
+    if stationSnapshot.map ~= game.mapName or stationSnapshot.bytes ~= bytes then
+      adoptStationFile(bytes)
+      return saveError(path, "station file changed since it was loaded")
+    end
+    local function failed(err)
+      local current = readStationFile(path)
+      if current and current ~= bytes and decodeStationList(current) then adoptStationFile(current) end
+      return saveError(path, err)
+    end
+    local archive
+    if bytes and not decodeStationList(bytes) then
+      archive = function(source) return backupBrokenStations(path, source, bytes) end
+    end
+    local content = '{"stations":[]}\n'
+    local called, ok, err = pcall(function()
+      if #updated > 0 then content = Util.JsonPrettify(Util.JsonEncode({ stations = updated })) end
+      return ctx.store.write(path, content, stationSnapshot.bytes, archive)
+    end)
+    if not called or not ok then return failed(tostring(err or ok)) end
+    stationSnapshot = { map = game.mapName, bytes = content }
     game.stations = updated
     return true
   end
 
   function game:requestStations(pid)
-    if #game.stations > 0 or stationsRequested[pid] then return end
-    stationsRequested[pid] = true
-    send(pid, "cnr_requestStations", { map = game.mapName })
+    local requested = stationsRequested[pid]
+    if #game.stations > 0 or (requested and requested.snapshot.map == game.mapName) then return end
+    refreshStationFile(stationsPath())
+    if #game.stations > 0 then return end
+    if not discoveryEpoch then
+      local ok, epoch, err = pcall(stationHost.requestEpoch)
+      if not ok or not epoch then return log("could not start station discovery: " .. tostring(err or epoch)) end
+      discoveryEpoch = epoch
+    end
+    discoverySerial = discoverySerial + 1
+    local id = discoveryEpoch .. "/" .. discoverySerial
+    stationsRequested[pid] = { snapshot = stationSnapshot, id = id }
+    send(pid, "cnr_requestStations", { map = game.mapName, requestId = id })
   end
 
   local function plannedRunner(players, peek)
@@ -661,13 +764,15 @@ function M.new(ctx)
     local current = self.current
     local practice = command == "test"
     if current:isActive() and (practice or not current.test) then return reject(replyTo, "A round is already running") end
-    if ctx.settings:get("carMode") == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
+    local carMode = request.practiceConfig and request.practiceConfig.carMode or ctx.settings:get("carMode")
+    if carMode == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
     local players = roster:players()
     if practice then
       local aiOnly = roster:sittingOut(pid)
       local role = request.text
       if not aiOnly and role ~= "runner" and role ~= "cop" then return reject(replyTo, "Pick practice as runner or as cop") end
-      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players }
+      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players,
+        practiceConfig = request.practiceConfig }
     end
     local participants = roster:playingList(players)
     if #participants == 0 then return reject(replyTo, "Everyone is sitting out") end
@@ -704,6 +809,7 @@ function M.new(ctx)
   end
 
   function game:start(prepared, snapshot, startedAt)
+    snapshot = prepared.practiceConfig or snapshot
     local pid, runnerId = prepared.issuer, prepared.runnerId
     if not prepared.solo then self:requestStations(pid) end
     cars:clearRound()
@@ -784,8 +890,32 @@ function M.new(ctx)
     answer(replacement and "New build: " .. build.label(replacement) or "Build reset")
   end
 
-  local function startCommand(pid, cmd)
-    ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest })
+  local acceptedPracticeRequests = {}
+  local function startCommand(pid, cmd, msg)
+    local practiceConfig
+    if msg.practiceSettings ~= nil then return refuse(pid, "Client Practice settings are unsupported") end
+    if msg.practiceFixture ~= nil then
+      if msg.practiceFixture ~= "crash-expiry" or cmd.name ~= "test" or cmd.rest ~= "runner" or not msg.practiceRequest then
+        return refuse(pid, "Unknown Practice fixture")
+      end
+      practiceConfig = ctx.settings:snapshot()
+      local fixture = {
+        roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
+        crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
+        copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0,
+      }
+      for key,value in pairs(fixture) do practiceConfig[key] = value end
+    end
+    local request = msg.practiceRequest
+    if cmd.name == "test" and request and acceptedPracticeRequests[request] then
+      return refuse(pid, "Practice request already used")
+    end
+    local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest, practiceConfig = practiceConfig })
+    if started and cmd.name == "test" then
+      game.current.practiceRequest = request
+      if request then acceptedPracticeRequests[request] = true end
+      if practiceConfig then game.crashFixtureTick = 0; game:pushRules(pid) end
+    end
   end
 
   local gameCommands = { start = startCommand, test = startCommand }
@@ -800,12 +930,20 @@ function M.new(ctx)
     return { online = online, practice = practice, active = current:isActive() and not current.test or false }
   end
 
-  function gameCommands.go(pid)
-    game:applyEffects(game.current:go(now(), pid))
+  local function matchesPracticeRequest(current, pid, request)
+    return request == nil or (current:isActive() and current.test and current.issuerId == pid
+      and current.practiceRequest == request)
   end
 
-  function gameCommands.stop(pid)
+  function gameCommands.go(pid, _, msg)
     local current = game.current
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
+    game:applyEffects(current:go(now(), pid))
+  end
+
+  function gameCommands.stop(pid, _, msg)
+    local current = game.current
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
     local wasActive = current:isActive()
     game:applyEffects(current:stop(now(), pid))
     if not wasActive then send(-1, "cnr_roundEnd", { reason = "cancelled" }) end
@@ -859,7 +997,9 @@ function M.new(ctx)
   function game:panelAction(pid, action, msg)
     if action == "command" then
       local cmd = parseText(msg.text)
-      gameCommands[cmd.name](pid, cmd)
+      local request = msg.practiceRequest
+      if request ~= nil and (type(request) ~= "string" or #request > 256) then return end
+      gameCommands[cmd.name](pid, cmd, msg)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)
@@ -1144,7 +1284,12 @@ function M.new(ctx)
     if not integer(vid) or vid < 0 or not game:roundCarActive() or current.players[pid] == nil then return end
     local owned = cars:vehicles(pid)
     if not owned[vid] or (pid == current.issuerId and game:aiSlotForVid(vid)) then return end
-    if cars:confirm(pid, vid) then current:forgetVehicleSight(pid) end
+    local previous = cars:activeVid(pid)
+    if cars:confirm(pid, vid) then
+      current:vehicleChanged(pid)
+    elseif previous ~= vid then
+      current:forgetCrashSamples(pid)
+    end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
     local rebuildId = tonumber(decoded.rebuild)
@@ -1222,7 +1367,7 @@ function M.new(ctx)
       if not car or car.instance ~= d.instance then return end
       local owned = cars:vehicles(pid)
       if owned[car.vid] then current:aiSightReport(now(), pid, d.aiId, d.seen) end
-    elseif cars:confirmedVid(pid) then
+    elseif cars:confirmedVid(pid) and d.runnerInstance == cars:instance(current.runnerId) then
       current:sightReport(now(), pid, d.seen)
     end
   end
@@ -1237,17 +1382,15 @@ function M.new(ctx)
     local decoded = decodePacket(data)
     if not decoded or decoded.map ~= game.mapName or #game.stations > 0 then return end
     if type(decoded.stations) ~= "table" then return end
-    for _, s in ipairs(decoded.stations) do
-      local v = vec.toVec(s)
-      if v then
-        v.r = tonumber(s.r) or 0
-        game.stations[#game.stations + 1] = v
-      end
-    end
-    if #game.stations > 0 then
-      game:saveStations(game.stations)
-      log(string.format("%d gas stations detected for %s", #game.stations, game.mapName))
-    end
+    local requested = stationsRequested[pid]
+    if not requested or decoded.requestId ~= requested.id or requested.snapshot ~= stationSnapshot then return end
+    local detected = stationPositions(decoded.stations)
+    if #detected == 0 then return end
+    local baseline = stationSnapshot
+    local saved = game:saveStations(detected)
+    if not saved and stationSnapshot ~= baseline then return end
+    game.stations = detected
+    log(string.format("%d gas stations detected for %s", #detected, game.mapName))
   end
 
   function game:clientEvent(name, pid, data)
@@ -1256,6 +1399,7 @@ function M.new(ctx)
 
   function game:tick(tickAt)
     local current = self.current
+    if self.crashFixtureTick then self.crashFixtureTick = self.crashFixtureTick + 1 end
     game:dispatchAISetup()
     if game.pendingAISetup and tickAt >= game.pendingAISetup.deadline then
       local pid = game.pendingAISetup.pid
@@ -1270,7 +1414,22 @@ function M.new(ctx)
     local runner = positions[current.runnerId]
     local startPos = current.startGrid and current.startGrid[1] and current.startGrid[1].pos
     ctx.conditions:tickLightning(current.sky, runner and runner.pos, startPos, current.test and current.issuerId or -1)
-    game:applyEffects(current:tick(tickAt, positions, game.stations, ctx.traffic:cars()))
+    -- Round:tick clears the round on expiry. Remember whether the previous
+    -- detector sample was the release, then log the same positions tick used.
+    local afterRelease = self.crashFixtureTick and current.releasedAt and current.lastTickAt == current.releasedAt
+    local effects = current:tick(tickAt, positions, game.stations, ctx.traffic:cars())
+    if self.crashFixtureTick then
+      local phase = afterRelease and "first post-release"
+      for _, effect in ipairs(effects) do
+        if effect.kind == "release" then phase = "release"; break end
+      end
+      if phase then
+        local cop = positions[round.AI_FIRST]
+        local speed = cop and string.format("%.1f km/h", vec.speedKmh(cop.vel)) or "missing"
+        log(string.format("Crash fixture sample: %s tick=%d AI cop 1 speed=%s", phase, self.crashFixtureTick, speed))
+      end
+    end
+    game:applyEffects(effects)
   end
 
   return game

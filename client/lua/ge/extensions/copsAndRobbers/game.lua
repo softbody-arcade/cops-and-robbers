@@ -30,8 +30,11 @@ function M.compass(from, to)
   return COMPASS[math.floor((angle + 22.5) / 45) % 8 + 1]
 end
 
-function M.clearRoute()
-  if core_groundMarkers then pcall(core_groundMarkers.setPath, nil) end
+function M.directionTo(target, label)
+  local vehicle = M.ownVehicle()
+  local here = vehicle and vehicle:getPosition()
+  if not here then return nil end
+  return { before = label, meters = math.floor(here:distance(target) + 0.5), after = M.compass(here, target) }
 end
 
 function M.carName(model)

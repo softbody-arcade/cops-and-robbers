@@ -182,20 +182,20 @@ Both fixtures serialize `isEnabled=false`. Read the live object's enabled state 
 
 | Sender on `cnr_sight` | Payload | Server checks |
 |---|---|---|
-| Participating human cop | `{seen=true\|false}` | Derive the cop from the event sender. Ordinary `Round:sightReport` accepts rostered human cops during the chase. |
+| Participating human cop | `{seen=true\|false}` with `runnerInstance` for a replacement human runner car | Match the runner instance to the server registration. Derive the cop from the event sender. Ordinary `Round:sightReport` accepts rostered human cops during the chase. |
 | Practice issuer on behalf of one spawned AI cop | `{aiId=<slot>,instance=<spawn serial>,seen=true\|false}` | Running Practice, exact issuer, positive sight setting, integer rostered AI cop ID (−10 or lower) and live registered vehicle with the same instance serial. Resolve the cop through `carFor(slot)` and its issuer-owned server vehicle ID. |
 
 Require an actual boolean in both forms. Reject a malformed optional AI ID outright. A Practice issuer who drives the runner or receives `cnr_spectate` to watch an AI-only round gets the maximum in their targeted `cnr_setupAI`. This lets that client sample its AI cops. A regular spectator or bystander receives no such authority.
 
 ### Change reports, grace and stale reports
 
-Each observer samples at 4 Hz, sends on a change and sends a keepalive every 5 s. A missing previously reporting car or target produces a false observation. Each human and AI slot keeps its own last report and send time. The client observes camera angle, weather and cover locally. Only the sight result and, for AI, the slot and instance go into the report.
+Each observer samples at 4 Hz, sends on a change and sends a keepalive every 5 s. A missing previously reporting car or target produces a false observation. Each human and AI slot keeps its own last report and send time. The client observes camera angle, weather and cover locally. When a confirmed human runner car is replaced, the server publishes a new numeric instance under its `pid-vid` key in `cnr_roundCars.instances`, even when the vehicle ID is reused. Human cops echo that instance in `cnr_sight.runnerInstance` on changes and keepalives. A report without the field still works for the original car. After replacement the server requires the matching instance.
 
 The server applies the existing 3D distance bound of host maximum + 50 m to each observer, including one in grace. At the default maximum, an observer at 451 m cannot contribute. A false report after true starts that observer's configured grace (default 1.5 s). Reacquisition clears the pending loss. If true reports simply stop arriving, the last true goes stale after 11 s. Using the same checks for AI and human cops preserves the team and individual accounting in the chase example.
 
 ### Replacing a Practice vehicle
 
-Assign each locally spawned AI vehicle a new, monotonically increasing instance number within the connection. Include it in the existing issuer-only vehicle registration and in every sight report for that cop. Reset report state at round boundaries and on replacement.
+Assign each locally spawned AI vehicle a new, monotonically increasing instance number within the connection. When the server sends `cnr_setupAI`, it includes the highest AI instance already accepted on the issuer's connection as the optional `instanceFloor`. The client issues instances above both this floor and its own last issued instance, including after a Lua reload. Include the instance in the existing issuer-only vehicle registration and in every sight report for that cop. Reset report state at round boundaries and on replacement.
 
 A repeated registration of the same live instance preserves its sight. Deletion by its owner, reassignment of the vehicle ID, slot remap and round teardown clear the affected slot's seen, lost-at and freshness entries. If a new car reuses the same vehicle ID a moment later, require a fresh report from the new instance. A delayed true report for the old instance cannot restore its sight or grace. Replacing the Practice AI **runner** invalidates all observers' sight of the old target. The server credits AI observations to the individual slot and the existing Practice exclusion keeps those rounds out of the production leaderboard.
 

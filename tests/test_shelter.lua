@@ -1,6 +1,21 @@
 local roof = require("arcade/roof")
 local shelter = require("copsAndRobbers/shelter")
 
+test("shelter resolves the current roof service for each call", function()
+  local savedArcade = arcade
+  arcade = { conditions = { roof = { new = function() return { covered = true } end } } }
+  local ok, err = pcall(function()
+    local state = shelter.new()
+    arcade.conditions.roof = { step = roof.step }
+    assertEq(state.covered, true)
+    assertEq(shelter.step(state, false), false)
+    assertEq(shelter.step(state, false), true)
+    assertEq(state.covered, false)
+  end)
+  arcade = savedArcade
+  if not ok then error(err, 0) end
+end)
+
 local function v(x, y, z) return { x = x, y = y, z = z } end
 _G.vec3 = _G.vec3 or v
 

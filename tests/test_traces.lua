@@ -31,13 +31,16 @@ test("trace runs replace only standalone version tokens", function()
     env.events.probe = "traceProbe"
     function traceProbe()
       MP.TriggerClientEvent(1, "cnr_probe", encode({ v = CNR_VERSION, name = "x" .. CNR_VERSION }))
-      print("." .. CNR_VERSION, CNR_VERSION .. ".", CNR_VERSION .. "x")
+      print("Filter " .. CNR_VERSION .. ".*")
+      print("." .. CNR_VERSION, CNR_VERSION .. ".1", CNR_VERSION .. "x", "Version " .. CNR_VERSION .. ".")
     end
     env.call("probe")
   end })
   local expected = '0.000 1 cnr_probe {"name":"x' .. CNR_VERSION .. '","v":"<version>"}'
   assert(trace:find(expected .. "\n", 1, true), expected)
-  for _, token in ipairs({ "." .. CNR_VERSION, CNR_VERSION .. ".", CNR_VERSION .. "x" }) do
+  assert(trace:find("Version <version>.\n", 1, true), trace)
+  assert(trace:find("Filter " .. CNR_VERSION .. ".*\n", 1, true), trace)
+  for _, token in ipairs({ "." .. CNR_VERSION, CNR_VERSION .. ".1", CNR_VERSION .. "x" }) do
     assert(trace:find(token, 1, true), token)
   end
 end)
@@ -76,6 +79,47 @@ test("trace records vehicle removal, chat, timer operations and file writes", fu
     assertEq(entry.text, line)
   end
   assertEq(exists, true)
+end)
+
+test("trace distinguishes staged writes, ordinary renames and failed moves", function()
+  local env = boot({ renameFails = true, files = {
+    ["empty.tmp"] = "", ["raw.tmp"] = "not json", ["unreadable.tmp"] = "hidden",
+    ["blocked.tmp"] = "blocked", ["leaderboard.json"] = "{bad",
+  } })
+  local dir = env.dir
+  FS.CreateDirectory(dir .. "blocked")
+  local before = #env.stream
+  local empty = FS.Rename(dir .. "empty.tmp", dir .. "empty")
+  local raw = FS.Rename(dir .. "raw.tmp", dir .. "raw")
+  local moved = FS.Rename(dir .. "raw", dir .. "raw.aside")
+  local open = io.open
+  io.open = function(path, mode)
+    if path == dir .. "unreadable.tmp" then return nil, "denied" end
+    return open(path, mode)
+  end
+  local unreadable = FS.Rename(dir .. "unreadable.tmp", dir .. "unreadable")
+  io.open = open
+  local blocked = FS.Rename(dir .. "blocked.tmp", dir .. "blocked")
+  local missing = FS.Rename(dir .. "missing.tmp", dir .. "missing")
+  local denied, reason = FS.Rename(dir .. "leaderboard.json", dir .. "leaderboard.aside")
+  env.cleanup()
+
+  assertEq(empty, true)
+  assertEq(raw, true)
+  assertEq(moved, true)
+  assertEq(unreadable, true)
+  assertEq(blocked, false)
+  assertEq(missing, false)
+  assertEq(denied, false)
+  assertEq(reason, "denied")
+  local expected = {
+    "0.000 fs write " .. dir .. "empty ",
+    "0.000 fs write " .. dir .. "raw not json",
+    "0.000 fs rename " .. dir .. "raw " .. dir .. "raw.aside",
+    "0.000 fs rename " .. dir .. "unreadable.tmp " .. dir .. "unreadable",
+  }
+  assertEq(#env.stream - before, #expected, "successful operations")
+  for i, line in ipairs(expected) do assertEq(env.stream[before + i].text, line) end
 end)
 
 test("trace lines use ten significant digits for numbers", function()

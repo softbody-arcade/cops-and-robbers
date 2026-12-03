@@ -19,15 +19,11 @@
   - `make package` builds the client ZIP, server payload, tarball and checksums.
   - `docs/DEVELOPMENT.md` lists the prerequisites (`make doctor` checks them). `docs/DEPENDENCIES.md` locates upstream APIs and compatibility checks.
 - **CI** runs `test`, `luajit`, `vuecheck`, `privacy` and `package`; these are the required checks.
-- **Staging on the local test server (maintainer-only).**
-  - **The maintainer's own branches:**
-    1. Extract `git archive <reviewed-sha>` into a disposable directory and work from that snapshot.
-    2. Set `test_server=<repo>/.testserver`.
-    3. If it has an installed config, first run `cp "$test_server/Resources/Server/CopsAndRobbers/config.json" server/CopsAndRobbers/config.json` in the snapshot.
-    4. Run `make install-local TESTSERVER="$test_server"`.
+- **Staging on the local test server (maintainer-only).** Run every staging command from the maintainer's checkout of `develop`, never a branch worktree: the target runs that checkout's `Makefile` and `scripts/server`.
+  - **The maintainer's own branches:** run `make start-test SHA=<reviewed-sha>`, with the full 40-character commit ID.
   - **A contributor's PR:** staging it runs its Makefile, packaging and server Lua under the maintainer's account, and no recipe on that account makes this safe. Agents never stage a contributor's PR. Until an isolated test server exists (#40), the maintainer decides per PR, after reviewing the whole diff, whether to playtest it and how.
-  - **`develop` itself:** to test several merged tickets together, follow the same steps with `git archive origin/develop` (after `git fetch`). Their PRs are merged, so record the session as an `In-game check` issue that lists the tickets and checks (`board new in-game-check <priority> "<title>" --body-file F`, then `board move <n> playtest`), and report it with `board result <n> pass|fail`; skip `--staged`.
-  - After installing, restart the local BeamMP server. When staging a single PR, record its head SHA from the maintainer's checkout of `develop` (not the snapshot) with `scripts/board move <n> playtest --staged <sha>`. The maintainer handles game and launcher restarts.
+  - **`develop` itself:** to test several merged tickets together, run `make start-test`. Their PRs are merged, so record the session as an `In-game check` issue that lists the tickets and checks (`board new in-game-check <priority> "<title>" --body-file F`, then `board move <n> playtest`), and report it with `board result <n> pass|fail`; skip `--staged`.
+  - When staging a single PR, record its head SHA from the maintainer's checkout of `develop` with `scripts/board move <n> playtest --staged <sha>`. The maintainer handles game and launcher restarts.
 - **Engine probes (maintainer-only).**
   - Use a temporary GE extension in the game's user folder (`current/lua/ge/extensions/`), and read its tagged output in `current/beamng.log`.
   - Give the maintainer one comment-free GE console line, with statements separated by `;`.

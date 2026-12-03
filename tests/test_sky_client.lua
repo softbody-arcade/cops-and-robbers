@@ -1,7 +1,11 @@
 dofile("tests/env_stubs.lua")
+local modules = { "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }
+local savedModules = {}
+for _, name in ipairs(modules) do savedModules[name] = package.loaded[name] end
+
 local function load(opts)
   local fake = fakeEnvironment(opts)
-  for _, n in ipairs({ "arcade/sky", "arcade/rain", "arcade/surfaces", "arcade/wind", "arcade/roof" }) do package.loaded[n] = nil end
+  for _, name in ipairs(modules) do package.loaded[name] = nil end
   return require("arcade/sky"), fake
 end
 local RAIN_NIGHT = { time = "night", weather = "rain", driving = true, windDir = 90, windSeed = 7 }
@@ -663,6 +667,26 @@ test("dropping a locked sky during the restore blend finishes it before relockin
   assertEq(fake.locked, true)
 end)
 
+test("a failed locked restore during drop cannot carry sky state to the next map", function()
+  local sky, oldMap = load({ locked = true })
+  oldMap.state.cloudCover = 0.05
+  sky.apply(RAIN_NIGHT); sky.update(4); sky.restore()
+  assertEq(sky.busy(), true)
+
+  local failure = "environment disappeared during drop"
+  core_environment.setState = function() error(failure, 0) end
+  local ok, err = pcall(sky.drop)
+  assertEq(ok, false)
+  assertEq(err, failure)
+  assertEq(sky.busy(), false)
+
+  local newMap = fakeEnvironment()
+  newMap.state.cloudCover = 0.6
+  sky.apply(RAIN_NIGHT); sky.update(4); sky.restore(true)
+  assertEq(newMap.state.cloudCover, 0.6)
+  assertEq(newMap.locked, false)
+end)
+
 test("drop removes rain and sound at once and cancels the lock timer", function()
   local sky, fake = load()
   sky.apply(RAIN_NIGHT); sky.update(1)
@@ -1240,3 +1264,5 @@ test("sky stays busy until the restore blend re-locks the environment", function
   assertEq(fake.locked, true)
   assertEq(sky.busy(), false)
 end)
+
+for _, name in ipairs(modules) do package.loaded[name] = savedModules[name] end

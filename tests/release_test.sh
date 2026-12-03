@@ -263,6 +263,28 @@ shared_module_matches() {
 }
 check "the client zip holds the shared strikeSchedule module as a regular file" 'shared_module_matches arcade/strikeSchedule.lua arcade/strikeSchedule.lua'
 check "the client zip holds the shared groundingWeather module as a regular file" 'shared_module_matches copsAndRobbers/groundingWeather.lua cnr/groundingWeather.lua'
+package_clean() {
+  local zip_list tar_list
+  zip_list=$(unzip -Z1 "$1/CopsAndRobbers.zip") || return 1
+  tar_list=$(tar -tzf "$1/CopsAndRobbers-server.tar.gz") || return 1
+  ! grep -Eiq "probe|playtest" <<< "$zip_list" && ! grep -Eiq "probe|playtest" <<< "$tar_list"
+}
+check "release packages exclude probes and playtest paths" 'package_clean "$pkg/dist/release"'
+mkdir -p "$tmp/tainted/many" "$tmp/tainted/release"
+for ((i=0; i<20000; i++)); do : > "$tmp/tainted/many/$i"; done
+(cd "$tmp/tainted" && find many -type f > "$tmp/many-files")
+for path in probes/check arcadePlaytest.lua arcadePlaytest/runner.lua ui/modules/apps/ArcadePlaytest/app.json; do
+  mkdir -p "$tmp/tainted/$(dirname "$path")"
+  printf probe > "$tmp/tainted/$path"
+  cp "$pkg/dist/release/CopsAndRobbers-server.tar.gz" "$tmp/tainted/release/"
+  rm -f "$tmp/tainted/release/CopsAndRobbers.zip"
+  (cd "$tmp/tainted" && { printf '%s\n' "$path"; cat "$tmp/many-files"; } | zip -q release/CopsAndRobbers.zip -@)
+  check "the release guard rejects $path in the client zip" '! package_clean "$tmp/tainted/release"'
+  cp "$pkg/dist/release/CopsAndRobbers.zip" "$tmp/tainted/release/"
+  (cd "$tmp/tainted" && { printf '%s\n' "$path"; cat "$tmp/many-files"; } | tar -cf server.tar -T -)
+  gzip -c "$tmp/tainted/server.tar" > "$tmp/tainted/release/CopsAndRobbers-server.tar.gz"
+  check "the release guard rejects $path in the server tarball" '! package_clean "$tmp/tainted/release"'
+done
 umask_pkg="$tmp/package-umask"
 mkdir -p "$umask_pkg"
 (umask 077 && cp -r "$ROOT/Makefile" "$ROOT/client" "$ROOT/server" "$umask_pkg/" && chmod -R go-rwx "$umask_pkg" && make -s -C "$umask_pkg" package >/dev/null)

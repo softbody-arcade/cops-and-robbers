@@ -10,11 +10,13 @@ function roster.new()
     if existingGroup and existingGroup ~= group then
       error(string.format("per-player table %s belongs to group %s, requested %s", name, existingGroup, group), 2)
     end
+    local entriesByName = groups[group]
+    if not entriesByName then error("unknown per-player group " .. tostring(group), 2) end
     if not existingGroup then
-      groups[group][name] = {}
+      entriesByName[name] = {}
       groupByName[name] = group
     end
-    return groups[group][name]
+    return entriesByName[name]
   end
 
   function r:clear(name)

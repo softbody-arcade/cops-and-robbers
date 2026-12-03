@@ -8,21 +8,47 @@ function playerColors.new(path, r, m)
   local entries = {}
   local basename = path:match("[^/\\]+$")
 
-  local function save(pid, hex)
-    local updated = {}
-    for key, value in pairs(entries) do updated[key] = value end
+  local function readColors()
+    local bytes, err, code = store.read(path)
+    if not bytes then return {}, false, false, code ~= 2 and err or nil end
+    local decoded = not bytes:find("\0", 1, true) and store.decodeBytes(bytes)
+    if not decoded then return {}, bytes, true end
+    return colors.load(decoded), bytes, false
+  end
+
+  local function persist(pid, hex)
+    local pending = store.pendingConditional(path)
+    if pending then return nil, pending end
+    local updated, expected, broken, err = readColors()
+    if err then return nil, err end
+    for key in pairs(updated) do
+      if not key:match("^beammp:") and not key:match("^name:") then updated[key] = nil end
+    end
     updated[r:key(pid)] = hex
-    local ok, err = store.writeJson(path, updated)
-    if not ok then
-      m.log("could not save " .. basename .. ": " .. tostring(err))
+    local function archive(source)
+      local name, archiveErr = store.archiveCorrupt(path, source, expected, os.time())
+      if not name then return nil, archiveErr end
+      m.log("kept a copy of colour data as " .. name)
+      return true
+    end
+    local saved, saveErr, published = store.writeJson(path, updated, expected, broken and archive)
+    if not saved and not published then return nil, saveErr end
+    return updated, saveErr
+  end
+
+  local function save(pid, hex)
+    local called, updated, err = pcall(persist, pid, hex)
+    if not called or not updated then
+      m.log("could not save " .. basename .. ": " .. tostring(err or updated))
       return false, "Could not save " .. basename
     end
     entries = updated
+    if err then m.log("saved " .. basename .. " with a cleanup warning: " .. err) end
     return true
   end
 
   function c:load()
-    entries = colors.load((store.decode(path)))
+    entries = readColors()
   end
 
   function c:get(pid)

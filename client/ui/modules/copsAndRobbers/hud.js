@@ -10,7 +10,7 @@ export function useCnrHud(app) {
   let lastReportAt = 0
 
   function ui(msg) {
-    api.engineLua(`if copsAndRobbers then copsAndRobbers.ui(${api.serializeToLua(msg)}) end`)
+    api.engineLua(`if arcade then arcade.ui(${api.serializeToLua(msg)}) end`)
   }
 
   function report(where, err) {

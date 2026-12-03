@@ -1,4 +1,9 @@
 local M = {}
+local world, swept
+
+function M.setWorld(service)
+  world, swept = service, false
+end
 
 M.NAME = "cnr_heli_sound"
 M.FILE = "/art/sound/cnr/heli_rotor.ogg"
@@ -40,17 +45,23 @@ local function usable(p)
 end
 
 local function remove()
-  local obj = scenetree.findObject(M.NAME)
-  if obj then obj:delete() end
+  if not world then return end
+  local gone, err = world.removeObject(M.NAME)
+  if not gone then error(err or "rotor sound could not be removed", 0) end
+  swept = true
 end
 
-local function removeLeftover(s)
+local function tryRemove(s)
   local ok, err = pcall(remove)
-  s.cleanupPending = not ok
   if not ok and not s.failed and not s.cleanupLogged then
     s.cleanupLogged = true
     log("E", "cnr_heli", "helicopter sound cleanup failed: " .. tostring(err))
   end
+  return ok
+end
+
+local function removeLeftover(s)
+  s.cleanupPending = not tryRemove(s)
 end
 
 local function leftover(s, clock)
@@ -60,23 +71,18 @@ local function leftover(s, clock)
   removeLeftover(s)
 end
 
+local function sweepStale(s, clock)
+  local at = s.leftoverAt
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
+  s.leftoverAt = clock
+  return tryRemove(s)
+end
+
 local function create(p)
-  local obj = createObject("SFXEmitter")
-  if Sim and Sim.upcast then obj = Sim.upcast(obj) end
-  local ok, err = pcall(function()
-    for _, f in ipairs(FIELDS) do obj:setField(f[1], 0, f[2]) end
-    obj.canSave = false
-    obj:registerObject(M.NAME)
-  end)
-  if not ok then
-    pcall(function() obj:delete() end)
-    error(err, 0)
-  end
-  if not scenetree.findObject(M.NAME) then
-    obj:delete()
-    error("rotor sound did not register", 0)
-  end
-  scenetree.MissionGroup:addObject(obj)
+  local obj, err = world.createObject("SFXEmitter", M.NAME, function(emitter)
+    for _, f in ipairs(FIELDS) do emitter:setField(f[1], 0, f[2]) end
+  end, { upcast = true, checkMessage = "rotor sound did not register" })
+  if not obj then error(err, 0) end
   obj:setPosition(p)
   obj:play()
   return obj
@@ -141,7 +147,12 @@ local function step(s, pos, level, clock, dt, camPos, castRay)
     return
   end
   local p = s.lastPos
-  local obj = scenetree.findObject(M.NAME)
+  local obj
+  if swept then
+    obj = scenetree.findObject(M.NAME)
+  elseif not sweepStale(s, clock) then
+    return
+  end
   if obj then
     obj:setPosition(p)
   elseif wanted then
@@ -159,13 +170,14 @@ local function step(s, pos, level, clock, dt, camPos, castRay)
   ease(s, target, dt)
   writeVolume(s, obj, target)
   if not wanted and s.vol <= 0 then
-    obj:delete()
+    remove()
     s.vol, s.written, s.muffle, s.blocked, s.rayAt = 0, nil, 1, false, nil
     s.leftoverAt = clock
   end
 end
 
 function M.tick(s, pos, level, clock, camPos, castRay)
+  if not world then return end
   clock = clock or 0
   local dt = s.clock and math.min(M.MAX_STEP, math.max(0, clock - s.clock)) or 0
   s.clock = clock

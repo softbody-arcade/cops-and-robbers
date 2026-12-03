@@ -1,0 +1,260 @@
+extensions.hook "onFilesChanged" {[1.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.json",["type"]="added"},[2.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.vue",["type"]="added"},[3.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.json",["type"]="added"},[4.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.vue",["type"]="added"},[5.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.json",["type"]="added"},[6.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.vue",["type"]="added"},[7.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.json",["type"]="added"},[8.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.vue",["type"]="added"},[9.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.json",["type"]="added"},[10.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.vue",["type"]="added"}}
+FS:directoryCreate "/temp/cnr"
+writeFile "/temp/cnr/pigeon_heli_127.dae" "<COLLADA>\n<material id=\"pigeon-material\" name=\"pigeon\"></material>\n\n<node id=\"pigeon_box\" name=\"pigeon_box\"></node>\n</COLLADA>\n"
+FS:removeFile "/temp/cnr/pigeon_heli_1.dae"
+FS:removeFile "/temp/temp/cnr/pigeon_heli_1.cdae"
+createObject "TSStatic"
+call "TSStatic#1" "setField" "shapeName" 0.0000 "/temp/cnr/pigeon_heli_127.dae"
+call "TSStatic#1" "setField" "collisionType" 0.0000 "None"
+call "TSStatic#1" "setField" "decalType" 0.0000 "None"
+field "TSStatic#1" "canSave" false
+call "TSStatic#1" "registerObject" "cnr_heli_van_warm"
+call "cnr_heli_van_warm" "delete"
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" true
+replace "freeroam_bigMapMode.teleportToPoi"
+replace "resetGameplay"
+replace "spawn.teleportToLastRoad"
+core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
+core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" true
+core_input_actionFilter.setGroup "cnr_lightbar" {[1.0000]="toggle_lightbar_signal",[2.0000]="toggleLightbarMode"}
+core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false
+replace "core_vehicle_partmgmt.setNewParts"
+replace "core_vehicle_partmgmt.setConfig"
+replace "core_vehicle_partmgmt.setConfigOfVehicle"
+replace "core_vehicle_partmgmt.setPartsConfig"
+replace "core_vehicle_partmgmt.setPartsTreeConfig"
+replace "core_vehicle_partmgmt.resetConfig"
+replace "core_vehicle_partmgmt.reset"
+replace "core_vehicle_partmgmt.loadLocal"
+replace "core_vehicle_partmgmt.setConfigVars"
+replace "core_vehicle_partmgmt.setConfigPaints"
+replace "core_vehicle_colors.setVehicleColor"
+replace "core_vehicle_colors.setVehiclePaint"
+core_vehicles.replaceVehicle "pickup" {["config"]="vehicles/pickup/base.pc",["rot"]={["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}}
+core_environment.enableChanges true
+core_environment.setState nil
+core_environment.setState {["cloudCover"]=0.4000,["fogDensity"]=0.4000,["groundWind"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["play"]=false,["temperatureCurveOverrideC"]=false,["time"]=0.5000,["windSpeed"]=0.1000} 3.0000
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+spawn.safeTeleport "car#1" {["x"]=0.0000,["y"]=122.2222,["z"]=0.0000} {["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}
+veh:queueLuaCommand "car#1" "local m = {[\"controller\"]={[\"escMode\"]=\"off\"}} if m.controller and controller.setState then controller.setState(m.controller) end if m.powertrain and powertrain and powertrain.setState then powertrain.setState(m.powertrain) end"
+TriggerServerEvent "cnr_myVehicle" {["vid"]=100.0000}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+veh:queueLuaCommand "car#1" "if (electrics.values.lights_state or 0) == 0 then electrics.setLightsState(1) end"
+hideNametag "2-0" true
+hideNametag "2-0" true
+replace "ui_apps_minimap_vehicles.drawOtherVehicles"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Night · Clear",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Night · Clear",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+gameplay_traffic.removeTraffic 100.0000
+veh:setDynDataFieldbyName "car#1" "isTraffic" 0.0000 ""
+gameplay_traffic.deleteVehicles
+gameplay_traffic.setTrafficVars {["activeAmount"]=2.0000,["aiMode"]="traffic",["enableRandomEvents"]=false}
+gameplay_traffic.spawnTraffic 2.0000 {[1.0000]={["config"]="d15_4wd_A",["model"]="pickup"},[2.0000]={["config"]="d15_4wd_A",["model"]="pickup"}}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#3" "electrics.setLightsState(1)"
+TriggerServerEvent "cnr_trafficCars" {["vids"]={[1.0000]=201.0000,[2.0000]=202.0000}}
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Night · Clear",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["car"]="Gavril Pickup · Night · Clear",["kind"]="role",["role"]="cop",["title"]="YOU'RE A COP"},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["prep"]={["waiting"]="Waiting for the host to press GO"},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+core_environment.enableChanges true
+core_environment.setState {["cloudCover"]=0.4000,["fogDensity"]=0.4000,["groundWind"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["play"]=false,["temperatureCurveOverrideC"]=false,["time"]=0.5000,["windSpeed"]=0.1000}
+core_environment.enableChanges false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" true
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#3" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=3.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "local s = {controller = controller.getState and controller.getState() or nil, powertrain = powertrain and powertrain.getState and powertrain.getState() or nil} obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ', ' .. obj:getId() .. ', 1) end')"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=2.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}},[2.0000]={["appName"]="copsAndRobbersAnnouncements",["placement"]={["bottom"]="",["height"]="12em",["left"]="50%",["right"]="",["top"]="10em",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#3" "electrics.setLightsState(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=2.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=1.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#3" "electrics.setLightsState(1)"
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=1.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#2" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 1 })) .. ', ' .. obj:getID() .. ') end') end"
+veh:queueLuaCommand "car#2" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 1 })) .. ', ' .. obj:getID() .. ') end') end"
+veh:queueLuaCommand "car#3" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 1 })) .. ', ' .. obj:getID() .. ') end') end"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#2" "controller.setFreeze(0)"
+veh:queueLuaCommand "car#3" "controller.setFreeze(0)"
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=5.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "local s = {controller = controller.getState and controller.getState() or nil, powertrain = powertrain and powertrain.getState and powertrain.getState() or nil} obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ', ' .. obj:getId() .. ', 1) end')"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=4.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=4.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=3.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=3.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=2.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=2.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "local s = {controller = controller.getState and controller.getState() or nil, powertrain = powertrain and powertrain.getState and powertrain.getState() or nil} obj:queueGameEngineLua('if arcade then arcade.vehicleModes(' .. serialize(s) .. ', ' .. obj:getId() .. ', 1) end')"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=1.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="COPS RELEASED IN",["number"]=1.0000,["tone"]="cop"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#1" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 2 })) .. ', ' .. obj:getID() .. ') end') end"
+veh:queueLuaCommand "car#2" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 2 })) .. ', ' .. obj:getID() .. ') end') end"
+veh:queueLuaCommand "car#3" "if MPElectricsVE and electrics then local e = electrics.values obj:queueGameEngineLua('if MPElectricsGE then MPElectricsGE.sendElectrics(' .. string.format('%q', jsonEncode({ lights_state = e.lights_state, lightbar = e.lightbar, cnrLightSync = 2 })) .. ', ' .. obj:getID() .. ') end') end"
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+veh:queueLuaCommand "car#1" "controller.setFreeze(0)"
+core_groundMarkers.setPath {["x"]=0.0000,["y"]=640.0000,["z"]=0.0000}
+veh:queueLuaCommand "car#1" "if not cnrOrig then cnrOrig = { s = recovery.startRecovering, t = recovery.stopRecovering, h = recovery.loadHome } end recovery.startRecovering = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"place\") end') end recovery.stopRecovering = function() end recovery.loadHome = function() obj:queueGameEngineLua('if arcade then arcade.requestReset(\"road\") end') end"
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(1)"
+hideNametag "2-0" true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="flash",["text"]="GO!"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["heli"]={["text"]="HELICOPTER IN",["time"]="0:50"},["info"]={["after"]="N",["age"]="0 s ago",["before"]="Runner seen",["dist"]="518 m"},["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:00"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="flash",["text"]="GO!"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["heli"]={["text"]="HELICOPTER IN",["time"]="0:49"},["info"]={["after"]="N",["age"]="1 s ago",["before"]="Runner seen",["dist"]="518 m"},["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:01"},["visible"]=true}
+createObject "SpotLight"
+call "SpotLight#2" "setField" "brightness" 0.0000 "160"
+call "SpotLight#2" "setField" "range" 0.0000 "120"
+call "SpotLight#2" "setField" "innerAngle" 0.0000 "8"
+call "SpotLight#2" "setField" "outerAngle" 0.0000 "16"
+call "SpotLight#2" "setField" "color" 0.0000 "0.85 0.92 1 1"
+call "SpotLight#2" "setField" "castShadows" 0.0000 "true"
+call "SpotLight#2" "setField" "flareType" 0.0000 "BNG_LightFlare_1"
+field "SpotLight#2" "canSave" false
+call "SpotLight#2" "registerObject" "cnr_heli_light"
+MissionGroup:addObject "cnr_heli_light"
+call "cnr_heli_light" "setField" "flareScale" 0.0000 "0"
+call "cnr_heli_light" "setField" "brightness" 0.0000 "0"
+call "cnr_heli_light" "setPosition" {["x"]=26.0880,["y"]=398.8635,["z"]=120.0000}
+call "cnr_heli_light" "setField" "range" 0.0000 "353"
+call "cnr_heli_light" "setField" "rotation" 0.0000 "0 0 0 1"
+createObject "SFXEmitter"
+call "SFXEmitter#3" "setField" "fileName" 0.0000 "/art/sound/cnr/heli_rotor.ogg"
+call "SFXEmitter#3" "setField" "is3D" 0.0000 "1"
+call "SFXEmitter#3" "setField" "isLooping" 0.0000 "1"
+call "SFXEmitter#3" "setField" "referenceDistance" 0.0000 "130"
+call "SFXEmitter#3" "setField" "maxDistance" 0.0000 "1500"
+call "SFXEmitter#3" "setField" "volume" 0.0000 "0"
+field "SFXEmitter#3" "canSave" false
+call "SFXEmitter#3" "registerObject" "cnr_heli_sound"
+MissionGroup:addObject "cnr_heli_sound"
+call "cnr_heli_sound" "setPosition" {["x"]=26.0880,["y"]=398.8635,["z"]=120.0000}
+call "cnr_heli_sound" "play"
+call "cnr_heli_sound" "setVolumePitchCT" 0.1000 1.0000 0.0000 0.0000
+createObject "TSStatic"
+call "TSStatic#4" "setField" "shapeName" 0.0000 "/temp/cnr/pigeon_heli_127.dae"
+call "TSStatic#4" "setField" "instanceColor" 0.0000 "0.9 0.9 0.92 1"
+call "TSStatic#4" "setField" "instanceColor1" 0.0000 "0.12 0.47 0.74 1"
+call "TSStatic#4" "setField" "instanceColor2" 0.0000 "0.12 0.47 0.74 1"
+call "TSStatic#4" "setField" "collisionType" 0.0000 "None"
+call "TSStatic#4" "setField" "decalType" 0.0000 "None"
+field "TSStatic#4" "canSave" false
+call "TSStatic#4" "registerObject" "cnr_heli_van"
+MissionGroup:addObject "cnr_heli_van"
+call "cnr_heli_van" "setScale" {["x"]=3.0000,["y"]=3.0000,["z"]=3.0000}
+call "cnr_heli_van" "setPosRot" 26.3880 398.8635 119.7000 0.0000 0.0000 0.0000 1.0000
+debugDrawer:drawSphere 27.7980 401.2635 122.5500 0.2500 {[1.0000]=255.0000,[2.0000]=40.0000,[3.0000]=30.0000,[4.0000]=235.0000} true
+debugDrawer:drawSphere 27.7980 401.2635 122.5500 1.2000 {[1.0000]=255.0000,[2.0000]=40.0000,[3.0000]=30.0000,[4.0000]=70.0000} true
+debugDrawer:drawSphere 27.7980 396.4635 122.5500 0.2500 {[1.0000]=40.0000,[2.0000]=255.0000,[3.0000]=90.0000,[4.0000]=235.0000} true
+debugDrawer:drawSphere 27.7980 396.4635 122.5500 1.2000 {[1.0000]=40.0000,[2.0000]=255.0000,[3.0000]=90.0000,[4.0000]=70.0000} true
+debugDrawer:drawSphere 20.9880 398.8635 122.7000 0.2500 {[1.0000]=255.0000,[2.0000]=245.0000,[3.0000]=230.0000,[4.0000]=235.0000} true
+debugDrawer:drawSphere 20.9880 398.8635 122.7000 1.2000 {[1.0000]=255.0000,[2.0000]=245.0000,[3.0000]=230.0000,[4.0000]=70.0000} true
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="flash",["text"]="GO!"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["heli"]={["text"]="HELICOPTER",["time"]="1:40"},["info"]={["after"]="N",["age"]="1 s ago",["before"]="Runner seen",["dist"]="518 m"},["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:01"},["visible"]=true}
+replace "activeVehiclesIterator"
+restore "activeVehiclesIterator"
+hideNametag "2-0" nil
+restore "ui_apps_minimap_vehicles.drawOtherVehicles"
+call "cnr_heli_light" "delete"
+call "cnr_heli_sound" "delete"
+call "cnr_heli_van" "delete"
+core_environment.enableChanges true
+core_environment.setState {["cloudCover"]=0.3000,["day"]=20.0000,["dayLength"]=1800.0000,["fogDensity"]=1.0000,["groundWind"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["latitude"]=37.7700,["month"]=6.0000,["play"]=true,["temperatureCurveOverrideC"]=false,["time"]=0.1000,["windSpeed"]=1.0000,["year"]=2025.0000}
+core_environment.enableChanges true
+gameplay_traffic.removeTraffic 100.0000
+veh:setDynDataFieldbyName "car#1" "isTraffic" 0.0000 ""
+gameplay_traffic.deleteVehicles
+veh:queueLuaCommand "car#1" "electrics.set_lightbar_signal(0)"
+core_groundMarkers.setPath nil
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" false
+restore "freeroam_bigMapMode.teleportToPoi"
+restore "resetGameplay"
+restore "spawn.teleportToLastRoad"
+veh:queueLuaCommand "car#1" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
+core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
+core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" false
+core_input_actionFilter.setGroup "cnr_lightbar" {[1.0000]="toggle_lightbar_signal",[2.0000]="toggleLightbarMode"}
+core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false
+restore "core_vehicle_partmgmt.setNewParts"
+restore "core_vehicle_partmgmt.setConfig"
+restore "core_vehicle_partmgmt.setConfigOfVehicle"
+restore "core_vehicle_partmgmt.setPartsConfig"
+restore "core_vehicle_partmgmt.setPartsTreeConfig"
+restore "core_vehicle_partmgmt.resetConfig"
+restore "core_vehicle_partmgmt.reset"
+restore "core_vehicle_partmgmt.loadLocal"
+restore "core_vehicle_partmgmt.setConfigVars"
+restore "core_vehicle_partmgmt.setConfigPaints"
+restore "core_vehicle_colors.setVehicleColor"
+restore "core_vehicle_colors.setVehiclePaint"
+guihooks.trigger "CnRHud" {["visible"]=false}
+ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersAnnouncements",["placement"]={["bottom"]="",["height"]="12em",["left"]="50%",["right"]="",["top"]="10em",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.saveLayout {["apps"]={},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+guihooks.trigger "CnRPanel" {}
+guihooks.trigger "CnRBoard" {}

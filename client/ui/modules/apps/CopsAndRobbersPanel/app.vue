@@ -96,7 +96,7 @@ const barRunner = computed(() => {
 const mapLabel = computed(() => {
   const m = state.value.mapName
   const info = m && typeof m === "object" ? m : { id: state.value.map, pretty: state.value.map }
-  return mapName(info, t => $translate.instant(t)) || ""
+  return mapName(info, t => $translate?.instant?.(t)) || ""
 })
 
 const { armed, confirm } = useConfirm()
@@ -158,7 +158,7 @@ function unfold() {
 }
 
 function close() {
-  api.engineLua(`if copsAndRobbers then copsAndRobbers.ui(${api.serializeToLua({ action: "toggleApp", name: "panel" })}) end`)
+  api.engineLua(`if arcade then arcade.ui(${api.serializeToLua({ action: "toggleApp", name: "panel" })}) end`)
 }
 
 watch(
