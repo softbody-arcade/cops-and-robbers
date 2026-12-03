@@ -15,6 +15,11 @@
     "expect": true
   },
   {
+    "cond": { "key": "timeOfDay", "is": "random" },
+    "values": { "timeOfDay": "noon" },
+    "expect": false
+  },
+  {
     "cond": { "key": "helicopter", "is": true },
     "values": { "helicopter": 1 },
     "expect": false

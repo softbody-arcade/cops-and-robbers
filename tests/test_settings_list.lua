@@ -72,7 +72,6 @@ test("conditions match the shared cases", function()
   for i, case in ipairs(decodeJson(read("tests/fixtures/setting_conditions.json"))) do
     assertEq(holds(case.cond, function(key) return case.values[key] end), case.expect, "case " .. i)
   end
-  assertEq(holds({ key = "timeOfDay", is = "random" }, function() return "noon" end), false)
   assertEq(holds({ key = "enabled", is = false }, function() return false end), true)
 end)
 
