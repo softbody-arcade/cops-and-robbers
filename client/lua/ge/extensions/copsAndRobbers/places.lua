@@ -53,4 +53,76 @@ function M.text(result)
   return result.place
 end
 
+local triedLevels, lastSites, areas
+
+local function clearAreaCache(sites)
+  lastSites = sites
+  areas = setmetatable({}, { __mode = "k" })
+end
+
+function M.reset()
+  triedLevels = {}
+  clearAreaCache(nil)
+end
+
+M.reset()
+
+local function polygonArea(vertices)
+  local twiceArea = 0
+  for i, vertex in ipairs(vertices) do
+    local point = vertex.pos
+    local nextPoint = vertices[i % #vertices + 1].pos
+    twiceArea = twiceArea + point.x * nextPoint.y - nextPoint.x * point.y
+  end
+  return math.abs(twiceArea) / 2
+end
+
+local function zoneName(key)
+  if type(key) ~= "string" or key == "" then return nil end
+  local translated
+  if _tr then
+    translated = _tr(key)
+  elseif translateLanguage then
+    translated = translateLanguage(key, key, true)
+  end
+  if type(translated) == "string" and translated ~= "" and translated ~= key then return translated end
+  if not key:match("^levels%..+%.zones%.") then return key end
+end
+
+local function lookup(pos)
+  if pos == nil or not gameplay_city then return nil end
+  local level = getCurrentLevelIdentifier()
+  local levelKey = level or false
+  local sites = gameplay_city.getSites()
+  if sites == nil and not triedLevels[levelKey] then
+    triedLevels[levelKey] = true
+    gameplay_city.loadSites()
+    sites = gameplay_city.getSites()
+  end
+  if not rawequal(sites, lastSites) then clearAreaCache(sites) end
+  if sites == nil then return nil end
+
+  local zones = {}
+  for _, zone in ipairs(sites:getZonesForPosition(pos)) do
+    local key = zone.name
+    local name = zoneName(key)
+    if name then
+      local priority = zone.customFields:get("priority")
+      local area = areas[zone]
+      if area == nil then
+        area = polygonArea(zone.vertices)
+        areas[zone] = area
+      end
+      zones[#zones + 1] = { key = key, name = name, priority = priority, area = area }
+    end
+  end
+  return M.pick(zones, level)
+end
+
+function M.at(pos)
+  local ok, result = pcall(lookup, pos)
+  if ok then return result end
+  return nil
+end
+
 return M
