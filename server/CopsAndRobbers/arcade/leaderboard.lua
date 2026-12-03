@@ -1,0 +1,98 @@
+local M = {}
+
+M.FORMAT = 2
+
+function M.document(decoded)
+  local runs = type(decoded) == "table" and type(decoded.runs) == "table" and decoded.runs or {}
+  return { format = M.FORMAT, runs = runs }
+end
+
+function M.append(board, run)
+  board.runs[#board.runs + 1] = run
+end
+
+function M.validShape(decoded)
+  if decoded == nil then return true end
+  return type(decoded) == "table" and decoded.format == M.FORMAT and type(decoded.runs) == "table"
+end
+
+function M.new(opts)
+  local path, store, clock = opts.path, opts.store, opts.clock
+  local log, roster, send = opts.log, opts.roster, opts.send
+  local subs = roster:perPlayer("boardSubs", "early")
+  local doc, locked = M.document()
+  local hooks
+  local service = {}
+
+  function service:attach(game)
+    hooks = game and type(game.boardSubscription) == "function" and type(game.boardView) == "function" and game or nil
+  end
+
+  function service:load()
+    local decoded, corrupt, bytes, readErr, code = store.decode(path, log)
+    locked = nil
+    if readErr and code ~= 2 then
+      locked = "the old file could not be read"
+      log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
+    elseif corrupt or bytes == "" or not M.validShape(decoded) then
+      local prefix = path .. ".corrupt-" .. clock.unixTime()
+      local aside, index = prefix, 1
+      local ok, moved, err = pcall(function()
+        while FS.Exists(aside) do
+          index = index + 1
+          aside = prefix .. "-" .. index
+        end
+        local archived, archive = store.archiveSavingBackup(path, aside)
+        if not archived then return nil, archive end
+        if archive then log("kept the previous leaderboard backup at " .. archive) end
+        return FS.Rename(path, aside)
+      end)
+      if not ok then err, moved = moved, nil end
+      if not moved then
+        locked = "the old file could not be moved aside"
+        log(string.format("leaderboard.json was unreadable but could not be moved to %s (%s): runs are not saved until the server restarts", aside, tostring(err)))
+      else
+        log(string.format("leaderboard.json was unreadable, moved to %s; starting a fresh one", aside))
+      end
+      decoded = nil
+    end
+    doc = M.document(decoded)
+  end
+
+  function service:add(run)
+    M.append(doc, run)
+    if locked then return log("leaderboard not saved: " .. locked) end
+    local ok, err = store.writeJson(path, doc)
+    if not ok then log("could not save leaderboard.json: " .. err) end
+  end
+
+  function service:document()
+    return doc
+  end
+
+  local function sendBoard(pid)
+    local ok, state = pcall(hooks.boardView, hooks, subs[pid], roster:key(pid), doc)
+    if ok then send(pid, "cnr_boardState", state) else log("board update failed: " .. tostring(state)) end
+  end
+
+  function service:push()
+    if not hooks then return end
+    for pid in pairs(subs) do sendBoard(pid) end
+  end
+
+  function service:onBoard(pid, data)
+    if not hooks then return end
+    local ok, msg = pcall(Util.JsonDecode, data)
+    if not ok or type(msg) ~= "table" then return end
+    if msg.action == "close" then
+      subs[pid] = nil
+    elseif msg.action == "open" or msg.action == "filter" or (msg.action == "more" and subs[pid]) then
+      subs[pid] = hooks:boardSubscription(subs[pid], msg)
+      sendBoard(pid)
+    end
+  end
+
+  return service
+end
+
+return M

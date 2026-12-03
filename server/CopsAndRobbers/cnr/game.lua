@@ -3,6 +3,7 @@ local parseVehicleData = require("arcade.cycle").parseVehicleData
 local parseText = require("arcade.commands").parseText
 local colors = require("arcade.colors")
 local leaderboard = require("cnr.leaderboard")
+local leaderboardStore = require("arcade.leaderboard")
 local panel = require("cnr.panel")
 local round = require("cnr.round")
 local rules = require("cnr.rules")
@@ -89,7 +90,7 @@ function M.new(ctx)
     if readErr and code ~= 2 then
       leaderboardLocked = "the old file could not be read"
       log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
-    elseif corrupt or bytes == "" or not leaderboard.validShape(decoded) then
+    elseif corrupt or bytes == "" or not leaderboardStore.validShape(decoded) then
       local prefix = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
       local aside, index = prefix, 1
       local ok, moved, err = pcall(function()
@@ -111,11 +112,11 @@ function M.new(ctx)
       end
       decoded = nil
     end
-    board = leaderboard.load(decoded)
+    board = leaderboardStore.document(decoded)
   end
 
   local function saveLeaderboard(run)
-    leaderboard.add(board, run)
+    leaderboardStore.append(board, run)
     if leaderboardLocked then return log("leaderboard not saved: " .. leaderboardLocked) end
     local ok, err = ctx.store.writeJson(leaderboardPath, board)
     if not ok then log("could not save leaderboard.json: " .. err) end
