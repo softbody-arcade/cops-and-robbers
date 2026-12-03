@@ -43,7 +43,7 @@ These come from the maintainer, recorded on the tickets.
 
 1. **Who sees the runner's name:** cops and spectators, throughout the chase. Cops see "Runner: Bob" next to the chase timer. Spectators see it as a separate label from "SPECTATING · Alice", so switching cameras keeps the runner's identity clear (#150, earlier decision).
 2. **Places come from the map's own zones**, on every map that ships named zones, not only West Coast USA (#134, 2026-12-03).
-3. **Nested zones show both names:** the smallest zone and its district, for example "near Apex Fuel, East Belasco" (#134, 2026-12-03).
+3. **Nested zones show both names:** the specific place and its district, for example "near Apex Fuel, East Belasco" (#134, 2026-12-03). The spec ranks the zones by the map's own zone priority, not by size, so overlapping districts and crossing roads don't produce false pairs (see "Naming a place").
 4. **A personal setting** chooses between place names (default) and distance and direction (#134, 2026-12-03).
 5. **LIVE reports follow the same setting.** IN SIGHT is unchanged (#134, 2026-12-03).
 6. **The lookup uses the game's own zone module** (`gameplay_city`), not our own file reader and not the server (chosen 2026-12-03, see "Approaches").
@@ -59,9 +59,9 @@ For cops, `main.lua` `onLastSeen` handles the server's `cnr_lastSeen` message:
 
 | Server message | Meaning | Today's HUD |
 |---|---|---|
-| `{ pos, live = true, route = true }` | A cop or the helicopter sees the runner, and this cop is not close. Sent every `sightLiveIntervalSeconds`. | Tag "LIVE", info "Runner 1.2 km NE" (`game.directionTo(target, "Runner")`), route drawn |
-| `{ pos, live = true, route = false }` | This cop sees the runner within `max(50 m, 5 s × speed)` | Tag "IN SIGHT", no info, route cleared. With the route setting "Always": tag "IN SIGHT" plus info and route |
-| `{ pos }` | Nobody sees the runner any more | No tag. `lastSighting = { pos, at = clock }`. Each frame `hudfeed.update` recomputes `game.directionTo(sighting.pos, "Runner seen")`, giving "Runner seen 340 m NE · 3 s ago" |
+| `{ pos, live = true, route = true }` | A cop or the helicopter sees the runner, sent every `sightLiveIntervalSeconds`. A nearby cop also gets this when it isn't itself one of the observers. | Tag "LIVE". Info "Runner 1.2 km NE" from `game.directionTo(target, "Runner")`, computed once when the message arrives and kept in `infoParts` until the next one. Route drawn unless the route setting is "Never" |
+| `{ pos, live = true, route = false }` | This cop is one of the observers, has velocity data and is within `max(50 m, 5 s × speed)` (`round.lua:664`) | Tag "IN SIGHT", no info, route cleared. With the route setting "Always": tag "IN SIGHT" plus info and route |
+| `{ pos }` | Nobody sees the runner any more | No tag. `lastSighting = { pos, at = clock }`. Each HUD push (normally every 0.1 s, `hudfeed.lua:237`) recomputes `game.directionTo(sighting.pos, "Runner seen")`, giving "Runner seen 340 m NE · 3 s ago" |
 
 `game.directionTo` returns `nil` when the cop has no vehicle position, which leaves the info item empty.
 
@@ -69,7 +69,7 @@ For cops, `main.lua` `onLastSeen` handles the server's `cnr_lastSeen` message:
 
 - `cnr_roundSetup` (players in the round) and `cnr_spectate` (spectators) both carry `runnerId` and `runnerName` (`server/CopsAndRobbers/cnr/game.lua:302`, `:333`). `Round:runnerName()` falls back to `tostring(runnerId)` when the player list has no name.
 - `main.lua` keeps `runnerId` and clears it in `endRound`. It doesn't keep the name. `playerName(id)` (`main.lua:243`) resolves a player id to a name. The prep screen already uses `d.runnerName or playerName(d.runnerId)`.
-- AI runners in Practice have names through `ai.nameOf`.
+- In Practice the server names the AI runner "AI runner" (`round.lua:239`, `:245`), so `runnerName` is that string.
 
 ### Spectators
 
@@ -82,15 +82,18 @@ Player settings are declared in `main.lua` `onExtensionLoaded` through `arcade.p
 ### Map zones in the game
 
 - Every level's `city.sites.json` holds its named zones. Installed counts: West Coast USA 135 polygons and 81 names, Italy 19, East Coast USA 5, Utah 3, Johnson Valley 1. Industrial, Jungle Rock Island and the small test levels have none. Other site files hold only drift-spot bounds and delivery areas, which are not place names.
-- Zone names are translation keys such as `levels.west_coast_usa.zones.apex_fuel`. The game's `locales/translations/<lang>/main.translation.json` gives the display text ("Apex Fuel").
-- `gameplay_city` is one of the extensions the game loads at startup (`lua/ge/main.lua:373`). It loads the current level's `city.sites.json` on `onClientStartMission` and exposes `gameplay_city.getSites()`. `sites:getZonesForPosition(pos)` returns every zone whose 2D outline contains the point. Each zone has `name` and `vertices`, a list of `{ pos = vec3, ... }`. `freeroam/specialTriggers.lua` uses the same data.
-- Zones nest. Apex Fuel lies inside Oceancrest, which lies inside East Belasco. Chinatown lies inside North Belasco. Pit Lane lies inside the BMRA Paddock, which lies inside Belasco Motorsports Park. US Route 110 North and South are each split into 16 strips across the map.
+- Zone names in the stock maps are translation keys such as `levels.west_coast_usa.zones.apex_fuel`. The game's `locales/translations/<lang>/main.translation.json` gives the display text ("Apex Fuel"). The engine also accepts a literal name, so a custom map may use plain text such as "Old Mill".
+- The game translates with `_tr` (set up in `core/locales.lua:351`). `translateLanguage` still works but is marked deprecated (`lua/ge/main.lua:1065`).
+- `gameplay_city` is one of the extensions the game loads at startup (`lua/ge/main.lua:373`). On `onClientStartMission` it loads the current level's `city.sites.json` into module state. `gameplay_city.getSites()` returns that object. `gameplay_city.loadSites()` returns nothing, so a caller reads `getSites()` again afterwards. `sites:getZonesForPosition(pos)` returns every zone containing the point. Each zone has `name`, `vertices` (a list of `{ pos = vec3, ... }`) and `customFields`.
+- **The lookup is height-aware.** `zone:containsPoint2D` checks the zone's bounding box and its active top and bottom planes before the outline (`gameplay/sites/zone.lua:252`). West Coast uses those planes, so the same x and y at a different height can give a different answer, for example on an overpass.
+- **Each zone has a priority** (`customFields` value `priority`, missing means 0). The game's own location label picks the highest-priority zone at a point (`gameplay_city.getHighestPrioZone`, used by the minimap in `ui/apps/minimap/additionalInfo.lua:51`). On West Coast USA, districts are negative: East Spearleaf Island -201, Downtown, North and West Belasco and Belasco Motorsports Park -200, East Belasco -199, South Belasco -198, Oceancrest -180, Mount Wallis -100, Sunray Logistics Park -95, Ursa Grande -80, Sunset Beach -70, Belasco Boulevard -50. Landmarks, businesses and roads are 0 or above. Italy has a zone named "Italy" covering the map (-100), plus Island Center (-10) and Somewhere Near Castelletto (-99). The other maps' zones are all 0.
+- **Zones overlap, and don't always nest.** Apex Fuel lies inside Oceancrest and East Belasco. Chinatown lies inside North Belasco. Pit Lane lies inside the BMRA Paddock and Belasco Motorsports Park. But neighbouring districts overlap at their borders (North and East Belasco, South and West Belasco, Downtown and East Belasco). Roads cross: at (930.1, 880.3, 127.0) a point lies in both US Route 110 North and Mojave Road. US Route 110 North and South are each split into 16 strips, and Apex Fuel is two separate polygons.
 
 ## Approaches
 
 | Approach | Gains | Costs |
 |---|---|---|
-| **1. The game's own zone lookup (chosen).** Each cop's client asks `gameplay_city` which zones contain the sighting, translates the names, and a small pure helper picks the smallest zone and the largest one around it. | Little code. Same data and translations the game uses, so names follow the player's game language. | Depends on `gameplay_city` and `sites:getZonesForPosition`, which BeamNG could change. The lookup itself is stubbed in tests; the naming helper is tested with recorded zones. |
+| **1. The game's own zone lookup (chosen).** Each cop's client asks `gameplay_city` which zones contain the sighting, translates the names, and a small pure helper picks the place and its district by the map's own zone priorities. | Little code. Same data and translations the game uses, so names follow the player's game language. | Depends on `gameplay_city` and `sites:getZonesForPosition`, which BeamNG could change. The lookup itself is stubbed in tests; the naming helper is tested with recorded zones. |
 | 2. Read `city.sites.json` ourselves and test containment in our own code. | No dependency on the module. Fully testable offline. | Duplicates what the game does. Breaks just the same if the file format changes, but then we fix it, not BeamNG. |
 | 3. Name places on the server. | One answer for everyone. | The server can't read map files: it would need a shipped copy of every map's zones, and every player would read English. Ruled out. |
 
@@ -114,6 +117,8 @@ Player settings are declared in `main.lua` `onExtensionLoaded` through `arcade.p
 
 **With the setting on "Distance",** every row reads exactly as today, apart from the "Runner: Bob" item.
 
+**Long place names:** both names are always sent to the HUD. The info item has a maximum width and ends in an ellipsis when it would overflow ("Runner seen near Pit Lane, Belasco Motorspo… · 3 s ago"). The age stays visible, outside the truncated part. The full text is in a `title` attribute. The in-game check confirms the width.
+
 **A spectator's HUD:**
 
 ```
@@ -126,32 +131,44 @@ When the watched car is the runner's, it reads `SPECTATING · Bob   Runner: Bob`
 
 ### The runner's name
 
-- **Source:** `d.runnerName` from `cnr_roundSetup` and `cnr_spectate`, falling back to `playerName(d.runnerId)`. For an AI runner, the AI name. If none of these gives a real name, the item is hidden. A name equal to `tostring(runnerId)` (the server's own fallback) counts as unknown.
+- **Source:** `d.runnerName` from `cnr_roundSetup` and `cnr_spectate`, falling back to `playerName(d.runnerId)`. If neither gives a real name, the item is hidden. A name equal to `tostring(runnerId)` (the server's own fallback) counts as unknown.
 - **Lifetime:** set when the round setup or spectate message arrives. Cleared in `endRound` and at the start of each new round setup, next to `runnerId`. So a new round never shows the previous runner.
 - **Placement:** a separate item on the chase line, after the timer and before the tag, with a person icon. On the spectator HUD, a separate item after "SPECTATING · …".
 - **Rendering:** normal Vue text interpolation, so player names can't inject markup.
 - **Long names:** the item truncates with an ellipsis after 20 characters. The full name stays in a `title` attribute.
+- **Practice:** the AI runner reads "Runner: AI runner", the server's own name for it.
 - **Who:** cops and spectators. Not the runner.
 
 ### Naming a place
 
 A new pure module, `places.lua`, with two layers:
 
-- **`places.pick(zones)`** takes a list of `{ name = <display text>, area = <m²> }` and returns the place text, or `nil`:
-  - No zones: `nil`.
-  - Drop zones with an empty name or a name equal to its untranslated key.
-  - Several zones share a name, as with the US Route 110 strips: keep one of them.
-  - One distinct name: that name ("Sunset Beach").
-  - Two or more: the smallest by area, then the largest, joined by `", "` ("Apex Fuel, East Belasco"). Middle zones (Oceancrest) are left out.
-  - If the joined text is longer than 32 characters, return the larger zone's name alone.
-- **`places.at(pos)`** is the engine adapter. It reads `gameplay_city.getSites()`. If that is `nil`, it calls `gameplay_city.loadSites()` once per level. It calls `sites:getZonesForPosition(pos)`, translates each `zone.name` with `translateLanguage(name, name, true)`, computes each zone's 2D area from `zone.vertices` (shoelace formula), and returns `places.pick(...)`. Every engine call is guarded with `pcall`. Any failure, a missing module or a missing function returns `nil`, which means "use distance". The area of a zone is cached by zone name for the level.
+- **`places.pick(zones, mapTitle)`** takes a list of `{ name = <display text>, priority = <number>, area = <m²> }`, one entry per zone polygon containing the point, and returns `{ place = <text>, district = <text or nil> }`, or `nil`:
+  - No usable zones: `nil`.
+  - **The place** is the zone with the highest priority, the same rule as the game's minimap label. A tie goes to the smaller area, and a further tie to the name in alphabetical order, so the answer is deterministic. Mojave Road and the US Route 110 North strip both have priority 0, so the crossing at (930.1, 880.3, 127.0) shows the smaller of the two.
+  - **The district** is added only when the place's priority is 0 or more, which marks a landmark, business or road rather than an area. It is the zone with the lowest priority among those below 0, with ties going to the larger area. A zone whose name equals the map's own title (Italy's "Italy") is never a district. A district with the same name as the place is dropped.
+  - Examples: Apex Fuel → place "Apex Fuel", district "East Belasco" (lower than Oceancrest). Oceancrest alone → place "Oceancrest", no district, because Oceancrest is itself an area. The North and East Belasco border → place "East Belasco" (-199 beats -200), no district. Mojave Road crossing US Route 110 North → one road name, no district unless a negative zone also contains the point.
+  - The ranking uses the actual polygons. Duplicate names (the US Route 110 strips, the two Apex Fuel polygons) only matter at display time.
+  - There is no character limit in Lua. The HUD truncates (see "What the player sees").
+- **`places.at(pos)`** is the engine adapter.
+  - **Sites:** reads `gameplay_city.getSites()`. If that is `nil`, it calls `gameplay_city.loadSites()` at most once per level, then `getSites()` again.
+  - **Zones:** calls `sites:getZonesForPosition(pos)` with the full x, y, z position, so heights count.
+  - **Names:** for each zone, translates `zone.name` with `_tr` (or `translateLanguage` if `_tr` is missing). If the raw name looks like a translation key (starts with `levels.` and contains `.zones.`) and the translation returns the key unchanged, the zone has no display name and is skipped. A literal name, such as a custom map's "Old Mill", is used as it is.
+  - **Priority:** `zone.customFields:get("priority")`, or 0.
+  - **Area:** the 2D shoelace area of `zone.vertices`, cached per zone object for the current sites object.
+  - **Map title:** comes from `game.mapTitle` for the current level.
+  - **Errors:** every engine call is guarded with `pcall`. Any failure, or a missing module or function, returns `nil`, which means "use distance".
 
 ### When the lookup runs
 
-- **Once per message, never per frame.** `onLastSeen` calls `places.at(target)` for LIVE and last-seen messages, and stores the result: in `lastSighting.place` for a last sighting, and in a new `livePlace` for LIVE. A last sighting's position is fixed, so its place never changes. A LIVE place updates with each LIVE message.
-- **Choosing what to show happens when the line is built,** so changing the setting applies at once, mid-chase.
-  - LIVE: if the setting is "Place name" and `livePlace` is set, the info is `{ before = "Runner", after = "near " .. livePlace }` with no distance. Otherwise today's `game.directionTo(target, "Runner")`.
-  - Last seen: if the setting is "Place name" and `lastSighting.place` is set, the info is `{ before = "Runner seen", after = "near " .. place }`, with the age kept. Otherwise today's per-frame distance and direction.
+- **Once per message, never per frame.** `onLastSeen` calls `places.at(target)` for LIVE and last-seen messages, and stores the result:
+  - for a last sighting, in `lastSighting.place`. The position is fixed, so the place never changes.
+  - for LIVE, in a new `livePlace`, next to the `infoParts` that `onLastSeen` already computes from the message. Both are replaced together by the next message.
+  - for IN SIGHT, the lookup doesn't run, and `livePlace` is cleared.
+- **Choosing what to show happens at each HUD push,** so changing the setting applies at once, even before the next report.
+  - LIVE (tag "LIVE"): if the setting is "Place name" and `livePlace` is set, the info is `{ before = "Runner", place = livePlace }` with no distance. Otherwise the stored `infoParts`, exactly as today. Nothing is recomputed between reports.
+  - Last seen: if the setting is "Place name" and `lastSighting.place` is set, the info is `{ before = "Runner seen", place = lastSighting.place }`, with the age kept. Otherwise today's per-push distance and direction.
+  - The HUD renders `place` as "near <place>" or "near <place>, <district>".
   - A place name doesn't depend on the cop's vehicle position. So "Runner seen near Chinatown" still shows when the cop has no vehicle, where today the item disappears. That is a small improvement, not a goal.
 - **IN SIGHT** is unchanged in every setting.
 - **Cleanup:** `livePlace` and `lastSighting` are cleared wherever `lastSighting` is cleared today: `endRound`, round setup and the reset at `main.lua:133`.
@@ -161,24 +178,35 @@ A new pure module, `places.lua`, with two layers:
 - Declared next to `route`: `sighting = { default = "place", choices = { place = true, distance = true } }`.
 - `HudSettings.vue` adds a row under "Route to the runner": the name "Runner's position", the description "As a cop", and two buttons, "Place name" and "Distance", built like the route row.
 - Stored with the other player settings, so it persists across sessions. Older settings files without the key get the default.
+- `hud.lua` copies it into the HUD payload's `settings` as `sighting`, next to `route` (`hud.lua:273`), so the selected button stays lit after reopening Settings. This adds a field to every recorded HUD payload and preference write in the client traces.
 
 ## Testing
 
 ### Automated (`make test`, `make vuecheck`)
 
-- **`places.pick`** with a fixture recorded from the installed West Coast USA `city.sites.json`: names and areas for the zones around a handful of points. Cases:
-  - Apex Fuel point → "Apex Fuel, East Belasco".
-  - Pit Lane point → "Pit Lane, Belasco Motorsports Park".
-  - A point in a single zone → that name.
-  - A point on a US Route 110 strip inside a district → the strip name once, plus the district.
+- **`places.pick`** with a fixture recorded from the installed West Coast USA `city.sites.json` and Italy's. It records, for each test point (full x, y, z), the zones `getZonesForPosition` returns: name, priority and area. Cases:
+  - Apex Fuel point → place "Apex Fuel", district "East Belasco".
+  - Chinatown point → "Chinatown", "North Belasco".
+  - Pit Lane point → place "Pit Lane" (smaller than the BMRA Paddock at equal priority), district "Belasco Motorsports Park".
+  - Oceancrest point outside Apex Fuel → "Oceancrest", no district.
+  - North/East Belasco border point → "East Belasco", no district.
+  - The crossing at (930.1, 880.3, 127.0) → one road name, no road as a district.
+  - A US Route 110 strip inside a district → the road once, plus the district.
+  - An Italy point → its town, never "Italy" as the district.
   - Empty list → `nil`.
-  - Untranslated key only → `nil`.
-  - Over 32 characters → the larger zone alone.
-- **`places.at`** with a stubbed `gameplay_city`: sites missing and loadable, sites missing and not loadable, `getZonesForPosition` throwing, `translateLanguage` missing. Each failure returns `nil` and doesn't raise.
-- **Chase-line payload** (`test_hud.lua` and the client tests): every row of the cop table above, in both settings, under every route setting; direct sight under every route setting; no vehicle position; missing runner name; a runner name equal to the id; two consecutive rounds with different runners; a spectator joining mid-chase; the setting changed mid-chase.
+- **`places.at`** with a stubbed `gameplay_city`:
+  - sites missing, then loaded by `loadSites` (the stub returns nothing from `loadSites`, like the engine);
+  - sites missing and not loadable;
+  - `getZonesForPosition` throwing;
+  - `_tr` missing with `translateLanguage` present, and both missing;
+  - an unresolved `levels.….zones.…` key is skipped, while a literal name is kept;
+  - the same x and y at two heights gives each height's own zones (the stub honours z);
+  - two polygons with the same name and different areas, looked up in either order, give the same result.
+  Each failure returns `nil` and doesn't raise.
+- **Chase-line payload** (`test_hud.lua` and the client tests): every row of the cop table above, in both settings, under every route setting; direct sight under every route setting; no vehicle position; missing runner name; a runner name equal to the id; two consecutive rounds with different runners; a spectator joining mid-chase; the setting switched between two LIVE reports (the line changes at once, and the distance shown is the stored one); a LIVE report followed by IN SIGHT (the place disappears).
 - **Runner and spectator HUDs:** the runner's line is unchanged. The spectator payload carries both the watched name and the runner name.
 - **Settings:** the new key is declared with its default, and an old settings file loads with the default.
-- **Client traces:** recorded client traces change only where the new items appear. The plan names each trace update.
+- **Client traces:** recorded client traces change only where the new items and the new `sighting` setting appear, including every HUD payload's `settings` and the preference-write traces. The plan names each trace update.
 - **`make vuecheck`** for the HUD changes. `luajit -bl` for every changed Lua file.
 
 ### Engine assumptions to check in game
@@ -186,8 +214,8 @@ A new pure module, `places.lua`, with two layers:
 These are checked with a temporary GE extension, following the repo's probe rules, before asking a person:
 
 1. In a BeamMP session on West Coast USA, `gameplay_city.getSites()` returns the level's sites without calling `loadSites`. If it doesn't, `places.at` falls back to `loadSites()`; the probe also confirms that call works there.
-2. `getZonesForPosition` at the Apex Fuel, Chinatown and Pit Lane points returns the zones the fixture expects.
-3. `translateLanguage` returns "Apex Fuel" and "East Belasco" in an English game.
+2. `getZonesForPosition` at the fixture's points, at car height, returns the zones the fixture expects. A point under an overpass gives the road the car is on.
+3. `_tr` returns "Apex Fuel" and "East Belasco" in an English game.
 4. A lookup costs well under a millisecond, so once per LIVE message is safe.
 5. On Italy, one point returns an Italian zone name. On Industrial, lookups return no zones without errors.
 
@@ -201,12 +229,11 @@ Only what a player has to see:
 ## Constraints and known facts
 
 - **Release overlap:** [PR #206](https://github.com/softbody-arcade/cops-and-robbers/pull/206) (#74, split step 4a) changes the HUD settings and `hud.js`, and adds a `settingsDisplay` hook in `attachGame`. 2.19.1 is built on `main` without it. When **Sync main into develop** runs, the new setting and the HUD changes need a merge with #206's settings work. That merge is part of the sync PR, not this one.
-- **BeamNG upgrades:** `docs/DEPENDENCIES.md` gets the zone API (`gameplay_city.getSites`, `loadSites`, `sites:getZonesForPosition`, `zone.name`, `zone.vertices`, `translateLanguage`) and a check to run after an update.
+- **BeamNG upgrades:** `docs/DEPENDENCIES.md` gets the zone API (`gameplay_city.getSites`, `loadSites`, `sites:getZonesForPosition`, `zone.name`, `zone.vertices`, `zone.customFields` priority, `_tr`) and a check to run after an update.
 - **Privacy:** no server details. Player names appear only at runtime.
 
 ## Left to the builder
 
 - Icon choices for the runner item (from the existing icon set, checked by `make vuecheck`).
 - Exact CSS for the truncation and the item spacing.
-- Whether `places.lua` caches the zone areas per zone object or per name.
 - The fixture format, as long as it records the source file and the BeamNG version.
