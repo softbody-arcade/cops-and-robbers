@@ -361,8 +361,8 @@ The manager registers the engine vehicle callbacks: `onVehicleSpawned`, `onBefor
 - It reproduces today's single handler's sequence, calling the game's hook at the point the game's part runs today.
   - **`onVehicleDestroyed`** (`main:1386-1390`): `spectate` forgets the car, then the game's `vehicleDestroyed` hook (`ai.destroyed`), then `cars` retires the round car if it was the destroyed one. The registry drops the car's vehicle entries at the end.
   - **Deletions the manager makes itself,** such as disposable cars removed by a reset, never reach the game's hook. The manager records the id when it deletes the car. When the engine's `onVehicleDestroyed` arrives for that id, now or after the reset returns, it retires its own records and skips the game. A deletion the game asked for, such as `ai.remove` through `cars`, reaches the game's hook as today.
-  - **`onBeforeVehicleReplaced`:** `spectate` forgets the car, then the registry drops the car's entries.
-  - **`onVehicleSpawned`:** `spectate` only.
+  - **`onBeforeVehicleReplaced`:** `spectate` forgets the car, `cars.vehicleReplaced` drops disposable AI car ownership and marks the round car as being replaced, so mode replies requested before the replacement no longer count, then the registry drops the car's entries.
+  - **`onVehicleSpawned`** calls `cars.vehicleSpawned` to check disposable AI car ownership and track round-car replacements, then calls `spectate.vehicleSpawned`.
   - **`onVehicleResetted`:** `cars`, with the game's `active()` check.
 - The game stops registering these engine hooks itself. The order then doesn't depend on the order in which BeamNG calls two extensions (engine assumption 2 on #73).
 - Tests pin each sequence.
@@ -546,6 +546,7 @@ No new engine path is needed. The in-game checks confirm the assumptions this st
 
 ## Behaviour change
 
+- **HUD layout on leave.** If the player moves, resizes or reorders an auto-placed HUD app, leaving keeps the user layout file. Previously, leaving removed that file when the remaining apps matched the layout from before placement.
 - **Gap 2.** At round end, a spectator with no parked car who is seated in another player's car switches to the free camera.
 - **Gap 3b.** Traffic cleanup calls `removeTraffic` and clears `isTraffic` on the seated car only when the local player owns it.
 - **The manager's safety net now also covers** traffic, parked cars, locks, tags, apps and the route, round cars, AI cars, headlights and the registry. Players see nothing unless the game's own cleanup fails.

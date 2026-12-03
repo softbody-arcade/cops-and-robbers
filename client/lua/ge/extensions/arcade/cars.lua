@@ -13,6 +13,7 @@ local MODES_INTERVAL = 3
 local MODES_SETTLE = 2.5
 local PLACEMENTS = "arcadeCarPlacements"
 local PENDING_DISPOSABLES = "arcade/pendingDisposableCars"
+local PENDING_DESTROYS = "arcade/pendingCarDestroyNotices"
 local round, placement, retired, lastPose, roundModel
 local frozen = false
 local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
@@ -20,7 +21,9 @@ local modesState = carModes.new()
 local modesFile = carModes.FILE
 local disposable = package.loaded[PENDING_DISPOSABLES] or {}
 package.loaded[PENDING_DISPOSABLES] = nil
-local deleting, pendingDeletions = {}, {}
+local deleting = {}
+local pendingDeletions = package.loaded[PENDING_DESTROYS] or {}
+package.loaded[PENDING_DESTROYS] = nil
 local nextCleanup
 
 local function active()
@@ -101,7 +104,8 @@ end
 local function deleteVehicle(id, vehicle, byManager)
   local previous = deleting[id]
   local ownership = disposable[id]
-  local deletion = { vehicle = vehicle, byManager = byManager }
+  local deletion = { vehicle = vehicle, byManager = byManager, ownership = ownership,
+    placement = round and round.id == id and round.placement }
   deleting[id] = deletion
   local ok, err = pcall(function() vehicle:delete() end)
   deleting[id] = previous
@@ -136,10 +140,19 @@ function M.isDisposable(veh, ownership)
 end
 
 function M.vehicleReplaced(id)
+  if round and round.id == id then round.replacing = true end
   disposable[id] = nil
 end
 
 function M.vehicleSpawned(id)
+  if round and round.id == id and round.replacing then
+    local veh = getObjectByID(id)
+    if veh then
+      newRound(id, round.practice)
+      roundModel = veh:getJBeamFilename()
+      if placement then placement.model = roundModel end
+    end
+  end
   local ownership = disposable[id]
   if not ownership then return end
   local cache = spawnCache(id)
@@ -161,7 +174,8 @@ function M.forget(id)
   end
   if deletion then
     local current = getObjectByID(id)
-    if current and current ~= deletion.vehicle then return false, true end
+    if (disposable[id] and disposable[id] ~= deletion.ownership)
+      or (current and current ~= deletion.vehicle) then return false, true end
     return deletion.byManager, false
   end
   disposable[id] = nil
@@ -336,11 +350,11 @@ function M.modesStep()
   if not active() or placement or now < modesHoldUntil or now - lastModesCapture < MODES_INTERVAL then return end
   lastModesCapture = now
   local veh = carUtil.ownVehicle()
-  if veh and round and veh:getID() == round.id then veh:queueLuaCommand(carModes.capture(round.placement)) end
+  if veh and round and not round.replacing and veh:getID() == round.id then veh:queueLuaCommand(carModes.capture(round.placement)) end
 end
 
 function M.vehicleModes(data, id, placement)
-  if not active() or not roundModel or not round or id ~= round.id or placement ~= round.placement then return end
+  if not active() or not roundModel or not round or round.replacing or id ~= round.id or placement ~= round.placement then return end
   if carModes.remember(modesState, roundModel, data) then
     pcall(jsonWriteFile, modesFile, { byModel = modesState.byModel, last = modesState.last }, true)
   end
@@ -357,7 +371,9 @@ function M.leave()
   local thawed, thawError = pcall(M.endRound)
   for id, ownership in pairs(disposable) do
     local checked, owned = pcall(stillOwned, id, ownership)
-    if not checked or not owned then
+    if not checked then
+      log("E", "arcade", "could not verify disposable car " .. id)
+    elseif not owned then
       disposable[id] = nil
     else
       local ok, _, removed = deleteVehicle(id, ownership.vehicle, true)
@@ -378,6 +394,7 @@ function M.preservePendingDisposables()
   end
   if next(pending) then package.loaded[PENDING_DISPOSABLES] = pending end
   disposable = {}
+  if next(pendingDeletions) then package.loaded[PENDING_DESTROYS] = pendingDeletions end
 end
 
 function M.reset()

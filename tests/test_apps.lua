@@ -529,10 +529,19 @@ for _, abort in ipairs({ false, true }) do
     end
     local ctx = { state = {}, listen = function() end, send = function() end,
       fail = function(name, why) error(name .. ": " .. why) end }
-    local exists = FS.fileExists
+    local backup = "settings/cnr_help_seen.playtest-backup.json"
+    local exists, jsonRead, jsonWrite = FS.fileExists, jsonReadFile, jsonWriteFile
     FS.fileExists = function(self, path)
-      if path == HELP_FILE then return env.files[path] ~= nil end
+      if path == HELP_FILE or path == backup then return env.files[path] ~= nil end
       return exists(self, path)
+    end
+    jsonReadFile = function(path)
+      if path == backup then return env.files[path] end
+      return jsonRead(path)
+    end
+    jsonWriteFile = function(path, data, pretty)
+      if path == backup then return writeFile(path, deepcopy(data)) end
+      return jsonWrite(path, data, pretty)
     end
     assertEq(arcade.apps.helpSeen(), false)
     run("reset help flag", ctx)

@@ -265,9 +265,13 @@ end
 function M.onVehicleDestroyed(id)
   local managerDeleted, stale = cars.forget(id)
   if stale then return end
+  local placement = id == cars.roundCar() and cars.roundPlacement()
   spectate.forgetVehicle(id)
   if not managerDeleted then game.call("vehicleDestroyed", id) end
-  if id == cars.roundCar() then cars.retire(id) end
+  if id == cars.roundCar() then
+    if cars.roundPlacement() ~= placement then return end
+    cars.retire(id)
+  end
   locks.forget(id)
   world.vehicleGone(id)
 end

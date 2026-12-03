@@ -1,4 +1,5 @@
 local HELP_FILE = "settings/cnr_help_seen.json"
+local HELP_BACKUP = "settings/cnr_help_seen.playtest-backup.json"
 local MODES_FILE = "/settings/cnr_vehicle_modes.json"
 local MODES_TEST_FILE = "/settings/cnr_vehicle_modes.playtest.json"
 local MODES_LEGACY_BACKUP = "/settings/cnr_vehicle_modes.playtest-backup.json"
@@ -13,12 +14,6 @@ local function restoreFile(path, saved)
     FS:removeFile(path)
     assert(not FS:fileExists(path), "could not remove " .. path)
   end
-end
-
-local function backupFile(path)
-  local contents = readFile(path)
-  assert(contents ~= nil or not FS:fileExists(path), "could not read " .. path)
-  return {contents = contents}
 end
 
 function modes.recoverLegacy(ctx)
@@ -181,9 +176,25 @@ function modes.saved(model)
   return type(saved) == "table" and type(saved.byModel) == "table" and saved.byModel[model] or nil
 end
 
-local function restoreHelp(saved)
-  restoreFile(HELP_FILE, saved)
+-- Store absence explicitly so recovery can also remove a flag created by the test.
+local function restoreHelp()
+  local saved = jsonReadFile(HELP_BACKUP)
+  assert(type(saved) == "table" and type(saved.seen) == "boolean"
+    and (saved.contents == false or type(saved.contents) == "string"), "could not read " .. HELP_BACKUP)
+  restoreFile(HELP_FILE, {contents = saved.contents or nil})
   require("arcade/apps").restoreHelpSeen(saved.seen)
+  restoreFile(HELP_BACKUP, {})
+end
+
+local function saveHelp()
+  if FS:fileExists(HELP_BACKUP) then restoreHelp() end
+  local contents = readFile(HELP_FILE)
+  assert(contents ~= nil or not FS:fileExists(HELP_FILE), "could not read " .. HELP_FILE)
+  local saved = {contents = contents or false, seen = arcade.apps.helpSeen()}
+  jsonWriteFile(HELP_BACKUP, saved, true)
+  local copy = jsonReadFile(HELP_BACKUP)
+  assert(type(copy) == "table" and copy.contents == saved.contents and copy.seen == saved.seen,
+    "could not verify " .. HELP_BACKUP)
 end
 
 local function legacyPreferences(decoded)
@@ -1758,8 +1769,8 @@ return function(helpers, areas, options)
     group = "#12 How to play"
     run("reset help flag", "Saving the help flag and reloading arcade for a first-join check.", function(ctx)
       local s = ctx.state
-      s.helpBackup = backupFile(HELP_FILE)
-      s.helpBackup.seen = arcade.apps.helpSeen()
+      saveHelp()
+      s.helpBackup = true
       restoreFile(HELP_FILE, {})
       s.unloaded = true
       ctx.listen("cnr_mode", function() s.modeCount = (s.modeCount or 0) + 1 end)
@@ -1808,7 +1819,7 @@ return function(helpers, areas, options)
       end)
     end)
     run("restore help flag", "Restoring the original How to play flag.", function(ctx)
-      restoreHelp(ctx.state.helpBackup)
+      restoreHelp()
       ctx.state.helpBackup = nil
       ctx.send("cnr_panel", {action = "open"})
     end)

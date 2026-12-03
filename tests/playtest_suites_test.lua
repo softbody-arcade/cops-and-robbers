@@ -4089,7 +4089,22 @@ do
 end
 
 do
+  local world = gapWorld(nil)
+  local target = {vids = {[42] = true}}
+  local function filtered(id) return not target.vids[id] end
+  world.game.ui_apps_minimap_vehicles = {drawOtherVehicles = function(id) return filtered(id) end}
+  local suite, ctx = newRun(world, true)
+  ctx.state.gap.tags = {ended = true, hidden = true, keys = {["7-0"] = true}}
+  local label = "release / cop tags cleared"
+  drive(gapStep(suite, label), ctx)
+  noFails(ctx, "forwarded minimap draw")
+  assert(#ctx.passes == 0 and #ctx.skips == 1 and ctx.skips[1]:find(label, 1, true),
+    "a forwarding draw hides the minimap filter state and must yield an inconclusive release check")
+end
+
+do
   local loaded, restored, help, seen = false, nil, nil, true
+  local backup = {contents = "original", seen = false}
   local env = setmetatable({
     extensions = {load = function(name) assert(name == "arcade") loaded = true end},
     require = function(name)
@@ -4100,14 +4115,47 @@ do
       return {connect = function() end}
     end,
     arcade = {ui = function(msg) restored = msg.value end},
+    jsonReadFile = function() return backup end,
+    FS = {fileExists = function() return backup ~= nil end, removeFile = function() backup = nil end},
     writeFile = function(_, value) help = value end, readFile = function() return help end,
   }, {__index = _G})
-  local ctx = {state = {unloaded = true, reloadRoute = "never", helpBackup = {contents = "original", seen = false}},
+  local ctx = {state = {unloaded = true, reloadRoute = "never", helpBackup = true},
     note = function() end, fail = function(_, why) error(why) end}
   loadSuite("cnr_reload", env).cleanup(ctx)
   assert(loaded and restored == "never", "aborted unload reloads arcade before restoring route")
   assert(help == "original", "aborted How to play check restores the help flag")
   assert(seen == false, "aborted How to play check restores the in-memory preference")
+end
+
+do
+  local path = "settings/cnr_help_seen.json"
+  local files = {[path] = "original player flag"}
+  local seen = true
+  local apps = {helpSeen = function() return seen end, restoreHelpSeen = function(value) seen = value end}
+  local function start()
+    local env = setmetatable({
+      arcade = {apps = apps},
+      FS = {fileExists = function(_, p) return files[p] ~= nil end, removeFile = function(_, p) files[p] = nil end},
+      readFile = function(p) return files[p] end, writeFile = function(p, v) files[p] = v end,
+      jsonReadFile = function(p) return copyTable(files[p]) end,
+      jsonWriteFile = function(p, v) files[p] = copyTable(v) end,
+      extensions = {unload = function() end, load = function() end, isExtensionLoaded = function() return true end},
+      require = function(name) assert(name == "arcade/apps") return apps end,
+    }, {__index = _G})
+    local suite, ctx = loadSuite("cnr_howtoplay", env), gapCtx()
+    drive(gapStep(suite, "#12 How to play / reset help flag"), ctx)
+    noFails(ctx, "prepare first-join check")
+    assert(files[path] == nil, "first-join check starts without a help flag")
+    return suite, ctx
+  end
+  start() -- The game exits before cleanup and the first suite's memory is lost.
+  files[path], seen = "test run flag", false
+  local suite, ctx = start()
+  suite.cleanup(ctx)
+  noFails(ctx, "restore first-join check")
+  assert(files[path] == "original player flag" and seen,
+    "a new run must recover the interrupted run's original help flag and preference")
+  for p in pairs(files) do assert(p == path, "recovered help backup was left on disk") end
 end
 
 local function evalIn(text, env, name)
