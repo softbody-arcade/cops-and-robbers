@@ -555,12 +555,25 @@ return function(h)
       ]])
     end, function(ctx)
       local result = read(ctx.t)
-      if not result or not result.present or #result.rows ~= #prefsRows or result.disabled ~= blocked then return end
+      if not result then return end
+      local problem
+      if not result.present then problem = "no siren switch"
+      elseif #result.rows ~= #prefsRows then problem = #result.rows .. " rows"
+      elseif result.disabled ~= blocked then problem = "disabled=" .. tostring(result.disabled)
+      elseif result.off ~= blocked then problem = "off=" .. tostring(result.off) end
       for i, row in ipairs(prefsRows) do
         local label, desc = row[1], blocked and row[1] == "Siren" and disabledSiren or row[2]
-        if not same(result.rows[i], {label, desc}) then return end
+        if not problem and not same(result.rows[i], {label, desc}) then
+          problem = "row " .. i .. " " .. tostring(result.rows[i] and result.rows[i][1]) .. " / " .. tostring(result.rows[i] and result.rows[i][2])
+        end
       end
-      if result.off ~= blocked then return end
+      if problem then
+        if ctx.state.lastCardProblem ~= problem then
+          ctx.state.lastCardProblem = problem
+          log("W", "cnr74", name .. ": " .. problem)
+        end
+        return
+      end
       return blocked and disabledSiren or "all preference rows in fixture order"
     end)
   end
