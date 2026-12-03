@@ -117,7 +117,7 @@ Player settings are declared in `main.lua` `onExtensionLoaded` through `arcade.p
 
 **With the setting on "Distance",** every row reads exactly as today, apart from the "Runner: Bob" item.
 
-**Long place names:** both names are always sent to the HUD. The info item has a maximum width and ends in an ellipsis when it would overflow ("Runner seen near Pit Lane, Belasco Motorspo… · 3 s ago"). The age stays visible, outside the truncated part. The full text is in a `title` attribute. The in-game check confirms the width.
+**Long place names:** both names are always sent to the HUD. The info item has a maximum width and ends in an ellipsis when it would overflow ("Runner seen near Pit Lane, Belasco Motorspo… · 3 s ago"). The age stays visible, outside the truncated part. The chase line stays on one row: the info item takes the remaining width and shrinks. The playtest suite confirms the width.
 
 **A spectator's HUD:**
 
@@ -135,7 +135,7 @@ When the watched car is the runner's, it reads `SPECTATING · Bob   Runner: Bob`
 - **Lifetime:** set when the round setup or spectate message arrives. Cleared in `endRound` and at the start of each new round setup, next to `runnerId`. So a new round never shows the previous runner.
 - **Placement:** a separate item on the chase line, after the timer and before the tag, with a person icon. On the spectator HUD, a separate item after "SPECTATING · …".
 - **Rendering:** normal Vue text interpolation, so player names can't inject markup.
-- **Long names:** the item truncates with an ellipsis after 20 characters. The full name stays in a `title` attribute.
+- **Long names:** the item truncates with an ellipsis after 20 characters. The HUD can't be hovered (`pointer-events: none`), so there is no tooltip.
 - **Practice:** the AI runner reads "Runner: AI runner", the server's own name for it.
 - **Who:** cops and spectators. Not the runner.
 
@@ -216,7 +216,7 @@ The repo's launcher-driven playtest tooling (`make playtest SUITE=cnr_chase_name
 1. **The zone module:** in a BeamMP session on West Coast USA, `gameplay_city.getSites()` has the level's sites. If it doesn't, `places.at` loads them itself.
 2. **The zones:** at the fixture's points, the lookup returns the zones and English names the tests expect, and a lookup costs under a millisecond.
 3. **A cop's chase line:** the cop sees `Runner: <name>`, a LIVE place, and a last-seen place with its age. Switching to Distance changes the line at once.
-4. **Width:** with a long place name, the chase line stays on one row, the age stays visible, and the full place is in the tooltip.
+4. **Width:** with a long place name in a narrowed HUD, the chase line stays on one row, the place ends in an ellipsis, and the age stays visible.
 5. **Spectating:** the runner label stays put while the spectator cycles cameras.
 6. **Other maps:** on Italy a town is named. On Industrial lookups return nothing without errors.
 

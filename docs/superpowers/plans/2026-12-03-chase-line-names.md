@@ -201,27 +201,53 @@ The client traces in `tests/client_traces/` record every HUD payload and setting
 1. **Allow recording every trace, temporarily.** In `tests/client_trace.lua`, change the body of `recordableName(name)` to `return name:match("^[%w_.%-]+$") ~= nil and not name:find("..", 1, true)`. This edit is never committed.
 2. **Record.** Run `RECORD_CLIENT_TRACES=3b $LUA tests/run.lua tests/test_client_traces.lua`. Ignore failures in this run; it rewrites every trace file under `tests/client_traces/`.
 3. **Undo the edit.** Run `git checkout tests/client_trace.lua`.
-4. **Check the changes.** Write this script to a scratch directory outside the repo (not committed). Run it from the worktree root, with the task's allowed patterns as arguments:
+4. **Check the changes.** Write this script to a scratch directory outside the repo (not committed). Run it from the worktree root as `python3 check_traces.py <mode>`, where `<mode>` is `runner` (Task 3) or `sighting` (Task 4). It compares **every** line of every trace with the committed version. A line may differ only by exactly one allowed token, inside its allowed block. For `sighting`, every line that must gain the token has it.
 
 ```python
-import re, subprocess, sys
-pats = [re.compile(a) for a in sys.argv[1:]]
-files = subprocess.run(["git", "diff", "--name-only", "--", "tests/client_traces"], capture_output=True, text=True).stdout.split()
+import re, subprocess, sys, glob
+mode = sys.argv[1]
+RUNNER = re.compile(r'\["runner"\]=\{\["full"\]="[^"]*",\["name"\]="[^"]*"\},?')
+SIGHT = re.compile(r'\["sighting"\]="place",?')
+tok, blocks = (RUNNER, ('["status"]={', '["spectate"]={')) if mode == "runner" else (SIGHT, ('["settings"]={',))
+
+def inside(line, pos, openers):
+    for op in openers:
+        start = line.rfind(op, 0, pos)
+        while start != -1:
+            depth = 0
+            for ch in line[start + len(op) - 1:pos]:
+                depth += 1 if ch == "{" else -1 if ch == "}" else 0
+            if depth == 1:
+                return True
+            start = line.rfind(op, 0, start)
+    return False
+
+def strip(new, m):
+    s = new[:m.start()] + new[m.end():]
+    return s.replace(",}", "}")
+
+def needs(old):
+    if mode != "sighting": return False
+    return ('"CnRHud"' in old and '["settings"]={' in old) or old.startswith('jsonWriteFile "settings/cnr_settings.json"')
+
 bad = 0
-for f in files:
+for f in sorted(glob.glob("tests/client_traces/*.txt")):
     old = subprocess.run(["git", "show", "HEAD:" + f], capture_output=True, text=True).stdout.splitlines()
     new = open(f).read().splitlines()
     if len(old) != len(new):
         print(f, "line count", len(old), len(new)); bad += 1; continue
     for i, (o, n) in enumerate(zip(old, new), 1):
-        if o == n: continue
-        if not any(n[:m.start()] + n[m.end():] == o for p in pats for m in p.finditer(n)):
-            print(f, i); bad += 1
-print("changed files", len(files), "bad", bad)
+        hits = list(tok.finditer(n))
+        if o == n:
+            if needs(o): print(f, i, "missing token"); bad += 1
+            continue
+        ok = len(hits) == 1 and strip(n, hits[0]) == o and inside(n, hits[0].start(), blocks)
+        if not ok: print(f, i, "unexpected change"); bad += 1
+print("bad", bad)
 sys.exit(1 if bad else 0)
 ```
 
-   Expected: `bad 0` and exit 0. Every changed line differs from the committed one by exactly one allowed token. Any other difference is a bug in the task's code, not a trace to accept.
+   Expected: `bad 0` and exit 0. Any other difference is a bug in the task's code, not a trace to accept. In step 2's recording run, the test `3b recording never rewrites an earlier file` (`tests/test_client_traces.lua:473`) is expected to fail while `recordableName` is widened. Any other failure in that run is investigated.
 5. **Confirm.** `$LUA tests/run.lua tests/test_client_traces.lua` ends with `N passed, 0 failed`.
 
 ---
@@ -263,6 +289,9 @@ Every test starts with `if places.reset then places.reset() end`, so the red run
 - **`at loads sites once when the module has none`**
   - Setup: `getSites` returns `nil` until `loadSites()` runs. `loadSites` returns nothing and counts its calls.
   - Expected: two `at` calls make 1 load, and both return the place.
+- **`at tries a throwing loader once per level`**
+  - Setup: `getSites` returns `nil`. `loadSites` counts its calls, then raises.
+  - Expected: two `at` calls both return `nil`, and `loadSites` was called once.
 - **`at returns nil when sites can't be loaded`**
   - Setup: `getSites` always returns `nil`.
   - Expected: `nil`. A second `at` on the same level makes no second load.
@@ -305,7 +334,7 @@ Expected: the new tests FAIL with `attempt to call a nil value (field 'at')`. Th
 - [ ] **Step 3: Implement `places.at(pos)` and `places.reset()`**
 
 - **Errors:** any engine call that raises (`getSites`, `loadSites`, `getZonesForPosition`, `customFields:get`, `getCurrentLevelIdentifier`, `_tr`) makes `at` return `nil`. Run the whole lookup inside one `pcall`. A `get` that succeeds and returns a non-number counts as priority 0.
-- **Sites:** read `gameplay_city.getSites()`. If it is `nil` and loading hasn't been tried for the current level, call `gameplay_city.loadSites()`, record that level as tried, then read `getSites()` again.
+- **Sites:** read `gameplay_city.getSites()`. If it is `nil` and loading hasn't been tried for the current level, first record that level as tried, then call `gameplay_city.loadSites()`, then read `getSites()` again. Recording first means a loader that throws is still tried only once per level.
 - **Area cache:** a weak-keyed table (`{ __mode = "k" }`) keyed by zone object, replaced whenever the sites object differs from the last one seen.
 - **Names:** translate with `_tr`, or else `translateLanguage(name, name, true)`. A raw name matching `^levels%..+%.zones%.` whose translation is missing or equals the raw name is skipped. Any other name is used as written when untranslated.
 - **Area:** the shoelace area of `vertices[i].pos.x/.y`.
@@ -375,7 +404,7 @@ Use the real signature `hud.payload(hud.new(), now, info)`.
 
 - [ ] **Step 2: Write the failing client tests in `tests/test_client.lua`**
 
-First change `copInChase(env)` to `copInChase(env, overrides)`. It copies each `overrides` key into its setup table before firing `cnr_roundSetup`, and existing callers are unchanged. Call `env.fire("cnr_mode", { version = CNR_VERSION })` before any spectator assertion. Player names are stubbed with `env.mpPlayers[<id>] = { name = "<name>" }`.
+First change `copInChase(env)` to `copInChase(env, overrides)`. It copies each `overrides` key into its setup table before firing `cnr_roundSetup`, and existing callers are unchanged. Call `env.fire("cnr_mode", { version = CNR_VERSION })` before any spectator assertion. Every read of `env.hud().status` happens after an `env.tick(0.2)` that follows `copInChase`. The HUD is pushed on the tick, not on release. Player names are stubbed with `env.mpPlayers[<id>] = { name = "<name>" }`.
 
 - **`the runner label shows from the chase on`**
   - Setup: `copInChase(env, { runnerName = "Bob" })`, then tick 0.2.
@@ -384,14 +413,14 @@ First change `copInChase(env)` to `copInChase(env, overrides)`. It copies each `
   - Setup: as above, then `cnr_roundEnd` with `{ reason = "cancelled" }`, then `copInChase(env, { runnerId = 3, runnerName = "Cara" })`, then tick 0.2.
   - Expected: `status.runner.name == "Cara"`.
 - **`the runner label falls back to the player name`**
-  - Setup: `env.mpPlayers[2] = { name = "Bob" }`, and `copInChase(env)` with no `runnerName`.
+  - Setup: `env.mpPlayers[2] = { name = "Bob" }`, and `copInChase(env)` with no `runnerName`, then tick 0.2.
   - Expected: `status.runner.name == "Bob"`.
 - **`an id-only server name falls back to the player name`**
-  - Setup: `env.mpPlayers[2] = { name = "Bob" }`, and `copInChase(env, { runnerName = "2" })`.
+  - Setup: `env.mpPlayers[2] = { name = "Bob" }`, and `copInChase(env, { runnerName = "2" })`, then tick 0.2.
   - Expected: `"Bob"`.
 - **`the runner label hides an unknown runner and shows AI runner`**
-  - `copInChase(env, { runnerName = "2" })` with no player stub gives `status.runner == nil`.
-  - `copInChase(env, { runnerId = -10, runnerName = "AI runner" })` gives `"AI runner"`.
+  - `copInChase(env, { runnerName = "2" })` with no player stub, then tick 0.2, gives `status.runner == nil`.
+  - In a fresh client, `copInChase(env, { runnerId = -10, runnerName = "AI runner" })`, then tick 0.2, gives `"AI runner"`.
 - **`a spectator sees the runner apart from the watched car`**
   - Setup: fire `cnr_mode`, then `cnr_spectate` with `{ runnerId = 2, runnerName = "Bob", phase = "running", chaseElapsed = 25 }`, then tick 1.
   - Expected: `env.hud().spectate.runner.name == "Bob"`, and `env.hud().spectate.name` is not `nil`.
@@ -416,7 +445,7 @@ Expected: the new tests FAIL, with errors such as `attempt to index a nil value 
   - Add `M.runnerLabel`.
   - `statusBlock` sets `status.runner = info.role == "cop" and M.runnerLabel(info.runnerName) or nil`.
   - `spectateBlock` sets `block.runner = M.runnerLabel(info.runnerName)`. The label is `nil` for a name that isn't a non-empty string.
-- **`HudChase.vue`:** after the timer item and before the tag, add `<span v-if="status.runner" class="item" :title="status.runner.full"><BngIcon :type="<icon>" /><span>Runner: {{ status.runner.name }}</span></span>`. Pick the icon from the set `make vuecheck` checks, for example a person icon.
+- **`HudChase.vue`:** after the timer item and before the tag, add `<span v-if="status.runner" class="item"><BngIcon :type="<icon>" /><span>Runner: {{ status.runner.name }}</span></span>`. Pick the icon from the set `make vuecheck` checks, for example a person icon.
 - **`HudSpectate.vue`:** after the "SPECTATING" item, add the same item for `spectate.runner`.
 
 - [ ] **Step 5: Run the tests to verify they pass**
@@ -459,7 +488,9 @@ git commit -m "feat: show the runner's name to cops and spectators (#150)"
 - Modify: `client/lua/ge/extensions/copsAndRobbers/hudfeed.lua`, the parts selection (lines 216–221).
 - Modify: `client/lua/ge/extensions/copsAndRobbers/hud.lua`: `statusBlock` (lines 190–193) and the `settings` table (line 273).
 - Modify: `client/ui/modules/apps/CopsAndRobbersHud/HudChase.vue` and `HudSettings.vue`.
-- Test: `tests/test_client.lua`, `tests/test_hud.lua`.
+- Modify: `probes/playtest/suites/cnr_177_displays.lua`. Its HUD reader (around line 245) matches `.info-text` ending in `· N s ago`, and the age moves to a sibling. Read the text of the whole `.hud-chase .info` item instead, so the distance and the age come from the same visible item.
+- Modify: `probes/playtest/suites/cnr_lib.lua`. Add `sighting` to the expected preference table in `legacyPreferences` (around line 200) and to the reload check that compares saved preferences (around line 1394), keeping the check for unexpected keys. Also update the matching static fixture in `tests/playtest_suites_test.lua` (around line 1898).
+- Test: `tests/test_client.lua`, `tests/test_hud.lua`, `tests/playtest_suites_test.lua`.
 - Update: `tests/client_traces/*.txt`, by the trace update procedure.
 
 **Interfaces:**
@@ -497,11 +528,13 @@ git commit -m "feat: show the runner's name to cops and spectators (#150)"
 
 The matrix also checks the lookup counts: `env.zoneLookups` is 1 after the LIVE message, still 1 after IN SIGHT (no lookup on IN SIGHT), and 2 after the last sighting.
 
+The same loop runs three more fixtures, each in all six combinations:
+- **Chase start, before any report:** tick 0.2 after `copInChase`. `status.info == nil`, `status.tag == nil`, and `status.runner` is set.
+- **Single zone:** the stub returns only a literal `"Sunset Beach"` (priority -70, area 100000). LIVE with place reads `place = "Sunset Beach"`, and the last sighting reads `place = "Sunset Beach"`. Distance mode is as in the table.
+- **No zone:** the stub returns `{}`. Every row reads as the distance column, in both settings.
+
 The other tests, each with the Apex Fuel stub unless it says otherwise:
 
-- **`no zone keeps distance and direction`**
-  - Setup: a stub that returns `{}`.
-  - Expected: the LIVE and last-seen messages read `640 m`, `N` and `Runner` / `Runner seen`, exactly as in the existing test "a live update without route shows IN SIGHT, with route the live distance".
 - **`switching the setting between LIVE reports changes the line at once`**
   - Setup: fire LIVE at y=640 and tick: the place shows. Set `sighting = "distance"`, move `env.veh.pos` to `vec3(0,100,0)`, and tick 0.2 with no new message.
   - Expected: `info.dist == "640 m"` (the stored distance, not 540 m) and `info.place == nil`. After setting `"place"` and ticking, the place shows again.
@@ -557,9 +590,11 @@ end
   - In `statusBlock`, when `p.place` is set, `status.info = { before = p.before, place = places.text(p.place) }`. Otherwise it is as today. Keep `age` when `infoSeenAt` is a number. Require `copsAndRobbers/places`.
   - In `settings`, add `sighting = prefs.sighting == "distance" and "distance" or "place"`.
 - **`HudChase.vue`:** keep the age out of the clipped text.
-  - Inside `.info-text`, after the `before` span, add `<span v-if="status.info.place" :title="status.info.place">{{ (status.info.before ? ' ' : '') + 'near ' + status.info.place }}</span>`.
+  - Inside `.info-text`, after the `before` span, add `<span v-if="status.info.place">{{ (status.info.before ? ' ' : '') + 'near ' + status.info.place }}</span>`.
   - Move the age span out of `.info-text`, to a sibling right after it inside the `.info` item: `<span v-if="status.info.age" class="info-age">{{ '· ' + status.info.age }}</span>`, with `.info-age { flex: 0 0 auto; white-space: nowrap; }`.
   - `.info-text` keeps its `overflow: hidden; text-overflow: ellipsis` and gets `white-space: nowrap`, so a long place shortens with "…" while the age stays visible.
+  - `.chase-top` changes from `flex-wrap: wrap` to `flex-wrap: nowrap`, and `.info` from `flex: 0 1 auto` to `flex: 1 1 0` (keeping `min-width: 0`). The info item then takes the remaining width of the one row and shrinks, rather than wrapping to a second row.
+  - No `title` attributes: the HUD root has `pointer-events: none`, so a tooltip can't be hovered. The ellipsis is the behaviour.
 - **`HudSettings.vue`:** after the "Route to the runner" row, add a row with the same markup:
   - name `Runner's position`, description `As a cop`;
   - `const SIGHTINGS = [{ value: "place", label: "Place name" }, { value: "distance", label: "Distance" }]`;
@@ -583,13 +618,13 @@ Expected: `bad 0`.
 
 - [ ] **Step 8: Run the full suite**
 
-Run: `make test && make vuecheck`
+Run: `make test && make vuecheck`. `make test` includes `tests/playtest_suites_test.lua`, so the updated `cnr_177_displays` reader and the reload preferences are checked statically too.
 Expected: both exit 0.
 
 - [ ] **Step 9: Commit**
 
 ```bash
-git add client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/hudfeed.lua client/lua/ge/extensions/copsAndRobbers/hud.lua client/ui/modules/apps/CopsAndRobbersHud/HudChase.vue client/ui/modules/apps/CopsAndRobbersHud/HudSettings.vue tests/test_hud.lua tests/test_client.lua tests/client_traces
+git add client/lua/ge/extensions/copsAndRobbers.lua client/lua/ge/extensions/copsAndRobbers/hudfeed.lua client/lua/ge/extensions/copsAndRobbers/hud.lua client/ui/modules/apps/CopsAndRobbersHud/HudChase.vue client/ui/modules/apps/CopsAndRobbersHud/HudSettings.vue probes/playtest/suites/cnr_177_displays.lua probes/playtest/suites/cnr_lib.lua tests/playtest_suites_test.lua tests/test_hud.lua tests/test_client.lua tests/client_traces
 git commit -m "feat: name the runner's position by map zone, with a setting (#134)"
 ```
 
@@ -605,34 +640,51 @@ This task replaces manual in-game checks. The coordinator runs the suite with `A
 - Modify: `tests/playtest_suites_test.lua`. Add `"cnr_chase_names"` to `suiteNames` (line 296) and add a load test in the style of the `cnr_177_displays` one (line 681).
 
 **Interfaces:**
-- Consumes: the rendered HUD from Tasks 3–4 (`.hud-chase`, `.hud-spectate`, the runner item, `.info-text`, `.info-age`), the setting `sighting` through `arcade.ui`, and `require("copsAndRobbers/places").at`.
+- Consumes: the rendered HUD from Tasks 3–4 (`.hud-chase`, `.hud-spectate`, the runner item, `.info`, `.info-text` and `.info-age`), the setting `sighting` through `arcade.ui`, and `require("copsAndRobbers/places").at`.
 - Model: `probes/playtest/suites/cnr_177_displays.lua` and its helpers in `cnr_lib.lua`. Use them to start a round, move cars (`move`), read the DOM (`readDom`), signal between roles, sit out (`sitOut`) and restore state in `cleanup`. Copy their patterns; don't invent new transport.
+
+**Preconditions and state (role `you`):**
+- **First step:** the level must be `west_coast_usa`, or the run FAILs fatally with "stage the test server on West Coast USA". The suite never switches maps while the guests are connected. The coordinator sets the test server's map before the run.
+- **Save and restore:** save the player's `sighting` preference and `uiUnitLength`, then set `sighting = "place"` (through `arcade.ui`) and metric units, as `cnr_177_displays` does for units. Restore both in `steps.cleanup` on every exit.
+- **Expected names:** build each expected place from the game's own translations (`_tr("levels.west_coast_usa.zones.chinatown") .. ", " .. _tr("levels.west_coast_usa.zones.north_belasco")`), so the run doesn't depend on the game language.
+
+**Sightings are delivered, not driven.** The server's sight path doesn't change in this work, and `cnr_177_displays` already covers it. To make each named point reproducible, the suite delivers `cnr_lastSeen` messages to its own client with the existing `deliver` helper (`TriggerClientEvent`), at the fixture positions, during a real round. Both round cars stay parked far apart, out of sight, as `cnr_177_displays` parks them. The suite asserts that no server `cnr_lastSeen` arrives between a delivered message and its reading. If one does, it re-delivers once, then FAILs.
 
 **Required checks**, each a named step that PASSes or FAILs. "Point" means a fixture point from `tests/zone_fixture.lua`.
 
-1. **The map:** the server runs West Coast USA. If not, switch to it as `cnr_mapchange.lua` does, and restore the original map in cleanup.
-2. **The engine** (role `you`, before any round):
-   - `gameplay_city.getSites()` is non-nil without calling `loadSites`. If it is nil, NOTE that and check that `places.at` still answers after its own load.
-   - `places.at(vec3(<point>))` for `apex_fuel_sunray`, `chinatown`, `pit_lane` and `road_crossing` gives the fixture's expected place and district.
+1. **The engine** (role `you`, before the round):
+   - `gameplay_city.getSites()` is non-nil without calling `loadSites`. If it is nil, NOTE it and check that `places.at` still answers.
+   - `places.at(vec3(<point>))` for `apex_fuel_sunray`, `chinatown`, `pit_lane` and `road_crossing` gives the fixture's places, compared through `_tr`.
    - Time 100 lookups with `os.clock()`: PASS under 1 ms each.
-3. **Cop LIVE** (role `you` is the cop, `runner` the runner, `cop` sits out):
-   - Put the runner at the `chinatown` point and the cop 200 m away with a clear line of sight. Then wait for a LIVE `cnr_lastSeen`.
-   - PASS when `.hud-chase` shows `Runner: <runner's BeamMP name>` and the info reads `Runner near Chinatown, North Belasco`.
-4. **Last seen:** move the runner out of sight, staying at the point, until a lost report arrives. PASS when the info reads `Runner seen near Chinatown, North Belasco` and the `.info-age` reads `· N s ago`.
-5. **The setting:** set `sighting = "distance"` through `arcade.ui`. PASS when the next rendered line reads `Runner seen <n> m <dir>` with no new report. Set it back to `place`.
+2. **The round:** start a round as `cnr_177_displays` does, with `you` as cop, `runner` as runner and `cop` sitting out.
+   - PASS when `.hud-chase` shows `Runner: <runner's name>`, where the name is the `runnerName` from the `cnr_roundSetup` event the suite listened to.
+3. **LIVE:**
+   - Deliver `{ live = true, route = true, pos = <chinatown point> }`.
+   - PASS when the `.hud-chase .info` text is `Runner near <Chinatown, North Belasco>`.
+4. **Last seen:**
+   - Deliver `{ pos = <chinatown point> }`.
+   - PASS when the info text is `Runner seen near <…>` and `.info-age` reads `· N s ago`, with N counting up over two reads.
+5. **The setting:**
+   - Set `sighting = "distance"`.
+   - PASS when the info text, with no new delivery, matches `^Runner seen [%d.,]+ k?m [NESW]+`.
+   - Set it back to `place`.
 6. **Width:**
-   - Move the runner to the `pit_lane` point and get a lost report.
-   - PASS when every `.item` in `.chase-top` has the same `offsetTop` (one row), `.info-age` is fully inside `.chase-top`'s rectangle, and the `title` of the place span equals the full text.
-   - Take a screenshot into the run's `shots/`.
+   - Deliver a last sighting at the `pit_lane` point.
+   - Through the DOM bridge, set `.hud-chase`'s `max-width` to `30rem`, enough to force the ellipsis. Then read one numeric verdict, computed in JavaScript, that is true when all of these hold:
+     - the role chip and every `.item` in `.chase-top` share one `offsetTop`;
+     - `.info-text`'s `scrollWidth > clientWidth` (truncated);
+     - `.info-age`'s rectangle lies inside `.chase-top`'s rectangle.
+   - Remove the style. Take one screenshot before removing it.
 7. **Spectator:**
-   - `you` sits out; `runner` and `cop` play a round.
-   - `you` cycles cameras with `h.input("switch_next_vehicle")` at least twice.
-   - PASS when, after each switch, the `.hud-spectate` runner item still reads `Runner: <runner name>`, and the "SPECTATING · …" text has changed at least once.
+   - End the round. `you` sits out (`sitOut(true)`), then `runner` and `cop` play a round started by `you` through the panel.
+   - On `you`, add two distinct steps: `h.on("you", h.input("spectate next 1", "switch_next_vehicle"))` and `h.on("you", h.input("spectate next 2", "switch_next_vehicle"))`. Each is followed by a DOM read returning one numeric verdict, true when the `.hud-spectate` runner item reads `Runner: <runner name>`.
+   - Also record the watched label after each switch. PASS when it changed at least once.
    - Screenshot once.
-8. **Other maps** (role `you`, after the rounds):
-   - Change to Italy, then check `places.at(vec3(172.6, -292.7, 200.4))` gives `Lucera, Island Center`.
-   - Change to Industrial, then check that `places.at` at the player's position returns `nil` without errors.
-   - Restore the original map.
+8. **Other maps, last** (role `you`, after the rounds end and `sitOut(false)`):
+   - Load Italy in local freeroam, as `cnr_mapchange` does. The session ends there, and the run doesn't return to the server.
+   - Check that `places.at(vec3(172.6, -292.7, 200.4))` gives Lucera with Island Center, compared through `_tr`.
+   - Load Industrial. `places.at` at the player's position returns `nil` without errors.
+   - Cleanup restores the preferences and leaves the game in freeroam. The conductor closes it.
 
 - [ ] **Step 1: Write the static test first**
 
@@ -664,5 +716,5 @@ git commit -m "test: playtest suite for runner names and named places (#150, #13
 1. **Whole-branch checks:** run `make test`, `make vuecheck`, `make package` and `make privacy` on the branch head.
 2. **Release branch:** from the maintainer's checkout of `develop`, run `make version V=2.19.1 FROM=main`. Open the PR from `feature/chase-line-names` into `release/2.19.1` with `Fixes #150` and `Fixes #134`, labelled `needs-playtest`.
 3. **Final review:** Codex and Claude review the whole branch diff in parallel. Fix their findings, then move the cards to Review.
-4. **Playtest:** first tell the maintainer, because the run closes and restarts their game. Then run `ARCADE_BASE=~/Projects/beammp-arcade-base make playtest SUITE=cnr_chase_names SHA=<head>`, read `report.txt` and the screenshots, and record the staged SHA with `scripts/board move <n> playtest --staged <head>`. Report the result to the maintainer. `board result` needs their word.
+4. **Playtest:** check that `.testserver/ServerConfig.toml` has West Coast USA as its map (set it if not). Tell the maintainer, because the run closes and restarts their game. Then run `ARCADE_BASE=~/Projects/beammp-arcade-base make playtest SUITE=cnr_chase_names SHA=<head>`, read `report.txt` and the screenshots, and record the staged SHA with `scripts/board move <n> playtest --staged <head>`. Report the result to the maintainer. `board result` needs their word.
 5. **Release and deploy:** merge the feature PR, then the release PR, with the maintainer's go. Merge **Sync main into develop**. After the maintainer's explicit go, deploy, then check the server log for `Cops and Robbers 2.19.1 loaded` and no Lua errors.
