@@ -3,6 +3,7 @@ local fx = dofile("tests/zone_fixture.lua")
 
 local function assertPlace(zones, level, place, district)
   local result = places.pick(zones, level)
+  assert(result, "pick returned nil")
   assertEq(result.place, place, "place")
   assertEq(result.district, district, "district")
 end
@@ -84,4 +85,45 @@ test("text joins place and district", function()
   assertEq(places.text({ place = "Apex Fuel", district = "Sunray Logistics Park" }), "Apex Fuel, Sunray Logistics Park")
   assertEq(places.text({ place = "Oceancrest" }), "Oceancrest")
   assertEq(places.text(nil), nil)
+end)
+
+test("pick: equal district priority goes to the larger area", function()
+  assertPlace({
+    { key = "L", name = "Landmark", priority = 0, area = 10 },
+    { key = "S", name = "Small District", priority = -200, area = 1000 },
+    { key = "B", name = "Big District", priority = -200, area = 5000 },
+  }, nil, "Landmark", "Big District")
+end)
+
+test("pick: equal district priority and area goes to name order", function()
+  assertPlace({
+    { key = "L", name = "Landmark", priority = 0, area = 10 },
+    { key = "Z", name = "Zeta", priority = -200, area = 5000 },
+    { key = "A", name = "Alpha", priority = -200, area = 5000 },
+  }, nil, "Landmark", "Alpha")
+end)
+
+test("pick: the map-wide key is matched without case", function()
+  assertPlace({
+    { key = "levels.italy.zones.lucera", name = "Lucera", priority = 0, area = 87790 },
+    { key = "LEVELS.Italy.ZONES.italy", name = "Italy", priority = -100, area = 16190598 },
+  }, "italy", "Lucera", nil)
+end)
+
+test("pick: unnamed zones are skipped and missing numbers default", function()
+  assertPlace({
+    { key = "x", name = "", priority = 50, area = 1 },
+    { key = "y", priority = 50, area = 1 },
+    { key = "P", name = "Plain", area = 10 },
+    { key = "Q", name = "Quarry", priority = 0 },
+    { key = "D", name = "District", priority = -5, area = 0 / 0 },
+  }, nil, "Plain", "District")
+end)
+
+test("pick: a zone without a key or a non-string level does not raise", function()
+  assertPlace({
+    { name = "Plain", priority = 0, area = 10 },
+    { name = "Shire", priority = -10, area = 100 },
+  }, "italy", "Plain", "Shire")
+  assertPlace({ { key = "P", name = "Plain", priority = 0, area = 10 } }, 7, "Plain", nil)
 end)
