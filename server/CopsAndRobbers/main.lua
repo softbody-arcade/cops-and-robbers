@@ -26,6 +26,10 @@ local spectators = require("arcade.spectators").new(roster, messages)
 local playerColors = require("arcade.playerColors").new(dataDir .. "colors.json", roster, messages)
 local panelService = require("arcade.panel").new(messages, roster)
 local nextRound = require("arcade.autoRounds").new()
+local leaderboardService = require("arcade.leaderboard").new({
+  path = dataDir .. "leaderboard.json", store = store, clock = clock,
+  log = log, roster = roster, send = messages.send,
+})
 local cycle
 local conditions = require("arcade.conditions").new({
   messages = messages, roster = roster, clock = clock, state = function() return cycle:state() end,
@@ -34,7 +38,7 @@ cycle = require("arcade.cycle").new({
   conditions = conditions,
   messages = messages, roster = roster, store = store, clock = clock,
   settings = settings, traffic = trafficService, cars = cars, spectators = spectators,
-  playerColors = playerColors, panel = panelService, autoRounds = nextRound,
+  playerColors = playerColors, panel = panelService, autoRounds = nextRound, leaderboard = leaderboardService,
   dataDir = dataDir, map = tostring(MP.Get(MP.Settings.Map) or ""):match("levels/([^/]+)/") or "unknown",
 }, manifest)
 local ctx = cycle:context()
@@ -42,15 +46,17 @@ FS.CreateDirectory(stationsDir)
 settings:load()
 local game = gameModule.new(ctx)
 cycle:attach(game)
+leaderboardService:attach(game)
 
 math.randomseed(os.time())
 
-game:loadLeaderboard()
+leaderboardService:load()
 game:loadBuild()
 playerColors:load()
 game:loadStations()
 
 function cnrOnLightningClock(pid, data) return ctx.conditions:onClockRequest(pid, data) end
+function cnrOnBoard(pid, data) return leaderboardService:onBoard(pid, data) end
 function cnrOnPanel(pid, data) return cycle:onPanel(pid, data) end
 function cnrOnVehicleSpawn(pid, vid, data) return cycle:onVehicleSpawn(pid, vid, data) end
 function cnrOnVehicleEdited(pid, vid, data) return cycle:onVehicleEdited(pid, vid, data) end
@@ -69,6 +75,7 @@ MP.RegisterEvent("onVehicleReset", "cnrOnVehicleReset")
 MP.RegisterEvent("onPlayerJoin", "cnrOnPlayerJoin")
 MP.RegisterEvent("onPlayerDisconnect", "cnrOnPlayerDisconnect")
 MP.RegisterEvent("cnr_panel", "cnrOnPanel")
+MP.RegisterEvent("cnr_board", "cnrOnBoard")
 MP.RegisterEvent("cnr_lightningClock", "cnrOnLightningClock")
 for _, event in ipairs(manifest.clientEvents) do
   local suffix = event:gsub("^cnr_", "")

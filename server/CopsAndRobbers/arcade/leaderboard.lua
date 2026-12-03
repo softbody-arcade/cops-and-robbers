@@ -20,7 +20,7 @@ function M.new(opts)
   local path, store, clock = opts.path, opts.store, opts.clock
   local log, roster, send = opts.log, opts.roster, opts.send
   local subs = roster:perPlayer("boardSubs", "early")
-  local doc, locked = M.document()
+  local doc, locked = M.document(), "the leaderboard has not been loaded"
   local hooks
   local service = {}
 
@@ -88,7 +88,7 @@ function M.new(opts)
       subs[pid] = nil
     elseif msg.action == "open" or msg.action == "filter" or (msg.action == "more" and subs[pid]) then
       subs[pid] = hooks:boardSubscription(subs[pid], msg)
-      sendBoard(pid)
+      if subs[pid] ~= nil then sendBoard(pid) end
     end
   end
 

@@ -5,14 +5,14 @@ local function run(player, s, model)
   return {player=player, survivedSeconds=s, map="west_coast_usa", model=model or "pickup", config="x", releasedAt=0, endedAt=s, endReason="caught"}
 end
 
-test("load handles nil and missing runs", function()
+test("document handles nil and missing runs", function()
   assertEq(leaderboardStore.document(nil).format, 2)
   assertEq(#leaderboardStore.document(nil).runs, 0)
   assertEq(#leaderboardStore.document({}).runs, 0)
   assertEq(#leaderboardStore.document({runs={run("a", 1)}}).runs, 1)
 end)
 
-test("add appends", function()
+test("append adds runs", function()
   local b = leaderboardStore.document(nil)
   leaderboardStore.append(b, run("a", 1))
   leaderboardStore.append(b, run("a", 2))

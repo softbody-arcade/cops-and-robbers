@@ -3,7 +3,6 @@ local parseVehicleData = require("arcade.cycle").parseVehicleData
 local parseText = require("arcade.commands").parseText
 local colors = require("arcade.colors")
 local leaderboard = require("cnr.leaderboard")
-local leaderboardStore = require("arcade.leaderboard")
 local panel = require("cnr.panel")
 local round = require("cnr.round")
 local rules = require("cnr.rules")
@@ -23,7 +22,7 @@ function M.manifest(version)
     clientEvents = {
       "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
       "cnr_aiVehicles", "cnr_trafficCars", "cnr_color", "cnr_sitOut", "cnr_sight", "cnr_cover",
-      "cnr_board", "cnr_setup", "cnr_change", "cnr_missing",
+      "cnr_setup", "cnr_change", "cnr_missing",
     },
   }
 end
@@ -79,58 +78,16 @@ function M.new(ctx)
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
   local sharedRulesSignature
-  local boardSubs = roster:perPlayer("boardSubs", "early")
 
-  local leaderboardPath = ctx.dataDir .. "leaderboard.json"
-  local board, leaderboardLocked
-
-  function game:loadLeaderboard()
-    local decoded, corrupt, bytes, readErr, code = ctx.store.decode(leaderboardPath, log)
-    leaderboardLocked = nil
-    if readErr and code ~= 2 then
-      leaderboardLocked = "the old file could not be read"
-      log("could not read leaderboard.json: " .. tostring(readErr) .. "; runs are not saved until the server restarts")
-    elseif corrupt or bytes == "" or not leaderboardStore.validShape(decoded) then
-      local prefix = leaderboardPath .. ".corrupt-" .. ctx.clock.unixTime()
-      local aside, index = prefix, 1
-      local ok, moved, err = pcall(function()
-        while FS.Exists(aside) do
-          index = index + 1
-          aside = prefix .. "-" .. index
-        end
-        local archived, archive = ctx.store.archiveSavingBackup(leaderboardPath, aside)
-        if not archived then return nil, archive end
-        if archive then log("kept the previous leaderboard backup at " .. archive) end
-        return FS.Rename(leaderboardPath, aside)
-      end)
-      if not ok then err, moved = moved, nil end
-      if not moved then
-        leaderboardLocked = "the old file could not be moved aside"
-        log(string.format("leaderboard.json was unreadable but could not be moved to %s (%s): runs are not saved until the server restarts", aside, tostring(err)))
-      else
-        log(string.format("leaderboard.json was unreadable, moved to %s; starting a fresh one", aside))
-      end
-      decoded = nil
-    end
-    board = leaderboardStore.document(decoded)
-  end
-
-  local function saveLeaderboard(run)
-    leaderboardStore.append(board, run)
-    if leaderboardLocked then return log("leaderboard not saved: " .. leaderboardLocked) end
-    local ok, err = ctx.store.writeJson(leaderboardPath, board)
-    if not ok then log("could not save leaderboard.json: " .. err) end
-  end
-
-  local function boardState(sub, viewerKey)
-    sub = type(sub) == "table" and sub or { map = game.mapName }
+  function game:boardView(sub, viewerKey, doc)
+    sub = type(sub) == "table" and sub or { map = self.mapName }
     local f = {
       map = sub.map ~= "all" and sub.map or nil,
       mode = (sub.mode == "random" or sub.mode == "evolving") and sub.mode or nil,
       traffic = (sub.traffic == "with" or sub.traffic == "runner" or sub.traffic == "without") and sub.traffic or nil,
     }
     local runners, mine = {}, nil
-    for rank, entry in ipairs(leaderboard.runners(board, f, math.huge)) do
+    for rank, entry in ipairs(leaderboard.runners(doc, f, math.huge)) do
       if rank <= BOARD_TOP then
         runners[rank] = entry
       elseif entry.key == viewerKey then
@@ -142,56 +99,40 @@ function M.new(ctx)
       if e.key == viewerKey then e.me = true end
       e.key = nil
     end
-    local cops = leaderboard.cops(board, f, BOARD_TOP, game.current.cfg.assistMinSightPercent)
+    local cops = leaderboard.cops(doc, f, BOARD_TOP, self.current.cfg.assistMinSightPercent)
     for _, c in ipairs(cops) do
       if c.key == viewerKey then c.me = true end
       c.key = nil
     end
-    local players = leaderboard.players(board, f, game.current.cfg.assistMinSightPercent)
+    local players = leaderboard.players(doc, f, self.current.cfg.assistMinSightPercent)
     for _, p in ipairs(players) do
       if p.key == viewerKey then p.me = true end
       p.key = anonymous(tostring(p.key))
     end
     local limit = sub.rounds or ROUNDS_DEFAULT
-    local rounds, total = leaderboard.rounds(board, f, limit)
+    local rounds, total = leaderboard.rounds(doc, f, limit)
     for _, r in ipairs(rounds) do
       r.playerKey = anonymous(tostring(r.playerKey))
       for _, c in ipairs(r.cops) do c.key = anonymous(tostring(c.key)) end
     end
     return {
-      map = game.mapName, maps = leaderboard.maps(board), filter = sub.map or game.mapName, mode = f.mode or "all", traffic = f.traffic or "all",
+      map = self.mapName, maps = leaderboard.maps(doc), filter = sub.map or self.mapName, mode = f.mode or "all", traffic = f.traffic or "all",
       runners = runners, cops = cops, players = players, mine = mine,
       rounds = rounds, moreRounds = (total > #rounds and limit < ROUNDS_MAX) or nil,
     }
   end
 
-  local function sendBoard(pid)
-    local ok, state = pcall(boardState, boardSubs[pid], roster:key(pid))
-    if ok then send(pid, "cnr_boardState", state) else log("board update failed: " .. tostring(state)) end
-  end
-
-  local function pushBoard()
-    for pid in pairs(boardSubs) do sendBoard(pid) end
-  end
-
-  function game:updateBoard(pid, msg)
-    if msg.action == "close" then
-      boardSubs[pid] = nil
-    elseif msg.action == "open" or msg.action == "filter" then
-      local sub = boardSubs[pid] or { map = game.mapName }
-      if msg.action == "filter" then
-        sub = {
-          map = type(msg.map) == "string" and msg.map or sub.map, mode = type(msg.mode) == "string" and msg.mode or nil,
-          traffic = type(msg.traffic) == "string" and msg.traffic or nil, rounds = sub.rounds,
-        }
-      end
-      boardSubs[pid] = sub
-      sendBoard(pid)
-    elseif msg.action == "more" and boardSubs[pid] then
-      local sub = boardSubs[pid]
+  function game:boardSubscription(sub, msg)
+    sub = sub or { map = self.mapName }
+    if msg.action == "filter" then
+      return {
+        map = type(msg.map) == "string" and msg.map or sub.map, mode = type(msg.mode) == "string" and msg.mode or nil,
+        traffic = type(msg.traffic) == "string" and msg.traffic or nil, rounds = sub.rounds,
+      }
+    elseif msg.action == "more" then
       sub.rounds = math.min((sub.rounds or ROUNDS_DEFAULT) + ROUNDS_STEP, ROUNDS_MAX)
-      sendBoard(pid)
     end
+    return sub
   end
 
   function game:pushRules(pid, onlyChanged)
@@ -223,7 +164,7 @@ function M.new(ctx)
   function game:settingsChanged(keys)
     self:rulesChanged()
     ctx.panel:push()
-    pushBoard()
+    ctx.leaderboard:push()
   end
 
   function game:placing(pid)
@@ -471,9 +412,9 @@ function M.new(ctx)
         end
         if self.currentRunnerKey then self.runCounts[self.currentRunnerKey] = (self.runCounts[self.currentRunnerKey] or 0) + 1 end
         self.plannedRunnerKey = nil
-        saveLeaderboard(run)
-        pushBoard()
-        local top = leaderboard.runners(board, self.mapName, 3)
+        ctx.leaderboard:add(run)
+        ctx.leaderboard:push()
+        local top = leaderboard.runners(ctx.leaderboard:document(), self.mapName, 3)
         for pid in pairs(roster:players()) do
           local viewerKey = roster:key(pid)
           local rows = {}
@@ -1349,12 +1290,6 @@ function M.new(ctx)
     if not decoded or type(decoded.ai) ~= "table" then return end
     local owned = cars:vehicles(pid)
     for _, a in ipairs(decoded.ai) do registerAICar(pid, a, owned) end
-  end
-
-  function clientEvents.cnr_board(pid, data)
-    local msg = decodePacket(data)
-    if not msg then return end
-    game:updateBoard(pid, msg)
   end
 
   function clientEvents.cnr_sight(pid, data)

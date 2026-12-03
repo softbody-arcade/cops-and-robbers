@@ -51,7 +51,7 @@ end
 
 local function viewHooks()
   return {
-    boardSubscription = function(sub, previous, msg)
+    boardSubscription = function(self, previous, msg)
       return { action = msg.action, previous = previous }
     end,
     boardView = function(_, sub, key, doc)
@@ -214,4 +214,60 @@ serviceTest("early leave drops the subscription", function(env, service, _, rost
   roster:leaveEarly(1)
   service:push()
   assertEq(#env.sent, 1)
+end)
+
+serviceTest("add before load does not save", function(env, service)
+  service:add({ player = "Alex" })
+  assertEq(#env.writes, 0)
+  assertEq(#env.logs, 1)
+end)
+
+serviceTest("a nil subscription sends nothing and clears the previous subscription", function(env, service)
+  local hooks = viewHooks()
+  function hooks:boardSubscription(previous, msg)
+    if msg.action == "open" then return { action = msg.action } end
+  end
+  service:attach(hooks)
+  request(service, 1, "filter")
+  assertEq(#env.sent, 0)
+  request(service, 1, "open")
+  assertEq(#env.sent, 1)
+  request(service, 1, "filter")
+  request(service, 1, "more")
+  service:push()
+  assertEq(#env.sent, 1)
+  assertEq(#env.logs, 0)
+end)
+
+serviceTest("a failed backup archive locks saving without moving the old file", function(env, service, store, _, path)
+  write(path, "{")
+  store.decode = function() return nil, true, "{" end
+  store.archiveSavingBackup = function() return nil, "archive denied" end
+  service:load()
+  assertEq(FS.Exists(path), true)
+  assertEq(FS.Exists(env.aside), false)
+  assertEq(env.logs[1], "leaderboard.json was unreadable but could not be moved to " .. env.aside
+    .. " (archive denied): runs are not saved until the server restarts")
+  service:add({})
+  assertEq(#env.writes, 0)
+end)
+
+serviceTest("load logs the archived backup path", function(env, service, store, _, path)
+  write(path, "{")
+  store.decode = function() return nil, true, "{" end
+  local backup = env.aside .. ".saving-backup"
+  store.archiveSavingBackup = function() return true, backup end
+  service:load()
+  assertEq(env.logs[1], "kept the previous leaderboard backup at " .. backup)
+  assertEq(FS.Exists(env.aside), true)
+end)
+
+serviceTest("load locks saving when the move throws", function(env, service, store)
+  store.decode = function() return nil, true, "{" end
+  FS.Rename = function() error("move denied", 0) end
+  service:load()
+  assertEq(env.logs[1], "leaderboard.json was unreadable but could not be moved to " .. env.aside
+    .. " (move denied): runs are not saved until the server restarts")
+  service:add({})
+  assertEq(#env.writes, 0)
 end)
