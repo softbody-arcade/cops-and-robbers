@@ -209,22 +209,18 @@ A new pure module, `places.lua`, with two layers:
 - **Client traces:** recorded client traces change only where the new items and the new `sighting` setting appear, including every HUD payload's `settings` and the preference-write traces. The plan names each trace update.
 - **`make vuecheck`** for the HUD changes. `luajit -bl` for every changed Lua file.
 
-### Engine assumptions to check in game
+### Engine assumptions and in-game checks: the `cnr_chase_names` playtest suite
 
-These are checked with a temporary GE extension, following the repo's probe rules, before asking a person:
+The repo's launcher-driven playtest tooling (`make playtest SUITE=cnr_chase_names SHA=<head>`) runs every in-game check with no one playing. It stages the test server, starts the maintainer's game and two guest clients, runs the suite, and writes a report with screenshots. The suite reads the rendered HUD, as `cnr_177_displays` does. It checks:
 
-1. In a BeamMP session on West Coast USA, `gameplay_city.getSites()` returns the level's sites without calling `loadSites`. If it doesn't, `places.at` falls back to `loadSites()`; the probe also confirms that call works there.
-2. `getZonesForPosition` at the fixture's points, at car height, returns the zones the fixture expects. A point under an overpass gives the road the car is on.
-3. `_tr` returns "Apex Fuel" and "East Belasco" in an English game.
-4. A lookup costs well under a millisecond, so once per LIVE message is safe.
-5. On Italy, one point returns an Italian zone name. On Industrial, lookups return no zones without errors.
+1. **The zone module:** in a BeamMP session on West Coast USA, `gameplay_city.getSites()` has the level's sites. If it doesn't, `places.at` loads them itself.
+2. **The zones:** at the fixture's points, the lookup returns the zones and English names the tests expect, and a lookup costs under a millisecond.
+3. **A cop's chase line:** the cop sees `Runner: <name>`, a LIVE place, and a last-seen place with its age. Switching to Distance changes the line at once.
+4. **Width:** with a long place name, the chase line stays on one row, the age stays visible, and the full place is in the tooltip.
+5. **Spectating:** the runner label stays put while the spectator cycles cameras.
+6. **Other maps:** on Italy a town is named. On Industrial lookups return nothing without errors.
 
-### In-game checks (maintainer)
-
-Only what a player has to see:
-
-1. **Two players, West Coast USA.** The cop reads "Runner: <name>" from the start of the chase, and a named last sighting after losing the runner near downtown. The cop then switches the setting to Distance mid-chase and the line changes at once. Pass: the names are right, the line fits next to the timer without wrapping, and the setting switch works. Resolves: whether the text length and the "near" wording read well in a real chase.
-2. **A spectator** cycles cameras during that chase. Pass: "Runner: <name>" stays put while "SPECTATING · …" changes. Resolves: whether the two labels can be confused.
+The maintainer only hears about a check the suite can't settle.
 
 ## Constraints and known facts
 
