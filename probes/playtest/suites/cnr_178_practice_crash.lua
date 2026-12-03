@@ -32,7 +32,7 @@ local function listen(ctx)
     s.crashVisible = s.crashVisible or crash
   end
   _G.cnr178Hud = s.hudReader
-  copsAndRobbers.ui({action="hello"})
+  arcade.ui({action="hello"})
 end
 
 local function readHud(ctx)
@@ -58,7 +58,7 @@ local function hudReady(ctx)
   readHud(ctx)
   if s.hidden and not s.unhid then
     s.unhid = true
-    copsAndRobbers.ui({action="setting", key="hudHidden", value=false})
+    arcade.ui({action="setting", key="hudHidden", value=false})
   end
   return s.lobby and s.hud and s.announce
 end
@@ -107,10 +107,9 @@ local function prepareIssuer(s)
     s.previousFps = cap
     CppSettings.fpsLimitBackground = DRIVE_FPS
   end
-  local preferences = require("copsAndRobbers/playerSettings")
-  if preferences.load(jsonReadFile(preferences.FILE)).model then
+  if arcade.prefs.values().model then
     s.restoreModel = true
-    copsAndRobbers.ui({action="setting", key="model", value=false})
+    arcade.ui({action="setting", key="model", value=false})
   end
 end
 
@@ -162,7 +161,7 @@ local function observerCar(s)
     if fixture == s.fixture then return fixture end
     return
   end
-  local personal = require("copsAndRobbers/spectator").personalCar()
+  local personal = arcade.spectate.personalCar()
   if personal then return personal end
   -- A seated car is absent from personalCar() until BeamMP acknowledges its spawn.
   local seated = getPlayerVehicle(0)
@@ -194,12 +193,12 @@ end
 local function cleanup(ctx)
   local s = ctx.state
   if s.previousFps and CppSettings.fpsLimitBackground == DRIVE_FPS then CppSettings.fpsLimitBackground = s.previousFps end
-  if s.restoreModel then copsAndRobbers.ui({action="setting", key="model", value=true}) end
+  if s.restoreModel then arcade.ui({action="setting", key="model", value=true}) end
   if s.observePosition and positionGE and positionGE.sendVehiclePosRot == s.observePosition then
     positionGE.sendVehiclePosRot = s.positionSender
   end
   if _G.cnr178Hud == s.hudReader then _G.cnr178Hud = nil end
-  if s.unhid then copsAndRobbers.ui({action="setting", key="hudHidden", value=true}) end
+  if s.unhid then arcade.ui({action="setting", key="hudHidden", value=true}) end
   if s.fixtureId and not removeFixture(s) then
     -- Runner results close when this callback returns. Record the uncertainty
     -- now, then report the eventual outcome in the engine log.

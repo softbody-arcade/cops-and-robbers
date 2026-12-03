@@ -1,0 +1,105 @@
+extensions.hook "onFilesChanged" {[1.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.json",["type"]="added"},[2.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHud/app.vue",["type"]="added"},[3.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.json",["type"]="added"},[4.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersAnnouncements/app.vue",["type"]="added"},[5.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.json",["type"]="added"},[6.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersHowToPlay/app.vue",["type"]="added"},[7.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.json",["type"]="added"},[8.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersPanel/app.vue",["type"]="added"},[9.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.json",["type"]="added"},[10.0000]={["filename"]="/ui/modules/apps/CopsAndRobbersLeaderboard/app.vue",["type"]="added"}}
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="dropPlayerAtCamera",[2.0000]="saveHome",[3.0000]="reload_vehicle",[4.0000]="reload_all_vehicles",[5.0000]="reset_all_physics",[6.0000]="vehicle_selector",[7.0000]="dropPlayerAtCameraNoReset",[8.0000]="nodegrabberGrab",[9.0000]="toggleWalkingMode",[10.0000]="photomode",[11.0000]="toggleTrackBuilder",[12.0000]="toggleConsoleNG",[13.0000]="cefdev_console_toggle",[14.0000]="lua_reload",[15.0000]="toggleTraffic",[16.0000]="toggleAITraffic",[17.0000]="debugmode_reset",[18.0000]="recover_vehicle",[19.0000]="recover_vehicle_alt",[20.0000]="recover_to_last_road",[21.0000]="loadHome"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" true
+replace "freeroam_bigMapMode.teleportToPoi"
+replace "resetGameplay"
+replace "spawn.teleportToLastRoad"
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" true
+replace "core_vehicle_partmgmt.setNewParts"
+replace "core_vehicle_partmgmt.setConfig"
+replace "core_vehicle_partmgmt.setConfigOfVehicle"
+replace "core_vehicle_partmgmt.setPartsConfig"
+replace "core_vehicle_partmgmt.setPartsTreeConfig"
+replace "core_vehicle_partmgmt.resetConfig"
+replace "core_vehicle_partmgmt.reset"
+replace "core_vehicle_partmgmt.loadLocal"
+replace "core_vehicle_partmgmt.setConfigVars"
+replace "core_vehicle_partmgmt.setConfigPaints"
+replace "core_vehicle_colors.setVehicleColor"
+replace "core_vehicle_colors.setVehiclePaint"
+gameplay_traffic.removeTraffic 100.0000
+veh:setDynDataFieldbyName "car#1" "isTraffic" 0.0000 ""
+gameplay_traffic.deleteVehicles
+commands.setFreeCamera
+veh:delete "car#1"
+veh:delete "car#2"
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="dropPlayerAtCamera",[2.0000]="saveHome",[3.0000]="reload_vehicle",[4.0000]="reload_all_vehicles",[5.0000]="reset_all_physics",[6.0000]="vehicle_selector",[7.0000]="dropPlayerAtCameraNoReset",[8.0000]="nodegrabberGrab",[9.0000]="toggleWalkingMode",[10.0000]="photomode",[11.0000]="toggleTrackBuilder",[12.0000]="toggleConsoleNG",[13.0000]="cefdev_console_toggle",[14.0000]="lua_reload",[15.0000]="toggleTraffic",[16.0000]="toggleAITraffic",[17.0000]="debugmode_reset",[18.0000]="recover_vehicle",[19.0000]="recover_vehicle_alt",[20.0000]="recover_to_last_road",[21.0000]="loadHome",[22.0000]="accelerate",[23.0000]="brake",[24.0000]="accelerate_brake",[25.0000]="steer_left",[26.0000]="steer_right",[27.0000]="steering",[28.0000]="clutch",[29.0000]="parkingbrake",[30.0000]="parkingbrake_temporary",[31.0000]="parkingbrake_toggle",[32.0000]="shiftUp",[33.0000]="shiftDown",[34.0000]="gearR",[35.0000]="gearN",[36.0000]="gear1",[37.0000]="gear2",[38.0000]="gear3",[39.0000]="gear4",[40.0000]="gear5",[41.0000]="gear6",[42.0000]="gear7",[43.0000]="gear8",[44.0000]="toggleShifterMode",[45.0000]="activateStarterMotor",[46.0000]="setIgnitionLevel0",[47.0000]="setIgnitionLevel1",[48.0000]="setIgnitionLevel2",[49.0000]="setIgnitionLevel3",[50.0000]="setIgnitionLevel1Momentary",[51.0000]="setIgnitionLevel2Momentary",[52.0000]="setIgnitionLevel3Momentary",[53.0000]="toggleESCMode",[54.0000]="nextESCMode",[55.0000]="previousESCMode",[56.0000]="toggle_headlights",[57.0000]="highbeam",[58.0000]="toggle_foglights",[59.0000]="toggle_left_signal",[60.0000]="toggle_right_signal",[61.0000]="toggle_hazard_signal",[62.0000]="toggle_lightbar_signal",[63.0000]="toggle_underglow",[64.0000]="toggleLightbarMode",[65.0000]="horn",[66.0000]="toggleDiffMode",[67.0000]="toggle4WDStatus",[68.0000]="toggleRangeStatus",[69.0000]="toggleTransbrake",[70.0000]="toggleLineLock",[71.0000]="overrideNitrousOxide",[72.0000]="toggleNitrousOxide",[73.0000]="toggleTwoStep",[74.0000]="increaseTwoStepRPM",[75.0000]="decreaseTwoStepRPM",[76.0000]="set_cc_speed",[77.0000]="reset_cc_speed",[78.0000]="increase_cc_speed",[79.0000]="decrease_cc_speed",[80.0000]="increase_cc_speed_large",[81.0000]="decrease_cc_speed_large",[82.0000]="disable_cc",[83.0000]="toggleRadialMenuFavorites",[84.0000]="toggleRadialMenuMulti",[85.0000]="toggleRadialMenuPlayerVehicle",[86.0000]="toggleRadialMenuSandbox",[87.0000]="toggleRadialMenuVehicleFeatures"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" true
+core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=false,["config"]="vehicles/pickup/base.pc",["pos"]={["x"]=0.0000,["y"]=60.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}}
+veh:queueLuaCommand "car#3" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=false,["config"]="vehicles/pickup/base.pc",["pos"]={["x"]=0.0000,["y"]=122.2222,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=-1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000}}
+veh:queueLuaCommand "car#4" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+replace "core_vehicles.spawnNewVehicle"
+replace "core_vehicles.replaceVehicle"
+replace "core_vehicles.cloneCurrent"
+replace "core_vehicles.spawnDefault"
+replace "core_vehicles.removeCurrent"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#4" "controller.setFreeze(1)"
+TriggerServerEvent "cnr_aiVehicles" {["ai"]={[1.0000]={["id"]=-10.0000,["instance"]=1.0000,["vid"]=202.0000},[2.0000]={["id"]=-11.0000,["instance"]=2.0000,["vid"]=203.0000}}}
+veh:queueLuaCommand "car#4" "electrics.set_lightbar_signal(1)"
+veh:queueLuaCommand "car#3" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+veh:queueLuaCommand "car#4" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#4" "controller.setFreeze(1)"
+be:enterVehicle 0.0000 "car#3"
+commands.setGameCamera
+veh:queueLuaCommand "car#3" "controller.setFreeze(1)"
+veh:queueLuaCommand "car#4" "controller.setFreeze(1)"
+be:enterVehicle 0.0000 "car#4"
+veh:queueLuaCommand "car#3" "controller.setFreeze(0)"
+veh:queueLuaCommand "car#3" "ai.setTargetObjectID(203)"
+veh:queueLuaCommand "car#3" "ai.setMode(\"flee\")"
+veh:queueLuaCommand "car#4" "controller.setFreeze(0)"
+veh:queueLuaCommand "car#4" "ai.setTargetObjectID(202)"
+veh:queueLuaCommand "car#4" "ai.setMode(\"chase\")"
+TriggerServerEvent "cnr_cover" {["covered"]=true}
+veh:queueLuaCommand "car#4" "electrics.set_lightbar_signal(1)"
+veh:queueLuaCommand "car#3" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+veh:queueLuaCommand "car#4" "if input and input.setAllowedInputSource then for _, t in ipairs({ 'steering', 'throttle', 'brake', 'parkingbrake', 'clutch' }) do input.setAllowedInputSource(t, 'ai', true) input.setAllowedInputSource(t, 'local', false) end end"
+veh:queueLuaCommand "car#3" "ai.setMode(\"disabled\")"
+veh:delete "car#3"
+veh:queueLuaCommand "car#4" "ai.setMode(\"disabled\")"
+veh:delete "car#4"
+restore "core_vehicles.spawnNewVehicle"
+restore "core_vehicles.replaceVehicle"
+restore "core_vehicles.cloneCurrent"
+restore "core_vehicles.spawnDefault"
+restore "core_vehicles.removeCurrent"
+core_vehicles.spawnNewVehicle "pickup" {["autoEnterVehicle"]=true,["config"]={["parts"]={["pickup_engine"]="v8",["pickup_paint_design"]="stripes"},["vars"]={["gear1"]=3.1000}},["pos"]={["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["safeSpawn"]=false}
+be:enterVehicle 0.0000 "car#5"
+core_vehicles.spawnNewVehicle "cargotrailer" {["autoEnterVehicle"]=false,["pos"]={["x"]=0.0000,["y"]=-5.0000,["z"]=0.0000},["rot"]={["dir"]={["x"]=0.0000,["y"]=1.0000,["z"]=0.0000},["up"]={["x"]=0.0000,["y"]=0.0000,["z"]=1.0000},["w"]=1.0000,["x"]=0.0000,["y"]=0.0000,["z"]=0.0000},["safeSpawn"]=false}
+core_groundMarkers.setPath nil
+core_input_actionFilter.setGroup "cnr_locked" {[1.0000]="toggleCamera",[2.0000]="dropCameraAtPlayer",[3.0000]="dropPlayerAtCamera",[4.0000]="saveHome",[5.0000]="reload_vehicle",[6.0000]="reload_all_vehicles",[7.0000]="reset_all_physics",[8.0000]="vehicle_selector",[9.0000]="dropPlayerAtCameraNoReset",[10.0000]="nodegrabberGrab",[11.0000]="switch_next_vehicle",[12.0000]="switch_previous_vehicle",[13.0000]="toggleWalkingMode",[14.0000]="photomode",[15.0000]="toggleTrackBuilder",[16.0000]="toggleConsoleNG",[17.0000]="cefdev_console_toggle",[18.0000]="lua_reload",[19.0000]="toggleTraffic",[20.0000]="toggleAITraffic",[21.0000]="debugmode_reset"}
+core_input_actionFilter.addAction 0.0000 "cnr_locked" false
+restore "freeroam_bigMapMode.teleportToPoi"
+restore "resetGameplay"
+restore "spawn.teleportToLastRoad"
+veh:queueLuaCommand "car#5" "if cnrOrig then recovery.startRecovering, recovery.stopRecovering, recovery.loadHome = cnrOrig.s, cnrOrig.t, cnrOrig.h; cnrOrig = nil end"
+core_input_actionFilter.setGroup "cnr_resetKey" {[1.0000]="reset_physics"}
+core_input_actionFilter.addAction 0.0000 "cnr_resetKey" false
+core_input_actionFilter.setGroup "cnr_parts" {[1.0000]="parts_selector"}
+core_input_actionFilter.addAction 0.0000 "cnr_parts" false
+core_input_actionFilter.setGroup "cnr_lightbar" {[1.0000]="toggle_lightbar_signal",[2.0000]="toggleLightbarMode"}
+core_input_actionFilter.addAction 0.0000 "cnr_lightbar" false
+restore "core_vehicle_partmgmt.setNewParts"
+restore "core_vehicle_partmgmt.setConfig"
+restore "core_vehicle_partmgmt.setConfigOfVehicle"
+restore "core_vehicle_partmgmt.setPartsConfig"
+restore "core_vehicle_partmgmt.setPartsTreeConfig"
+restore "core_vehicle_partmgmt.resetConfig"
+restore "core_vehicle_partmgmt.reset"
+restore "core_vehicle_partmgmt.loadLocal"
+restore "core_vehicle_partmgmt.setConfigVars"
+restore "core_vehicle_partmgmt.setConfigPaints"
+restore "core_vehicle_colors.setVehicleColor"
+restore "core_vehicle_colors.setVehiclePaint"
+veh:setClusterPosRelRot "car#6" -1.0000 0.0000 -5.0000 0.0000 0.0000 0.0000 0.0000 1.0000
+guihooks.trigger "CnRHud" {["catch"]={["percent"]=0.0000,["visible"]=false},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="result",["notices"]={},["result"]={["rows"]={},["runner"]="Bob",["time"]="0:30",["title"]="ROUND ENDED"},["visible"]=true}
+ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+ui_appLayouts.saveLayout {["apps"]={[1.0000]={["appName"]="copsAndRobbersHud",["placement"]={["bottom"]="2em",["height"]="22em",["left"]="50%",["right"]="",["top"]="",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}},[2.0000]={["appName"]="copsAndRobbersAnnouncements",["placement"]={["bottom"]="",["height"]="12em",["left"]="50%",["right"]="",["top"]="10em",["width"]="40em"},["settings"]={["cnrAutoPlaced"]=true}}},["filename"]="/settings/ui_apps/layouts/beammp.uilayout.json"}
+ui_appLayouts.setCurrentLayout "/settings/ui_apps/layouts/beammp.uilayout.json"
+veh:queueLuaCommand "car#5" "local c = beamstate.couplerCache[22]\nif c and c.couplerTag == \"tow_hitch\" and obj:getNodeLatch(c.cid) <= 0 and obj:getNodeCoupler(c.cid) <= 0 then\n  obj:attachExternalCoupler(c.cid, 205, 11, c.couplerStrength or 1000000, c.couplerRadius or 0.2,\n    c.couplerLockRadius or 0.025, c.couplerLatchSpeed or 0.3, c.couplerTargets or 0)\nend\n"
+guihooks.trigger "CnRHud" {["catch"]={["percent"]=0.0000,["visible"]=false},["driving"]=false,["help"]={["open"]=false,["units"]="metric"},["mode"]="result",["notices"]={},["result"]={["rows"]={},["runner"]="Bob",["time"]="0:30",["title"]="ROUND ENDED"},["visible"]=true}

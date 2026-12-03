@@ -1,8 +1,11 @@
-local game = require("copsAndRobbers/game")
+local game = require("arcade/game")
+local carUtil = require("arcade/carUtil")
+local cars = require("arcade/cars")
 
 local M = {}
 
-local parked, restoring
+local parked, restoring, watchedId, hadParked
+local bystander = false
 local hitchWait = 0
 local HITCH_SETTLE_SECONDS, HITCH_TIMEOUT_SECONDS = 0.2, 10
 local HITCH_RETRY_SECONDS = 0.5
@@ -21,20 +24,19 @@ local function isTraffic(id)
   return type(entry) == "table" and entry.isAi == true
 end
 
-local function ownCars(aiCars)
+local function ownCars(skipDisposable)
   local list, seen = {}, {}
-  for _, car in ipairs(aiCars or {}) do seen[car.obj:getID()] = true end
   local parking = gameplay_parking
   local parkedCars = parking and parking.getParkedCarsData and parking.getParkedCarsData() or {}
   local function add(veh)
     local id = veh and veh:getID()
-    if id and not seen[id] and not parkedCars[id] and not isTraffic(id)
+    if id and not seen[id] and not (skipDisposable and cars.isDisposable(veh)) and not parkedCars[id] and not isTraffic(id)
       and veh.vehicleGroup ~= "autoParking" and veh.vehicleGroup ~= "autoTraffic" then
       seen[id] = true
       list[#list + 1] = veh
     end
   end
-  local seated = game.ownVehicle()
+  local seated = carUtil.ownVehicle()
   if seated then add(getObjectByID(seated:getID())) end
   local own = MPVehicleGE and MPVehicleGE.getOwnMap and MPVehicleGE.getOwnMap() or {}
   local ids = {}
@@ -53,8 +55,8 @@ function M.personalCar()
   end
 end
 
-function M.removeExtras(roundId, aiCars)
-  for _, car in ipairs(ownCars(aiCars)) do
+function M.removeExtras(roundId)
+  for _, car in ipairs(ownCars(true)) do
     if car:getID() ~= roundId then car:delete() end
   end
 end
@@ -72,7 +74,7 @@ local function snapshot(veh)
     if ok and type(paints) == "table" then config.paints = paints end
   end
   local p, d = veh:getPosition(), veh:getDirectionVector()
-  return { model = veh:getJBeamFilename(), config = config, pos = vec3(p.x, p.y, p.z), dir = vec3(d.x, d.y, 0), rot = game.uprightRotation(veh) }
+  return { model = veh:getJBeamFilename(), config = config, pos = vec3(p.x, p.y, p.z), dir = vec3(d.x, d.y, 0), rot = carUtil.uprightRotation(veh) }
 end
 
 local function saveHitches(byId)
@@ -111,18 +113,18 @@ local function rigRegistered(id, visited)
   return true
 end
 
-function M.park(aiCars)
+function M.park()
   if not parked then
     restoring = nil
     parked = {}
   end
-  local cars = ownCars(aiCars)
+  local cars = ownCars(true)
   for i = #cars, 1, -1 do
     if not rigRegistered(cars[i]:getID(), {}) then table.remove(cars, i) end
   end
   if #cars == 0 then return end
   local cmds = rawget(_G, "commands")
-  if cars[1] == game.ownVehicle() and cmds and cmds.setFreeCamera then cmds.setFreeCamera() end
+  if cars[1] == carUtil.ownVehicle() and cmds and cmds.setFreeCamera then cmds.setFreeCamera() end
   local byId = {}
   for _, veh in ipairs(cars) do
     if veh:getJBeamFilename() ~= "unicycle" then
@@ -137,7 +139,8 @@ end
 
 function M.restore()
   local list = parked
-  parked = nil
+  hadParked = list ~= nil and #list > 0
+  parked, watchedId = nil, nil
   if not list or #list == 0 or not core_vehicles then return true end
   local allBack = true
   for i, car in ipairs(list) do
@@ -155,6 +158,7 @@ function M.restore()
   if not allBack and log then log("W", "cnr_spectate", "a parked car could not be put back") end
   local cmds = rawget(_G, "commands")
   if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
+  if not allBack then game.notify("Your car could not be put back", "warn") end
   return allBack
 end
 
@@ -222,7 +226,7 @@ local function updateHitch(car, expired)
   return false
 end
 
-function M.updateHitches(dt)
+function M.hitchStep(dt)
   if not restoring then return end
   hitchWait = hitchWait + dt
   if hitchWait < HITCH_SETTLE_SECONDS then return end
@@ -257,7 +261,7 @@ function M.forgetVehicle(id)
 end
 
 function M.drop()
-  parked, restoring = nil, nil
+  parked, restoring, watchedId, hadParked = nil, nil, nil, nil
 end
 
 function M.parked()
@@ -294,13 +298,40 @@ function M.cycleTarget(ids, fromId, toId, dir)
   return step > 0 and ids[1] or ids[n]
 end
 
-function M.watchedName(localName)
+function M.leaveWatched(isGameCar)
+  local watched = getPlayerVehicle(0)
+  local cmds = rawget(_G, "commands")
+  if watched and isGameCar(watched:getID()) and cmds and cmds.setFreeCamera then cmds.setFreeCamera() end
+end
+
+function M.seatAfterRound(wasSpectating)
+  if not wasSpectating or hadParked then return end
+  local seated = getPlayerVehicle(0)
+  local cmds = rawget(_G, "commands")
+  if seated and MPVehicleGE and not MPVehicleGE.isOwn(seated:getID()) and cmds and cmds.setFreeCamera then
+    cmds.setFreeCamera()
+  end
+end
+
+function M.watchStep()
+  local ok, spectating = game.call("spectating")
+  if not ok or spectating ~= true then return end
+  local watched = getPlayerVehicle(0)
+  watchedId = watched and watched:getID() or nil
+end
+
+function M.watched()
+  return watchedId
+end
+
+function M.watchedName()
   local cmds = rawget(_G, "commands")
   if cmds and cmds.isFreeCamera and cmds.isFreeCamera() then return nil end
   local veh = getPlayerVehicle(0)
-  local own = veh and localName and localName(veh:getID())
-  if own then return own end
-  if not veh or not MPVehicleGE or not MPVehicleGE.getVehicleByGameID then return nil end
+  if not veh then return nil end
+  local ok, name = game.call("carName", veh:getID())
+  if ok and name then return name end
+  if not MPVehicleGE or not MPVehicleGE.getVehicleByGameID then return nil end
   local v = MPVehicleGE.getVehicleByGameID(veh:getID())
   if type(v) ~= "table" then return nil end
   if type(v.ownerName) == "string" and v.ownerName ~= "" then return v.ownerName end
@@ -308,6 +339,29 @@ function M.watchedName(localName)
   local players = MPVehicleGE.getPlayers and MPVehicleGE.getPlayers() or {}
   local p = owner and (players[owner] or players[tostring(owner)])
   return type(p) == "table" and type(p.name) == "string" and p.name or nil
+end
+
+function M.bystanderParking()
+  return bystander
+end
+
+function M.stopBystander()
+  bystander = false
+end
+
+function M.startBystander()
+  bystander = true
+  M.park()
+end
+
+function M.leave()
+  M.drop()
+  M.stopBystander()
+end
+
+function M.reset()
+  M.leave()
+  hitchWait = 0
 end
 
 return M

@@ -8,7 +8,7 @@ end
 local function issuer(server)
   local ge = setmetatable({}, {__index=_G})
   ge._G = ge
-  ge.copsAndRobbers = {ui=function(msg) assertEq(msg.action, "hello") end}
+  ge.arcade = {ui=function(msg) assertEq(msg.action, "hello") end}
   ge.MPConfig = {getNickname=function() return "Reinder" end}
   ge.be = {queueJS=function() end}
   ge.jsonEncode = function(value) return string.format("%q", value) end
@@ -221,13 +221,11 @@ local function driveCrashFixture(stalled)
   local originalModel, originalCap = not stalled, stalled and 90 or 20
   local modelEnabled = originalModel
   ge.CppSettings = {fpsLimitBackgroundEnabled=true, fpsLimitBackground=originalCap}
-  ge.jsonReadFile = function() return {model=modelEnabled} end
-  ge.copsAndRobbers = {ui=function(msg)
+  ge.arcade = {prefs={values=function() return {model=modelEnabled} end}, ui=function(msg)
     assertEq(msg.action,"setting"); assertEq(msg.key,"model")
     modelEnabled = msg.value
   end}
   ge.require = function(name)
-    if name == "copsAndRobbers/playerSettings" then return require(name) end
     assertEq(name,"copsAndRobbers/ai")
     return {objects=function() return {{id=-10, reported=true, obj=cop}} end}
   end

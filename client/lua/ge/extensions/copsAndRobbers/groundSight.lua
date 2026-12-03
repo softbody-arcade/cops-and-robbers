@@ -2,7 +2,6 @@ local ai = require("copsAndRobbers/ai")
 local conditions = require("copsAndRobbers/sightConditions")
 local game = require("copsAndRobbers/game")
 local sight = require("copsAndRobbers/sight")
-local streetLights = require("arcade/streetLights")
 local visibility = require("copsAndRobbers/visibility")
 
 local M = {}
@@ -14,6 +13,11 @@ local observers = {}
 local lastSample = -math.huge
 local lastTarget, lastRunnerInstance
 
+local function streetLightService()
+  local manager = rawget(_G, "arcade")
+  return manager and manager.conditions and manager.conditions.streetLights
+end
+
 function M.configure(meters, humanCop, roster)
   human, aiCops, aiRunner = humanCop, false, false
   for _, slot in ipairs(roster or {}) do
@@ -22,7 +26,8 @@ function M.configure(meters, humanCop, roster)
   end
   maximum = meters and meters > 0 and meters < math.huge and (human or aiCops) and meters or nil
   observers, lastTarget, lastRunnerInstance, lastSample = {}, nil, nil, -math.huge
-  if maximum then streetLights.beginMissionIndex() end
+  local streetLights = maximum and streetLightService()
+  if streetLights then streetLights.beginMissionIndex() end
 end
 
 function M.replaced(role)
@@ -34,7 +39,8 @@ function M.replaced(role)
 end
 
 function M.leaveMission()
-  streetLights.clear()
+  local streetLights = streetLightService()
+  if streetLights then streetLights.clear() end
   conditions.reset()
 end
 
@@ -63,6 +69,8 @@ end
 
 function M.update(clock, running, roundVehicle, humanRunner)
   if not maximum then return end
+  local streetLights = streetLightService()
+  if not streetLights then return end
   streetLights.advance()
   if not running or clock - lastSample < INTERVAL then return end
   lastSample = clock

@@ -1,8 +1,14 @@
 local model = require("copsAndRobbers/heliModel")
 
 local M = {}
+local world, swept, warmSwept, warmPending, warmId, warmAt
+
+function M.setWorld(service)
+  world, swept, warmSwept, warmPending, warmId, warmAt = service, false, false, nil, nil, nil
+end
 
 M.NAME = "cnr_heli_van"
+local WARM_NAME = M.NAME .. "_warm"
 M.DIR = "/temp/cnr"
 M.CACHE_DIR = "/temp/temp/cnr"
 M.PREFIX = "pigeon_heli_"
@@ -24,7 +30,7 @@ local palettes = {}
 
 local function reset(s)
   s.made, s.flight, s.pose, s.clock, s.leftoverAt = nil, nil, nil, nil, nil
-  s.failed, s.logged, s.lightsFailed = nil, nil, nil
+  s.failed, s.logged, s.lightsFailed, s.cleanupLogged = nil, nil, nil, nil
   return s
 end
 
@@ -38,17 +44,7 @@ local function loadMaterials()
 end
 
 local function sweepIn(dir, ext, keep)
-  local pattern = "^" .. M.PREFIX .. "[%d_]+%." .. ext .. "$"
-  for _, path in ipairs(FS:findFiles(dir .. "/", M.PREFIX .. "*." .. ext, 0, true, false) or {}) do
-    local parent, name = path:match("^(.*)/([^/]+)$")
-    if parent == dir and name ~= keep and name:find(pattern) then FS:removeFile(path) end
-  end
-end
-
-local function sweep(base)
-  if not (FS and FS.findFiles and FS.removeFile) then return end
-  pcall(sweepIn, M.DIR, "dae", base .. ".dae")
-  pcall(sweepIn, M.CACHE_DIR, "cdae", base .. ".cdae")
+  world.sweepFiles(dir, M.PREFIX .. "*." .. ext, "^" .. M.PREFIX .. "[%d_]+%." .. ext .. "$", keep)
 end
 
 local function loaded(name)
@@ -66,7 +62,7 @@ local function renames()
 end
 
 local function makeCopy()
-  if not (readFile and writeFile) then error("no file access", 0) end
+  if not readFile then error("no file access", 0) end
   local src = readFile(model.SOURCE)
   if type(src) ~= "string" or src == "" then error("no Pigeon at " .. model.SOURCE, 0) end
   local text, removed = model.trim(src, model.HIDE)
@@ -80,29 +76,49 @@ local function makeCopy()
   end
   local base = M.PREFIX .. #text
   local path = M.DIR .. "/" .. base .. ".dae"
-  if readFile(path) ~= text then
-    if FS and FS.directoryCreate then pcall(FS.directoryCreate, FS, M.DIR) end
-    if not writeFile(path, text) then error("could not write " .. path, 0) end
+  if readFile(path) ~= text and not world.writeFile(path, text, { keep = true, mkdir = M.DIR }) then
+    error("could not write " .. path, 0)
   end
-  pcall(sweep, base)
+  sweepIn(M.DIR, "dae", base .. ".dae")
+  sweepIn(M.CACHE_DIR, "cdae", base .. ".cdae")
   local skin = done[model.BODY_MATERIAL] and "on" or (livery and "not found" or "not loaded")
   return path, removed, skin, lamps
 end
 
+local function removeWarm()
+  if not warmSwept then warmSwept = world.removeObject(WARM_NAME) end
+  return warmSwept
+end
+
 local function warm(path)
-  local obj = createObject("TSStatic")
-  if not obj then return end
-  pcall(function()
+  if warmPending or not removeWarm() then return end
+  warmPending = world.warmObject("TSStatic", WARM_NAME, function(obj)
     obj:setField("shapeName", 0, path)
     obj:setField("collisionType", 0, "None")
     obj:setField("decalType", 0, "None")
-    obj.canSave = false
-    obj:registerObject(M.NAME .. "_warm")
   end)
-  pcall(function() obj:delete() end)
+  if not warmPending then return end
+  local ok, id = pcall(function() return warmPending:getID() end)
+  warmId = ok and id ~= 0 and id or nil
+  log("E", "cnr_heli", "helicopter warm-up object could not be removed")
+end
+
+local function warmGone()
+  if scenetree.findObject(WARM_NAME) == warmPending then return world.removeObject(warmPending) end
+  if warmId and scenetree.findObjectById(warmId) == warmPending then return world.removeObject(warmPending) end
+  return true
+end
+
+local function retryWarm(clock)
+  if not warmPending then return end
+  if warmAt and clock >= warmAt and clock - warmAt < M.LEFTOVER_INTERVAL then return end
+  warmAt = clock
+  local ok, gone = pcall(warmGone)
+  if ok and gone then warmPending, warmId, warmAt = nil, nil, nil end
 end
 
 function M.prepare(s)
+  if not world then return end
   if s.file or s.copyFailed then return s.file end
   loadMaterials()
   local ok, path, removed, skin, lamps = pcall(makeCopy)
@@ -120,15 +136,23 @@ function M.prepare(s)
 end
 
 local function remove()
-  local obj = scenetree.findObject(M.NAME)
-  if obj then obj:delete() end
+  if not world then return end
+  local gone, err = world.removeObject(M.NAME)
+  if not gone then error(err or "helicopter model could not be removed", 0) end
+  swept = true
 end
 
 local function leftover(s, clock)
   local at = s.leftoverAt
-  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return end
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
   s.leftoverAt = clock
-  remove()
+  removeWarm()
+  local ok, err = pcall(remove)
+  if not ok and not s.failed and not s.cleanupLogged then
+    s.cleanupLogged = true
+    log("E", "cnr_heli", "helicopter model cleanup failed: " .. tostring(err))
+  end
+  return ok
 end
 
 local function create(s)
@@ -137,25 +161,13 @@ local function create(s)
     error("helicopter model copy is gone", 0)
   end
   loadMaterials()
-  local obj = createObject("TSStatic")
-  if not obj then error("no TSStatic", 0) end
-  local ok, err = pcall(function()
-    obj:setField("shapeName", 0, s.file)
-    for _, f in ipairs(M.PAINT) do obj:setField(f[1], 0, f[2]) end
-    obj:setField("collisionType", 0, "None")
-    obj:setField("decalType", 0, "None")
-    obj.canSave = false
-    obj:registerObject(M.NAME)
-  end)
-  if not ok then
-    pcall(function() obj:delete() end)
-    error(err, 0)
-  end
-  if not scenetree.findObject(M.NAME) then
-    obj:delete()
-    error("helicopter model did not register", 0)
-  end
-  scenetree.MissionGroup:addObject(obj)
+  local obj, err = world.createObject("TSStatic", M.NAME, function(van)
+    van:setField("shapeName", 0, s.file)
+    for _, f in ipairs(M.PAINT) do van:setField(f[1], 0, f[2]) end
+    van:setField("collisionType", 0, "None")
+    van:setField("decalType", 0, "None")
+  end, { checkMessage = "helicopter model did not register" })
+  if not obj then error(err, 0) end
   local k = model.SCALE
   obj:setScale(vec3(k, k, k))
   return obj
@@ -240,7 +252,12 @@ local function step(s, f, clock, dt, night, camPos)
   end
   local p = s.pose
   model.step(p, f.vel, dt)
-  local obj = scenetree.findObject(M.NAME)
+  local obj
+  if swept then
+    obj = scenetree.findObject(M.NAME)
+  elseif not leftover(s, clock) then
+    return
+  end
   if not obj then obj = create(s) end
   s.made = true
   local pos = f.pos
@@ -256,9 +273,11 @@ local function step(s, f, clock, dt, night, camPos)
 end
 
 function M.tick(s, f, clock, night, camPos)
+  if not world then return end
   clock = clock or 0
   local dt = s.clock and math.min(M.MAX_STEP, math.max(0, clock - s.clock)) or 0
   s.clock = clock
+  retryWarm(clock)
   if s.failed then
     pcall(leftover, s, clock)
     return

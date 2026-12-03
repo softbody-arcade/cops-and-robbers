@@ -33,56 +33,6 @@ test("a cop round places the car, reports it and shows the prep line", function(
   assertEq(h.prep.waiting, "Waiting for the host to press GO")
 end)
 
-test("a player reports the round car once BeamMP assigns its late server ID", function()
-  local env = bootClient()
-  local setup = copy(SETUP)
-  local ready = false
-  MPVehicleGE.getVehicleByGameID = function(id)
-    if ready then return { serverVehicleString = "1-" .. id } end
-  end
-  env.fire("cnr_roundSetup", setup)
-  env.tick(8)
-  assertEq(env.lastSent("cnr_myVehicle"), nil)
-  local roundCar = env.veh
-  env.veh = env.addObject(301, vec3(0, 0, 0))
-  ready = true
-  env.tick(0.25)
-  local report = env.lastSent("cnr_myVehicle")
-  assertEq(report and report.vid, roundCar:getID())
-  assertEq(env.teleported, 1)
-  env.tick(1)
-  assertEq(env.teleported, 1)
-end)
-
-test("prep freezes the local round car and GO releases it while BeamMP registration is pending", function()
-  local env = bootClient()
-  local setup = copy(SETUP)
-  setup.role = "runner"
-  MPVehicleGE.getVehicleByGameID = function() return nil end
-  env.fire("cnr_roundSetup", setup)
-  MPVehicleGE.isOwn = function() return false end
-  env.tick(1)
-  local function freezes(value)
-    local count = 0
-    for _, command in ipairs(env.veh.commands) do
-      if command == "controller.setFreeze(" .. value .. ")" then count = count + 1 end
-    end
-    return count
-  end
-  assertEq(freezes(1) > 0, true)
-  local initial = freezes(1)
-  env.tick(7)
-  assertEq(freezes(1) > initial, true)
-  initial = freezes(1)
-  env.fire("cnr_runnerGo", { headStartSeconds = 5 })
-  env.tick(1)
-  assertEq(freezes(0), 1); assertEq(freezes(1), initial)
-  MPVehicleGE.getVehicleByGameID = function() return { serverVehicleString = "1-3" } end
-  env.tick(1)
-  assertEq(env.lastSent("cnr_myVehicle").vid, 3)
-  assertEq(freezes(1), initial)
-end)
-
 test("helicopter events drive the status item", function()
   local env = bootClient()
   startCop(env)
@@ -170,7 +120,7 @@ test("a refused reset highlights the reset part of the status line", function()
   startCop(env)
   env.fire("cnr_release", {})
   env.tick(0.2)
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   env.tick(0.2)
   assertEq(env.hud().status.resetFlash, true)
 end)
@@ -182,7 +132,7 @@ test("an allowed road reset puts a cop on the road", function()
   env.fire("cnr_state", { resetAllowed = true })
   local before = env.teleported
   env.veh.pos = vec3(500, 500, 0)
-  env.M.requestReset("road")
+  arcade.requestReset("road")
   assertEq(env.teleported, before + 1)
   assertEq(env.veh.pos.y, 60)
 end)
@@ -192,7 +142,7 @@ local function resetOnce(env)
   env.fire("cnr_release", {})
   env.fire("cnr_state", { resetAllowed = true })
   env.tick(0.2)
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   return env.teleported
 end
 
@@ -200,12 +150,12 @@ test("with no state after a reset, the key comes back after 2 s when the server 
   local env = bootClient()
   local after = resetOnce(env)
   env.tick(1)
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, after, "still locked at 1 s")
   assertEq(env.hud().status.reset, "")
   env.tick(1.2)
   assertEq(env.hud().status.reset, "Reset ready")
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, after + 1)
 end)
 
@@ -216,7 +166,7 @@ test("after a reset, the key stays locked past 2 s when the server last refused 
   env.fire("cnr_state", { resetAllowed = false, resetHint = "Reset in 7s" })
   env.tick(2)
   assertEq(env.hud().status.reset, "Reset in 7s")
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, after)
 end)
 
@@ -225,7 +175,7 @@ test("a state message inside the 2 s after a reset wins at once", function()
   local after = resetOnce(env)
   env.tick(0.5)
   env.fire("cnr_state", { resetAllowed = true })
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, after + 1)
 end)
 
@@ -242,10 +192,10 @@ test("a round ending inside the 2 s after a reset leaves no lock for the next ro
   assertEq(env.hud().status.reset, "")
   env.tick(2)
   assertEq(env.hud().status.reset, "", "nothing flips the key after the old lock's 2 s")
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, before, "no reset without the server's state")
   env.fire("cnr_state", { resetAllowed = true })
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   assertEq(env.teleported, before + 1)
 end)
 
@@ -273,7 +223,7 @@ test("the result card shows the top 3, and leaving the server clears it", functi
   assertEq(env.hud().result.rows[1].player, "Bob"); assertEq(env.hud().result.rows[1].me, false)
   assertEq(env.hud().result.rows[2].me, true)
   assertEq(env.hud().result.top, nil)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.tick(0.5)
   assertEq(env.hud().visible, false)
   assertEq(env.lastTrigger("CnRPanel").phase, nil)
@@ -414,28 +364,6 @@ test("a random pick never takes an excluded model or the unicycle", function()
   assertEq(s.model, "bmodel"); assertEq(calls[1], 1)
 end)
 
-local function fakeLayouts()
-  local name = "/settings/ui_apps/layouts/beammp.uilayout.json"
-  local other = "/settings/ui_apps/layouts/alternate.uilayout.json"
-  local L = { disk = { [name] = { apps = {} }, [other] = { apps = {} } }, added = {}, current = name }
-  L.api = {
-    getCurrentLayout = function() return { filename = L.current, apps = L.disk[L.current].apps, userFileExists = true } end,
-    setCurrentLayout = function() end,
-    getAvailableLayouts = function()
-      return { { filename = name, apps = L.disk[name].apps }, { filename = other, apps = L.disk[other].apps } }
-    end,
-    saveLayout = function(layout)
-      L.disk[layout.filename].apps = layout.apps
-      local last = layout.apps[#layout.apps]
-      if last then L.added[#L.added + 1] = last.placement end
-      return true
-    end,
-    removeApp = function(file, idx0) table.remove(L.disk[file].apps, idx0 + 1); return true end,
-  }
-  L.name, L.other = name, other
-  return L
-end
-
 local function names(L)
   local list = {}
   for _, a in ipairs(L.disk[L.name].apps) do list[#list + 1] = a.appName end
@@ -493,7 +421,7 @@ end)
 test("toggle opens and closes the leaderboard", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   env.tick(4, 0.5)
   apps.toggle("board")
   env.tick(0.5, 0.5)
@@ -522,15 +450,15 @@ test("How to play, Host panel and Leaderboard reopen at their edited positions a
     { app = "copsAndRobbersLeaderboard", toggle = { action = "toggleApp", name = "board" }, width = "48em" },
   }
   for _, c in ipairs(cases) do
-    env.M.ui(c.open or c.toggle)
+    arcade.ui(c.open or c.toggle)
     local entry = layoutEntry(L, L.name, c.app)
     entry.placement = { right = "8em", bottom = "3em", width = c.width, height = "27em", ["min-width"] = "20em" }
     entry.settings = { cnrAutoPlaced = true, hideInCockpit = true }
-    env.M.ui(c.close or c.toggle)
+    arcade.ui(c.close or c.toggle)
     assertEq(has(L, c.app), false)
   end
   for _, c in ipairs(cases) do
-    env.M.ui(c.open or c.toggle)
+    arcade.ui(c.open or c.toggle)
     assertPlacement(L, c.app, { right = "8em", bottom = "3em", width = c.width, height = "27em", ["min-width"] = "20em" })
     local settings = layoutEntry(L, L.name, c.app).settings
     assertEq(settings.cnrAutoPlaced, true)
@@ -543,30 +471,30 @@ test("closing a board remembers each layout, then leaving with it open saves the
   local env = bootClient({ layouts = L })
   local board, toggle = "copsAndRobbersLeaderboard", { action = "toggleApp", name = "board" }
   env.tick(4, 0.5)
-  env.M.ui(toggle)
+  arcade.ui(toggle)
   local first = { left = "7em", top = "50%", width = "28em", height = "20em" }
   layoutEntry(L, L.name, board).placement = first
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   local other = layoutEntry(L, L.other, board)
   assertEq(other.placement.left, "1em")
   other.placement = { right = 12, bottom = "28px", width = "50%", height = "24rem", margin = "auto" }
-  env.M.ui(toggle)
+  arcade.ui(toggle)
   assertEq(layoutEntry(L, L.name, board), nil)
   assertEq(layoutEntry(L, L.other, board), nil)
   L.current = L.name
-  env.M.ui(toggle)
+  arcade.ui(toggle)
   assertPlacement(L, board, first)
   layoutEntry(L, L.name, board).placement.width = "51em"
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(layoutEntry(L, L.name, board), nil)
   local again = bootClient({ layouts = L, files = env.written })
   again.tick(4, 0.5)
-  again.M.ui(toggle)
+  arcade.ui(toggle)
   assertEq(layoutEntry(L, L.name, board).placement.width, "51em")
   L.current = L.other
-  again.M.onGameStateUpdate({})
+  again.engineHook("onGameStateUpdate", {})
   again.tick(1, 0.25)
   local restored = layoutEntry(L, L.other, board).placement
   assertEq(restored.right, 12)
@@ -576,7 +504,7 @@ test("closing a board remembers each layout, then leaving with it open saves the
   assertEq(restored.margin, "auto")
 end)
 
-test("existing manual panels keep their own placement until explicitly closed", function()
+test("manual panels keep their own placement through automatic cleanup", function()
   local L = fakeLayouts()
   local panel = "copsAndRobbersPanel"
   L.disk[L.name].apps = { { appName = panel, placement = { left = "12em", width = "45em" }, settings = { hideInCockpit = true } } }
@@ -588,32 +516,52 @@ test("existing manual panels keep their own placement until explicitly closed", 
   assertEq(original.placement.left, "12em")
   assertEq(original.settings.cnrAutoPlaced, nil)
   assertEq(original.settings.hideInCockpit, true)
-  local toggle = { action = "toggleApp", name = "panel" }
-  env.M.ui(toggle)
-  assertEq(layoutEntry(L, L.name, panel), nil)
-  env.M.ui(toggle)
-  assertPlacement(L, panel, { left = "12em", width = "45em", height = "34em" })
-  env.M.onBeamMPServerLeave()
-  assertEq(layoutEntry(L, L.name, panel), nil)
+  env.engineHook("onBeamMPServerLeave")
+  assertEq(layoutEntry(L, L.name, panel).placement.left, "12em")
+  assertEq(layoutEntry(L, L.name, panel).settings.hideInCockpit, true)
   assertEq(layoutEntry(L, L.other, panel).placement.right, "15em")
 end)
 
-test("unusable saved placements and manual entries without geometry use app defaults on reopen", function()
+test("the Host Panel Close button removes a manual panel from the current layout", function()
+  local L = fakeLayouts()
+  local panel = "copsAndRobbersPanel"
+  L.disk[L.name].apps = { { appName = panel, placement = { left = "12em", width = "45em" } } }
+  L.disk[L.other].apps = { { appName = panel, placement = { right = "15em" } } }
+  local env = bootClient({ layouts = L })
+  env.tick(4, 0.5)
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(env.manager.apps.isOpen("panel"), false)
+  assertEq(layoutEntry(L, L.name, panel), nil)
+  assertEq(layoutEntry(L, L.other, panel).placement.right, "15em")
+  arcade.ui({ action = "toggleApp", name = "panel" })
+  assertEq(layoutEntry(L, L.name, panel).placement.left, "12em")
+  assertEq(layoutEntry(L, L.name, panel).placement.width, "45em")
+end)
+
+test("unusable saved placements use defaults and manual entries keep their geometry", function()
   local L = fakeLayouts()
   local files = { ["settings/cnr_app_placements.json"] = { howto = { [L.name] = { width = {} } }, board = false } }
   local env = bootClient({ layouts = L, files = files })
   env.tick(4, 0.5)
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertPlacement(L, "copsAndRobbersHowToPlay", HOWTO_PLACEMENT)
   local toggle = { action = "toggleApp", name = "board" }
-  env.M.ui(toggle)
+  arcade.ui(toggle)
   local board = "copsAndRobbersLeaderboard"
-  layoutEntry(L, L.name, board).placement = { width = "80em", height = "60em" }
-  env.M.ui(toggle)
-  table.insert(L.disk[L.name].apps, { appName = board })
-  env.M.ui(toggle)
-  env.M.ui(toggle)
   assertPlacement(L, board, { left = "1em", top = "6em", width = "25em", height = "32em" })
+  layoutEntry(L, L.name, board).placement = { width = "80em", height = "60em" }
+  arcade.ui(toggle)
+  table.insert(L.disk[L.name].apps, { appName = board })
+  env.engineHook("onBeamMPServerLeave")
+  assertEq(layoutEntry(L, L.name, board).placement, nil)
+  for i, app in ipairs(L.disk[L.name].apps) do
+    if app.appName == board then L.api.removeApp(L.name, i - 1); break end
+  end
+  env.manager.game.attach({})
+  env.manager.game.setClock(4)
+  env.manager.apps.update()
+  arcade.ui(toggle)
+  assertPlacement(L, board, { width = "80em", height = "60em" })
 end)
 
 test("invalid saved dimensions use positive app defaults and retain the edited anchor", function()
@@ -629,7 +577,7 @@ test("invalid saved dimensions use positive app defaults and retain the edited a
     } } } }
     local env = bootClient({ layouts = L, files = files })
     env.tick(4, 0.5)
-    env.M.ui({ action = "toggleApp", name = "board" })
+    arcade.ui({ action = "toggleApp", name = "board" })
     assertPlacement(L, "copsAndRobbersLeaderboard", { right = "0em", bottom = "14px", width = "25em", height = "32em" })
   end
 end)
@@ -637,24 +585,22 @@ end)
 test("isOpen sees an app the player added", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   assertEq(apps.isOpen("panel"), false)
   table.insert(L.disk[L.name].apps, { appName = "copsAndRobbersPanel" })
   assertEq(apps.isOpen("panel"), true)
-  apps.toggle("panel")
-  assertEq(has(L, "copsAndRobbersPanel"), false)
 end)
 
 test("leaving the server removes the HUD apps, How to play and the apps it opened, not ones the player added", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L })
-  local apps = require("copsAndRobbers/apps")
+  local apps = env.manager.apps
   env.tick(4, 0.5)
   apps.toggle("board")
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertEq(has(L, "copsAndRobbersHowToPlay"), true)
   table.insert(L.disk[L.name].apps, { appName = "copsAndRobbersPanel" })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(has(L, "copsAndRobbersHud"), false)
   assertEq(has(L, "copsAndRobbersAnnouncements"), false)
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
@@ -674,7 +620,7 @@ test("disconnect cleans optional apps left by a crashed session even when never 
   }
   local env = bootClient({ layouts = L })
   env.tick(4, 0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#L.disk[L.other].apps, 1)
   assertEq(L.disk[L.other].apps[1].appName, board)
   assertEq(L.disk[L.other].apps[1].placement.top, "7em")
@@ -686,7 +632,7 @@ test("a layout switch is picked up right away, not after the slow check", functi
   env.tick(4, 0.5)
   assertEq(#L.added, 2)
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   assertEq(#L.added, 4)
   assertEq(#L.disk[L.other].apps, 2)
@@ -697,7 +643,7 @@ test("leaving deletes the HUD apps' copy of BeamMP's own layout, which comes fro
   local env = bootClient({ layouts = L, origins = { [L.name] = "/mods/multiplayer/beammp.zip" } })
   env.tick(4, 0.5)
   assertEq(#L.added, 2)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#env.removedFiles, 1); assertEq(env.removedFiles[1], L.name)
 end)
 
@@ -705,7 +651,7 @@ test("leaving keeps a layout file that is the player's own", function()
   local L = fakeLayouts()
   local env = bootClient({ layouts = L, origins = { [L.name] = "" } })
   env.tick(4, 0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(#env.removedFiles, 0)
 end)
 
@@ -895,7 +841,7 @@ test("ending or leaving a round clears the last-seen route", function()
     env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
     assertEq(targetPaths(env), 1)
     if leave then
-      env.M.onBeamMPServerLeave()
+      env.engineHook("onBeamMPServerLeave")
     else
       env.fire("cnr_roundEnd", { reason = "cancelled" })
     end
@@ -953,7 +899,7 @@ test("Never clears a route left from before", function()
   env.veh.pos = vec3(0, 0, 0)
   env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
   assertEq(targetPaths(env), 1)
-  env.M.ui({ action = "setting", key = "route", value = "never" })
+  arcade.ui({ action = "setting", key = "route", value = "never" })
   env.fire("cnr_lastSeen", { pos = { x = 0, y = 640, z = 0 } })
   assertEq(env.paths[#env.paths], false)
   assertEq(targetPaths(env), 1)
@@ -1027,7 +973,7 @@ test("the leaderboard bridge forwards requests and state with car names", functi
   env.fire("cnr_boardState", { filter = "west_coast_usa", runners = { { player = "Bob", survivedSeconds = 90, model = "pickup" } }, cops = {}, players = {} })
   local b = env.lastTrigger("CnRBoard")
   assertEq(b.runners[1].car, "Gavril Pickup")
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.lastTrigger("CnRBoard").filter, nil)
 end)
 
@@ -1206,7 +1152,7 @@ end)
 test("reset refused in prep is a HUD event", function()
   local env = bootClient()
   startCop(env)
-  env.M.requestReset("place")
+  arcade.requestReset("place")
   env.tick(0.2)
   local events = env.hud().notices
   assertEq(#events, 1)
@@ -1492,107 +1438,6 @@ test("only the tuning value that really changed shows, with the game's title", f
   assertEq(sent.changes[1].label, "Brake Force"); assertEq(sent.changes[1].from, "1"); assertEq(sent.changes[1].to, "0.6")
 end)
 
-local MODES_FILE = "/settings/cnr_vehicle_modes.json"
-
-local function hasCommand(env, text, from)
-  for i = from or 1, #env.veh.commands do
-    if env.veh.commands[i]:find(text, 1, true) then return true end
-  end
-  return false
-end
-
-test("your traction control and drive mode are noted during a round, not right after a new car", function()
-  local env = bootClient()
-  startCop(env)
-  local mark = #env.veh.commands + 1
-  env.tick(1)
-  assertEq(hasCommand(env, "copsAndRobbers.vehicleModes", mark), false)
-  env.tick(4)
-  assertEq(hasCommand(env, "copsAndRobbers.vehicleModes", mark), true)
-end)
-
-test("noted modes are saved and put back on the next car", function()
-  local env = bootClient()
-  startCop(env)
-  env.M.vehicleModes({ controller = { escConfigKey = "off", driveModesActiveMode = "sport" }, powertrain = { rearDiffMode = "locked" } })
-  assertEq(env.written[MODES_FILE].byModel.pickup.controller.escConfigKey, "off")
-  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
-  local mark = #env.veh.commands + 1
-  env.fire("cnr_roundSetup", copy(SETUP))
-  env.tick(1)
-  assertEq(hasCommand(env, "setState", mark), true)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, '"sport"', mark), true)
-  assertEq(hasCommand(env, '"locked"', mark), true)
-end)
-
-test("doors, bonnet and boot are never carried over to the next car", function()
-  local env = bootClient()
-  startCop(env)
-  env.M.vehicleModes({ controller = { escMode = "off", doorFL_coupler_groupState = "detached", hood_latch_groupState = "broken" } })
-  local saved = env.written[MODES_FILE].byModel.pickup.controller
-  assertEq(saved.escMode, "off"); assertEq(saved.doorFL_coupler_groupState, nil); assertEq(saved.hood_latch_groupState, nil)
-  env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
-  local mark = #env.veh.commands + 1
-  env.fire("cnr_roundSetup", copy(SETUP))
-  env.tick(1)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "groupState", mark), false)
-end)
-
-test("only driver settings are carried over, never physical state", function()
-  local env = bootClient()
-  startCop(env)
-  env.M.vehicleModes({
-    controller = {
-      escConfigKey = "off", driveModesActiveMode = "sport", controlModes_modeIndex = 2, grb_bhv = "arcade", grb_mde = "S",
-      axleLiftMode = "up", liftAxleControl_mode = "auto", compressionBrakeCoef = 0.5, compressionBrakeLevelIndex = 2,
-      retarder_settingIndex = 1, pumpBrake_hillAssistCoef = 0.3, twoStep_enabled = true, twoStep_rpm = 4000,
-      antilag_mode = "on", autoLevel_front_targetLength = 0.2, lightbar_modeIndex = 1,
-      frzn = true, grb_idx = 4, postCrashBrake_state = "braking", postCrashBrake_crashCounter = 3, transbrakeActive = true,
-      jato_fuel = 10, jato_fuelCoef = 1, nitrousPurgeTimeRemaining = 2, hydraulicSuspension_FL_currentPosition = 0.4,
-      tirePressureControlActivePressureChange = -1, tirePressureControlFLPressure = 20, doorFL_coupler_groupState = "detached",
-    },
-    powertrain = { rearDiffMode = "locked", rangeboxMode = "low", pump_accumulatorOilVolume = 3 },
-  })
-  local saved = env.written[MODES_FILE].byModel.pickup
-  for _, k in ipairs({ "escConfigKey", "driveModesActiveMode", "controlModes_modeIndex", "grb_bhv", "grb_mde", "axleLiftMode",
-    "liftAxleControl_mode", "compressionBrakeCoef", "compressionBrakeLevelIndex", "retarder_settingIndex", "pumpBrake_hillAssistCoef",
-    "twoStep_enabled", "twoStep_rpm", "antilag_mode", "autoLevel_front_targetLength", "lightbar_modeIndex" }) do
-    assertEq(saved.controller[k] ~= nil, true, k)
-  end
-  for _, k in ipairs({ "frzn", "grb_idx", "postCrashBrake_state", "postCrashBrake_crashCounter", "transbrakeActive", "jato_fuel",
-    "jato_fuelCoef", "nitrousPurgeTimeRemaining", "hydraulicSuspension_FL_currentPosition", "tirePressureControlActivePressureChange",
-    "tirePressureControlFLPressure", "doorFL_coupler_groupState" }) do
-    assertEq(saved.controller[k], nil, k)
-  end
-  assertEq(saved.powertrain.rearDiffMode, "locked"); assertEq(saved.powertrain.rangeboxMode, "low")
-  assertEq(saved.powertrain.pump_accumulatorOilVolume, nil)
-end)
-
-test("a frozen state in the saved file never freezes the next car", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escConfigKey = "off", frzn = true } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "frzn", mark), false)
-end)
-
-test("door states already in the saved file are not put back", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off", doorRL_coupler_groupState = "detached" } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
-  assertEq(hasCommand(env, "groupState", mark), false)
-end)
-
-test("saved modes from an earlier session are used", function()
-  local env = bootClient({ files = { [MODES_FILE] = { byModel = { pickup = { controller = { escMode = "off" } } } } } })
-  local mark = #env.veh.commands + 1
-  startCop(env)
-  assertEq(hasCommand(env, '"off"', mark), true)
-end)
-
 test("the runner gets an Apply button on his own change line, cops don't", function()
   local env = bootClient()
   env.fire("cnr_roundSetup", copy(EVOLVING_RUNNER))
@@ -1748,7 +1593,7 @@ test("cnr_rules reach How to play while it is open", function()
   env.fire("cnr_rules", changed)
   env.tick(0.2)
   assertEq(env.hud().help.rules.roundTimeLimitSeconds, 600); assertEq(env.hud().help.rules.noLimit, false)
-  env.M.ui({ action = "help", open = false })
+  arcade.ui({ action = "help", open = false })
   assertEq(env.hud().help.open, false); assertEq(env.hud().help.rules, nil)
 end)
 
@@ -1757,7 +1602,7 @@ test("first join opens How to play and Got it remembers", function()
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
   assertEq(env.hud().help.open, true)
-  env.M.ui({ action = "help", open = false })
+  arcade.ui({ action = "help", open = false })
   assertEq(env.written[HELP_FILE].seen, true)
   assertEq(env.hud().help.open, false)
   env.fire("cnr_mode", { version = CNR_VERSION })
@@ -1767,7 +1612,7 @@ test("first join opens How to play and Got it remembers", function()
   again.fire("cnr_mode", { version = CNR_VERSION })
   again.tick(0.2)
   assertEq(again.hud().help.open, false)
-  again.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertEq(again.hud().help.open, true)
 end)
 
@@ -1777,17 +1622,17 @@ test("How to play opens and closes as its own app", function()
   join(env)
   env.tick(4, 0.5)
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertPlacement(L, "copsAndRobbersHowToPlay", HOWTO_PLACEMENT)
   assertEq(env.hud().help.open, true)
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   env.tick(11, 0.5)
   assertEq(countApp(L, "copsAndRobbersHowToPlay"), 1)
-  env.M.ui({ action = "help", open = false })
+  arcade.ui({ action = "help", open = false })
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
   assertEq(env.hud().help.open, false)
   assertEq(env.written[HELP_FILE].seen, true)
-  env.M.ui({ action = "help", open = false })
+  arcade.ui({ action = "help", open = false })
   env.tick(11, 0.5)
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
   assertEq(has(L, "copsAndRobbersHud"), true); assertEq(has(L, "copsAndRobbersAnnouncements"), true)
@@ -1808,14 +1653,14 @@ local function withLeftoverHowTo()
   local env = bootClient({ layouts = L, files = { [HELP_FILE] = { seen = true } } })
   join(env)
   env.tick(4, 0.5)
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertEq(countApp(L, "copsAndRobbersHowToPlay"), 1)
   return L, env
 end
 
 test("a How to play left in the layout by an unclean exit is removed on leaving once opened", function()
   local L, env = withLeftoverHowTo()
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
 end)
 
@@ -1847,11 +1692,11 @@ test("How to play removed by the player counts as closed, without marking it see
   assertEq(has(L, "copsAndRobbersHowToPlay"), false)
   assertEq(env.written[HELP_FILE], nil)
   L.current = L.other
-  env.M.onGameStateUpdate({})
+  env.engineHook("onGameStateUpdate", {})
   env.tick(1, 0.25)
   assertEq(#L.disk[L.other].apps, 2)
   L.current = L.name
-  env.M.ui({ action = "help", open = true })
+  arcade.ui({ action = "help", open = true })
   assertEq(has(L, "copsAndRobbersHowToPlay"), true)
   assertEq(env.hud().help.open, true)
 end)
@@ -1859,9 +1704,9 @@ end)
 test("the colour picker sends cnr_color and the server's answer sets your colour", function()
   local env = bootClient({ files = { [HELP_FILE] = { seen = true } } })
   join(env)
-  env.M.ui({ action = "color", hex = "#00ff00" })
+  arcade.ui({ action = "color", hex = "#00ff00" })
   assertEq(env.lastSent("cnr_color").hex, "#00ff00")
-  env.M.ui({ action = "color" })
+  arcade.ui({ action = "color" })
   assertEq(env.lastSent("cnr_color").hex, nil)
   env.fire("cnr_myColor", { hex = "#00ff00" })
   env.tick(0.2)
@@ -1952,12 +1797,12 @@ test("the runner's chase line counts down to the cops' release", function()
   assertEq(env.hud().status.releaseIn, nil); assertEq(env.hud().status.time, "0:01")
 end)
 
-test("hello pushes right away", function()
+test("arcade.ui reaches the game's ui hook with today's effects", function()
   local env = bootClient({ files = { [HELP_FILE] = { seen = true } } })
   join(env)
   env.tick(0.2)
   env.triggers = {}
-  env.M.ui({ action = "hello" })
+  arcade.ui({ action = "hello" })
   assertEq(env.hud().mode, "lobby")
 end)
 
@@ -1967,18 +1812,18 @@ test("the lobby card's buttons open and close the leaderboard and host panel", f
   join(env)
   env.tick(4, 0.5)
   assertEq(env.hud().lobby.apps.board, false)
-  env.M.ui({ action = "toggleApp", name = "board" })
+  arcade.ui({ action = "toggleApp", name = "board" })
   assertEq(has(L, "copsAndRobbersLeaderboard"), true)
   assertEq(env.hud().lobby.apps.board, true)
-  env.M.ui({ action = "toggleApp", name = "panel" })
+  arcade.ui({ action = "toggleApp", name = "panel" })
   assertEq(env.hud().lobby.apps.panel, true)
-  env.M.ui({ action = "toggleApp", name = "board" })
+  arcade.ui({ action = "toggleApp", name = "board" })
   assertEq(env.hud().lobby.apps.board, false)
 end)
 
 test("Apply from the HUD sends the apply action", function()
   local env = bootClient()
-  env.M.ui({ action = "apply" })
+  arcade.ui({ action = "apply" })
   assertEq(env.lastSent("cnr_panel").action, "apply")
 end)
 
@@ -1986,11 +1831,11 @@ test("leaving the server hides the HUD with one push", function()
   local env = bootClient({ files = { [HELP_FILE] = { seen = true } } })
   join(env)
   env.tick(0.5)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.hud().visible, false)
   env.tick(1)
   assertEq(countHidden(env), 1)
-  env.M.ui({ action = "hello" })
+  arcade.ui({ action = "hello" })
   assertEq(countHidden(env), 1); assertEq(env.hud().visible, false)
 end)
 
@@ -2166,7 +2011,7 @@ test("the round end gives the player's sky back, a map change only forgets it", 
   env.fire("cnr_roundSetup", d); env.tick(5)
   local n = #env.sky.setStates
   assertEq(env.sky.locked, true)
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   assertEq(#env.sky.setStates, n)
   assertEq(env.sky.locked, false)
 end)
@@ -2189,7 +2034,7 @@ test("leaving the server mid-rain removes the rain at once", function()
   env.fire("cnr_roundSetup", d); env.tick(1)
   assertEq(env.sky.objects.cnr_precipitation ~= nil, true)
   assertEq(env.sky.objects.cnr_rain_sound ~= nil, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.sky.objects.cnr_precipitation, nil)
   assertEq(env.sky.objects.cnr_rain_sound, nil)
 end)
@@ -2334,7 +2179,7 @@ test("traffic is deleted at round end and on leaving, never when none was starte
   local leaving = bootClient()
   startCop(leaving)
   leaving.fire("cnr_trafficStart", { count = 3 })
-  leaving.M.onBeamMPServerLeave()
+  leaving.engineHook("onBeamMPServerLeave")
   assertEq(#trafficObjects(leaving), 0)
 end)
 
@@ -2411,7 +2256,7 @@ test("leaving the server shows the runner's name tag again", function()
   env.fire("cnr_runnerShown", { shown = false })
   env.tick(1.2)
   assertEq(env.mpVehicles["2-0"].hideNametag, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.mpVehicles["2-0"].hideNametag, nil)
 end)
 
@@ -2627,7 +2472,7 @@ end
 
 test("a weather change during the chase shows its notice and moves the lights and the beam", function()
   local env = bootClient()
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   chaseWith(env, cloudyToRain())
   env.fire("cnr_trafficStart", { count = 3 })
   local notices = countEvents(env, "Weather: rain coming")
@@ -2662,7 +2507,7 @@ end)
 
 test("a mid-chase joiner starts with the weather in effect and no notice for a change already past", function()
   local env = bootClient()
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   local sky = cloudyToRain(); sky.clockSeconds = 50
   local notices = countEvents(env, "Weather: rain coming")
   chaseWith(env, sky)
@@ -2712,7 +2557,7 @@ test("the forecast reaches the HUD under the timer, with the helicopter hint whe
   assertEq(env.hud().status.forecast, nil)
   assertEq(env.hud().status.time ~= nil, true)
   env.fire("cnr_rules", { helicopter = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   chaseWith(env, rainToStorm())
   env.tick(1)
   assertEq(env.hud().status.forecast.text, "Forecast: a storm in 5-8 min"); assertEq(env.hud().status.forecast.heli, nil)
@@ -2721,10 +2566,10 @@ end)
 test("a weather forecast is computed only when the HUD is pushed", function()
   local env = bootClient()
   chaseWith(env, rainToStorm())
-  local sky = require("arcade/sky")
-  local forecast = sky.forecast
+  local conditions = env.manager.conditions
+  local forecast = conditions.forecast
   local calls = 0
-  sky.forecast = function(...)
+  conditions.forecast = function(...)
     calls = calls + 1
     return forecast(...)
   end
@@ -2750,7 +2595,7 @@ test("prep shows the first change's forecast", function()
   env.tick(0.2)
   assertEq(env.hud().center.car, "Gavril Pickup · Noon · Rain · Forecast: a storm 1-4 min after release")
   assertEq(news.n, 1)
-  assertEq(package.loaded["copsAndRobbers/traffic"].weather(), "rain")
+  assertEq(package.loaded["arcade/traffic"].weather(), "rain")
 end)
 
 test("no forecast without changes", function()
@@ -2792,7 +2637,7 @@ end)
 
 test("service vehicles never become traffic", function()
   bootClient()
-  local traffic = require("copsAndRobbers/traffic")
+  local traffic = require("arcade/traffic")
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Service", key = "22_security_late_A", Name = "Security (A)" }), false)
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Service", key = "md_70_prisonbus", Name = "Prison Bus" }), false)
   assertEq(traffic.civilian({ Source = "BeamNG - Official", ["Config Type"] = "Factory", key = "d15_4wd_A", Name = "D15 4WD" }), true)
@@ -2820,14 +2665,24 @@ end)
 test("a setting from the card is saved and shown", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
-  env.M.ui({ action = "setting", key = "siren", value = true })
+  arcade.ui({ action = "setting", key = "siren", value = true })
   env.tick(0.2)
   local saved = env.written["settings/cnr_settings.json"]
   assertEq(saved.siren, true); assertEq(saved.headlights, true)
   assertEq(env.hud().settings.siren, true); assertEq(env.hud().settings.sirensAllowed, true)
   env.written = {}
-  env.M.ui({ action = "setting", key = "nope", value = true })
+  arcade.ui({ action = "setting", key = "nope", value = true })
   assertEq(next(env.written), nil)
+end)
+
+test("an unchanged setting still ends in the HUD push (pin)", function()
+  local env = bootClient()
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  env.tick(0.2)
+  env.triggers = {}
+  arcade.ui({ action = "setting", key = "siren", value = false })
+  assertEq(env.hud().settings.siren, false)
+  assertEq(env.written["settings/cnr_settings.json"], nil)
 end)
 
 test("saved settings load on start", function()
@@ -2849,7 +2704,7 @@ end)
 test("Hide on the lobby card is saved and a round shows in full", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
-  env.M.ui({ action = "setting", key = "hudHidden", value = true })
+  arcade.ui({ action = "setting", key = "hudHidden", value = true })
   env.tick(0.2)
   assertEq(env.written["settings/cnr_settings.json"].hudHidden, true)
   assertEq(env.hud().lobby.hudHidden, true)
@@ -2860,7 +2715,7 @@ test("Hide on the lobby card is saved and a round shows in full", function()
   assertEq(env.hud().mode, "result")
   env.tick(11)
   assertEq(env.hud().mode, "lobby"); assertEq(env.hud().lobby.hudHidden, true)
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
   assertEq(env.hud().lobby.hudHidden, true)
@@ -2902,30 +2757,37 @@ local function skyRound(env, sky, role)
 end
 
 local NIGHT = { time = "night", windDir = 0, windSeed = 1 }
+local HEADLIGHTS_ON = "if (electrics.values.lights_state or 0) == 0 then electrics.setLightsState(1) end"
+local HEADLIGHTS_OFF = "electrics.setLightsState(0)"
 local HEAD_ON = { files = { ["settings/cnr_settings.json"] = { headlights = true } } }
 local SIREN_ON = { files = { ["settings/cnr_settings.json"] = { siren = true } } }
 
-test("own headlights come on when the car is placed at night", function()
+test("first placement turns headlights on without waiting a second", function()
   local env = bootClient(HEAD_ON)
-  skyRound(env, NIGHT)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  local setup = copy(SETUP)
+  setup.sky = NIGHT
+  env.fire("cnr_roundSetup", setup)
+  env.tick(0.25, 0.25)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
+  env.tick(0.25, 0.25)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
 end)
 
 test("own headlights are not re-sent while nothing changes", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, NIGHT)
   env.tick(10)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_OFF), 0)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_OFF), 0)
 end)
 
 test("a day round in rain lights the car, a clear day does not", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, { time = "noon", weather = "rain", windDir = 0, windSeed = 1 })
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
   env = bootClient(HEAD_ON)
   skyRound(env, { time = "noon", weather = "clear", windDir = 0, windSeed = 1 })
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 0)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
 end)
 
 test("sunrise turns own headlights off once", function()
@@ -2933,53 +2795,53 @@ test("sunrise turns own headlights off once", function()
   skyRound(env, NIGHT)
   env.sky.state.time = 0
   env.tick(3)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_OFF), 1)
+  assertEq(count(env.veh, HEADLIGHTS_OFF), 1)
 end)
 
 test("New sky to rain by day turns own headlights on", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, { time = "noon", windDir = 0, windSeed = 1 })
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 0)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
   env.fire("cnr_sky", { time = "noon", weather = "rain", windDir = 0, windSeed = 1 })
   env.tick(2)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
 end)
 
 test("a repaint at night lights the new car again", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, NIGHT)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
   env.fire("cnr_paint", { color = { r = 1, g = 0, b = 0 } })
   env.tick(1)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 2)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 2)
 end)
 
 test("a player with no settings file gets auto headlights", function()
   local env = bootClient()
   skyRound(env, NIGHT)
   env.tick(5)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
 end)
 
 test("the headlights switch off never touches the lights", function()
   local env = bootClient({ files = { ["settings/cnr_settings.json"] = { headlights = false } } })
   skyRound(env, NIGHT)
   env.tick(5)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 0)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_OFF), 0)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
+  assertEq(count(env.veh, HEADLIGHTS_OFF), 0)
 end)
 
 test("a day change while the car is away lights it once the car is back", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, { time = "noon", windDir = 0, windSeed = 1 })
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 0)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
   local veh = env.veh
   _G.getPlayerVehicle = function() return nil end
   env.sky.state.time = 0.5
   env.tick(3)
   _G.getPlayerVehicle = function() return veh end
   env.tick(2)
-  assertEq(count(veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(veh, HEADLIGHTS_ON), 1)
 end)
 
 test("an evolving rebuild at night lights the new car again", function()
@@ -2988,49 +2850,84 @@ test("an evolving rebuild at night lights the new car again", function()
   d.sky = NIGHT
   env.fire("cnr_roundSetup", d)
   env.tick(2)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
   env.fire("cnr_rebuild", { model = "pickup", config = { format = 2, model = "pickup", parts = { pickup_engine = "v8_60" }, vars = {} } })
   env.tick(2)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 2)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 2)
 end)
 
 test("rain turning clear by day switches own headlights off once", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, { time = "noon", weather = "rain", windDir = 0, windSeed = 1 })
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
   env.fire("cnr_sky", { time = "noon", weather = "clear", windDir = 0, windSeed = 1 })
   env.tick(2)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_OFF), 1)
+  assertEq(count(env.veh, HEADLIGHTS_OFF), 1)
 end)
 
 test("a non-boolean setting value is ignored", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
-  env.M.ui({ action = "setting", key = "siren", value = "yes" })
+  arcade.ui({ action = "setting", key = "siren", value = "yes" })
   env.tick(0.2)
   assertEq(env.written["settings/cnr_settings.json"], nil)
   assertEq(env.hud().settings.siren, false)
 end)
 
-test("switching Auto headlights on in prep at night lights the car once", function()
+test("headlights follow the global setting at night", function()
   local env = bootClient({ files = { ["settings/cnr_settings.json"] = { headlights = false } } })
   skyRound(env, NIGHT, "cop")
   env.tick(1)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 0)
-  env.M.ui({ action = "setting", key = "headlights", value = true })
+  assertEq(count(env.veh, HEADLIGHTS_ON), 0)
+  arcade.ui({ action = "setting", key = "headlights", value = true })
   env.tick(2)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
 end)
 
 test("switching headlights off in prep and round end send nothing", function()
   local env = bootClient(HEAD_ON)
   skyRound(env, NIGHT)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_ON), 1)
-  env.M.ui({ action = "setting", key = "headlights", value = false })
+  assertEq(count(env.veh, HEADLIGHTS_ON), 1)
+  arcade.ui({ action = "setting", key = "headlights", value = false })
   env.tick(2)
   env.fire("cnr_roundEnd", { reason = "cancelled", message = "Round cancelled" })
   env.tick(1)
-  assertEq(count(env.veh, ownLights.HEADLIGHTS_OFF), 0)
+  assertEq(count(env.veh, HEADLIGHTS_OFF), 0)
+end)
+
+test("world reset turns off a cop's light bar when round cleanup fails", function()
+  local env = bootClient()
+  skyRound(env, nil, "cop")
+  env.tick(3)
+  assert(count(env.veh, SIREN1) > 0)
+  env.manager.traffic.stop = function() error("interrupted cleanup", 0) end
+  local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
+  assertEq(ok, false)
+  assertEq(err, "interrupted cleanup")
+  local before = count(env.veh, SIREN0)
+  env.manager.world.reset()
+  env.manager.world.reset()
+  assertEq(count(env.veh, SIREN0), before + 1)
+end)
+
+test("ending a cop round before the first patch still switches the light bar off", function()
+  local env = bootClient()
+  env.fire("cnr_roundSetup", copy(SETUP))
+  assertEq(#lightbarCommands(env.veh), 0)
+  env.fire("cnr_roundEnd", { reason = "cancelled" })
+  assertEq(count(env.veh, SIREN0), 1)
+  env.manager.world.reset()
+  assertEq(count(env.veh, SIREN0), 1)
+end)
+
+test("a runner's light-bar command leaves nothing for world reset to undo", function()
+  local env = bootClient()
+  skyRound(env, nil, "runner")
+  env.tick(3)
+  local before = count(env.veh, SIREN0)
+  assert(before > 0)
+  env.manager.world.reset()
+  assertEq(count(env.veh, SIREN0), before)
 end)
 
 test("a cop's siren runs only after release", function()
@@ -3090,7 +2987,7 @@ end)
 test("leaving a server forgets its siren ban", function()
   local env = bootClient(SIREN_ON)
   env.fire("cnr_rules", { sirensAllowed = false })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   skyRound(env, nil)
   env.fire("cnr_release", {})
   env.tick(3)
@@ -3232,7 +3129,7 @@ test("turning the beam off stops the quads while the light and its glare stay", 
     assertEq(light ~= nil, true)
     local glare = tonumber(light.fields.flareScale)
     assertEq(glare ~= nil and glare > 0, true, tostring(light.fields.flareScale))
-    env.M.ui({ action = "setting", key = "beam", value = false })
+    arcade.ui({ action = "setting", key = "beam", value = false })
     quads = 0
     env.tick(0.1)
     assertEq(quads, 0)
@@ -3241,7 +3138,7 @@ test("turning the beam off stops the quads while the light and its glare stay", 
     assertEq(quads, 0)
     assertEq(light.fields.flareType, "BNG_LightFlare_1")
     assertEq(tonumber(light.fields.flareScale) >= glare - 1e-9, true, tostring(light.fields.flareScale))
-    env.M.ui({ action = "setting", key = "beam", value = true })
+    arcade.ui({ action = "setting", key = "beam", value = true })
     env.tick(1)
     assertEq(quads > 0, true, tostring(quads))
   end)
@@ -3322,8 +3219,8 @@ test("the searchlight is gone after the round, a cancel, leaving, a map change a
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3370,8 +3267,8 @@ test("the sound plays at the helicopter and is gone after the round", function()
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3409,7 +3306,7 @@ test("turning the sound off fades it out within about 1 s, and on fades it in", 
     env.tick(1)
     local snd = env.sky.objects[HELI_SOUND]
     assertNear(snd.volume, 1, 1e-9)
-    env.M.ui({ action = "setting", key = "sound", value = false })
+    arcade.ui({ action = "setting", key = "sound", value = false })
     assertEq(env.written["settings/cnr_settings.json"].sound, false)
     assertEq(env.hud().settings.sound, false)
     env.tick(0.5)
@@ -3428,7 +3325,7 @@ test("turning the sound off fades it out within about 1 s, and on fades it in", 
       end
       return obj
     end
-    env.M.ui({ action = "setting", key = "sound", value = true })
+    arcade.ui({ action = "setting", key = "sound", value = true })
     env.tick(0.1)
     local again = env.sky.objects[HELI_SOUND]
     assertEq(again ~= nil and again ~= snd, true)
@@ -3514,22 +3411,28 @@ end)
 test("turning Helicopter model on makes the copy at the click when the round has a helicopter", function()
   local off = { ["settings/cnr_settings.json"] = { model = false } }
   local lobby = bootClient({ gameFiles = pigeon(), files = off })
-  lobby.M.ui({ action = "setting", key = "model", value = true })
+  arcade.ui({ action = "setting", key = "model", value = true })
   assertEq(copies(lobby), 0)
   local env = bootClient({ gameFiles = pigeon(), files = off })
   local d = copy(SETUP)
   d.heli = { phase = "arriving", seconds = 60 }
   env.fire("cnr_roundSetup", d)
   assertEq(copies(env), 0)
-  env.M.ui({ action = "setting", key = "model", value = false })
+  arcade.ui({ action = "setting", key = "model", value = false })
   assertEq(copies(env), 0)
-  env.M.ui({ action = "setting", key = "model", value = true })
+  arcade.ui({ action = "setting", key = "model", value = true })
   assertEq(copies(env), 1)
   local write, writes = _G.writeFile, 0
+  local log, errors = _G.log, {}
   _G.writeFile = function(...) writes = writes + 1; return write(...) end
-  local ok, err = pcall(env.M.ui, { action = "setting", key = "model", value = true })
-  _G.writeFile = write
+  _G.log = function(level, tag, msg)
+    if level == "E" and tag == "arcade" then errors[#errors + 1] = msg end
+    log(level, tag, msg)
+  end
+  local ok, err = pcall(arcade.ui, { action = "setting", key = "model", value = true })
+  _G.writeFile, _G.log = write, log
   if not ok then error(err, 0) end
+  assertEq(#errors, 0, errors[1] or "second model-on click logged an error")
   assertEq(writes, 0, "second model-on click rewrote the copy")
   assertEq(#env.materials, 3, "second model-on click repeated preparation")
   assertEq(env.sky.objects[HELI_VAN], nil)
@@ -3567,8 +3470,8 @@ test("the Pigeon van flies with the helicopter by day and night and is gone afte
   local exits = {
     function(env) env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 }) end,
     function(env) env.fire("cnr_roundEnd", { reason = "cancelled", runnerId = 2 }) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for i, exit in ipairs(exits) do
@@ -3671,11 +3574,11 @@ test("Helicopter model off removes the van and its lights at once, on brings the
   package.loaded["utils/debugDraw"] = { Sphere = function() spheres = spheres + 1 end, drawTriSolid = function() end }
   local ok, err = pcall(function()
     local env = nightTracking("runner", nil, { gameFiles = pigeon() })
-    env.M.ui({ action = "setting", key = "beam", value = false })
+    arcade.ui({ action = "setting", key = "beam", value = false })
     env.tick(1)
     assertEq(spheres > 0, true)
     local van = env.sky.objects[HELI_VAN]
-    env.M.ui({ action = "setting", key = "model", value = false })
+    arcade.ui({ action = "setting", key = "model", value = false })
     assertEq(env.written["settings/cnr_settings.json"].model, false)
     assertEq(env.hud().settings.model, false)
     env.tick(0.1)
@@ -3687,7 +3590,7 @@ test("Helicopter model off removes the van and its lights at once, on brings the
     assertEq(env.sky.objects[HELI_VAN], nil)
     assertEq(env.sky.objects[HELI_LIGHT] ~= nil, true)
     assertEq(env.sky.objects[HELI_SOUND] ~= nil, true)
-    env.M.ui({ action = "setting", key = "model", value = true })
+    arcade.ui({ action = "setting", key = "model", value = true })
     env.tick(0.1)
     local again = env.sky.objects[HELI_VAN]
     assertEq(again ~= nil and again ~= van, true)
@@ -3931,7 +3834,7 @@ test("daytime rotor occlusion samples the moving camera only when a ray is due",
     end
     assertEq(#origins >= 3 and #origins <= 4, true, tostring(#origins))
     assertEq(reads, #origins)
-    env.M.ui({ action = "setting", key = "sound", value = false })
+    arcade.ui({ action = "setting", key = "sound", value = false })
     local n = reads
     env.tick(1)
     assertEq(reads, n)
@@ -3972,7 +3875,7 @@ end
 
 test("a map change shows the runner's name tag again", function()
   local env = hiddenRunnerTag()
-  env.M.onClientEndMission()
+  env.engineHook("onClientEndMission")
   assertEq(env.mpVehicles["2-0"].hideNametag, nil)
 end)
 
@@ -4055,7 +3958,7 @@ test("leaving the server shows the cops to a runner again", function()
   local env = bootClient()
   runnerWithCops(env)
   assertEq(env.mpVehicles["3-0"].hideNametag, true)
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   assertEq(env.mpVehicles["3-0"].hideNametag, nil)
   assertEq(env.mpVehicles["4-0"].hideNametag, nil)
 end)
@@ -4086,7 +3989,7 @@ end)
 test("the runner's cop sets are rebuilt at most once a second, not every frame", function()
   local env = bootClient()
   runnerWithCops(env)
-  local traffic = package.loaded["copsAndRobbers/traffic"]
+  local traffic = package.loaded["arcade/traffic"]
   local real, calls = traffic.roundCarOwners, 0
   traffic.roundCarOwners = function() calls = calls + 1 return real() end
   env.tick(2)
@@ -4206,9 +4109,14 @@ local function copWithRunnerCar(env)
   return runnerCar
 end
 
-test("a caught runner's car explodes on a cop's game too", function()
+test("the explosion reaches the runner's car after endRound", function()
   local env = bootClient()
   local runnerCar = copWithRunnerCar(env)
+  local queue = runnerCar.queueLuaCommand
+  runnerCar.queueLuaCommand = function(self, cmd)
+    if cmd == EXPLODE then assertEq(env.manager.cars.roundCar(), nil) end
+    return queue(self, cmd)
+  end
   env.fire("cnr_roundEnd", { reason = "caught", runnerName = "Bob", survivedSeconds = 75, catchers = { "Reinder" }, runnerId = 2, explode = true })
   assertEq(queued(runnerCar, EXPLODE), true)
   assertEq(queued(env.veh, EXPLODE), false)
@@ -4263,7 +4171,7 @@ end)
 test("Sit out on the card goes to the server and the answer flips the button", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
-  env.M.ui({ action = "sitOut", on = true })
+  arcade.ui({ action = "sitOut", on = true })
   assertEq(env.lastSent("cnr_sitOut").on, true)
   env.tick(0.2)
   assertEq(env.hud().lobby.sitOut, false)
@@ -4271,9 +4179,9 @@ test("Sit out on the card goes to the server and the answer flips the button", f
   env.tick(0.2)
   assertEq(env.hud().lobby.sitOut, true); assertEq(env.hud().lobby.status, "You're sitting out")
   local n = #env.sent
-  env.M.ui({ action = "sitOut", on = "yes" })
+  arcade.ui({ action = "sitOut", on = "yes" })
   assertEq(#env.sent, n)
-  env.M.ui({ action = "sitOut", on = false })
+  arcade.ui({ action = "sitOut", on = false })
   assertEq(env.lastSent("cnr_sitOut").on, false)
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
@@ -4284,9 +4192,9 @@ test("leaving the server forgets Sit out", function()
   local env = bootClient()
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.fire("cnr_sitOut", { on = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.fire("cnr_lobby", { online = 2 })
-  env.M.ui({ action = "hello" })
+  arcade.ui({ action = "hello" })
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
   assertEq(env.hud().lobby.sitOut, false)
@@ -4302,10 +4210,10 @@ end
 
 local function withCamera(fn)
   local saved = _G.commands
-  local cam = { free = false, games = 0 }
+  local cam = { free = false, games = 0, freeCalls = 0 }
   _G.commands = {
     isFreeCamera = function() return cam.free end,
-    setFreeCamera = function() cam.free = true end,
+    setFreeCamera = function() cam.free = true; cam.freeCalls = cam.freeCalls + 1 end,
     setGameCamera = function() cam.free = false; cam.games = cam.games + 1 end,
   }
   local ok, err = pcall(fn, cam)
@@ -4329,413 +4237,41 @@ local function roundCars(env)
   env.fire("cnr_roundCars", { keys = { "2-0", "3-0" } })
 end
 
-test("a sitting-out player's car is parked on spectate and comes back where it stood at the round end", function()
+test("round end leaves a watched car for the free camera", function()
   withCamera(function(cam)
     local env = bootClient()
-    env.fire("cnr_mode", { version = CNR_VERSION })
-    env.veh.pos = vec3(10, 20, 0)
-    env.veh.model = "etk800"
+    env.veh:delete()
+    assertEq(next(MPVehicleGE.getOwnMap()), nil)
+    roundCars(env)
+    spectate(env)
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
+    assertEq(getPlayerVehicle(0), env.objects[201])
+    assertEq(MPVehicleGE.isOwn(201), false)
+    assertEq(cam.free, false)
+    assertEq(cam.freeCalls, 0)
+    env.fire("cnr_roundEnd", { reason = "called", runnerId = 2 })
+    assertEq(cam.freeCalls, 1)
+    assertEq(cam.free, true)
+  end)
+end)
+
+test("round end with a parked car re-seats the player and keeps the game camera", function()
+  withCamera(function(cam)
+    local env = bootClient()
+    roundCars(env)
     spectate(env)
     assertEq(env.objects[100], nil)
     assertEq(cam.free, true)
-    env.tick(0.2)
-    assertEq(env.hud().mode, "round"); assertEq(env.hud().spectate.name, "free camera")
-    assertEq(#env.spawned, 0)
-    env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 30, runnerId = 2 })
+    env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
+    assertEq(getPlayerVehicle(0), env.objects[201])
+    assertEq(cam.free, false)
+    local freeCalls = cam.freeCalls
+    env.fire("cnr_roundEnd", { reason = "called", runnerId = 2 })
     assertEq(#env.spawned, 1)
-    local s = env.spawned[1]
-    assertEq(s.model, "etk800"); assertEq(s.opt.pos.x, 10); assertEq(s.opt.pos.y, 20)
-    assertEq(s.opt.config.parts.pickup_engine, "v8"); assertEq(s.opt.config.partsTree, nil); assertEq(s.opt.config.vars.gear1, 3.1)
-    assertEq(s.opt.rot ~= nil, true); assertEq(s.opt.autoEnterVehicle ~= false, true)
+    assertEq(getPlayerVehicle(0), env.spawned[1].veh)
+    assertEq(cam.freeCalls, freeCalls)
     assertEq(cam.free, false)
   end)
-end)
-
-local function parkedTrailer(delayedSpawn, tag)
-  tag = tag or "tow_hitch"
-  local env = bootClient()
-  env.veh.pos = vec3(14.6, 11, 5.2)
-  function env.veh:getDirectionVector() return vec3(0.8, 0, 0.6) end
-  function env.veh:getDirectionVectorUp() return vec3(-0.6, 0, 0.8) end
-  local parked = env.addObject(90, vec3(13, 8.6, 2.2))
-  parked.model = "cargotrailer"
-  function parked:getDirectionVector() return vec3(0, 0.8, 0.6) end
-  function parked:getDirectionVectorUp() return vec3(0, -0.6, 0.8) end
-  env.addObject(150, vec3(8, -4, 0)).model = "cargotrailer"
-  env.addObject(180, vec3(0, 4, 0))
-  env.ownCars = { [90] = true, [150] = true }
-  core_vehicles.attachedCouplers = { {90, 100, 11, 22}, {100, 180, 22, 11}, {100, 100, 22, 30} }
-  core_vehicles.vehsCouplerTags = { [100] = { [22] = tag } }
-  local ball, socket = vec3(0, 2, 0), vec3(0, -3, 0)
-  core_vehicles.vehsCouplerOffset = { [90] = { [11] = socket }, [100] = { [22] = ball } }
-  core_vehicles.couplerTagsOptions = { tow_hitch = "autoCouple", fifthwheel_v2 = true }
-  local remove = env.veh.delete
-  function env.veh:delete()
-    core_vehicles.attachedCouplers, core_vehicles.vehsCouplerOffset = {}, {}
-    remove(self)
-  end
-  core_vehicles.vehsCouplerCache = {}
-  local placements = {}
-  local spawnCar = core_vehicles.spawnNewVehicle
-  core_vehicles.spawnNewVehicle = function(model, options)
-    local car = spawnCar(model, options)
-    local cache = {}
-    if not delayedSpawn then core_vehicles.vehsCouplerCache[car.id] = cache end
-    if #env.spawned == 1 then
-      cache[22] = { cid = 22, couplerTag = tag }
-      function car:getNodePosition(node) assertEq(node, 22); return vec3(-1.6, 0, -1.2) end
-    elseif #env.spawned == 2 then
-      cache[11] = { cid = 11, tag = tag }
-      car.pos = car.pos + vec3(4, -5, 1)
-      function car:getNodePosition(node) assertEq(node, 11); return vec3(0, 2.4, 1.8) end
-    end
-    function car:setClusterPosRelRot(cluster, x, y, z, rx, ry, rz, rw)
-      assertEq(cluster, -1)
-      assertEq(rx, 0); assertEq(ry, 0); assertEq(rz, 0); assertEq(rw, 1)
-      self.pos = vec3(x, y, z)
-      placements[#placements + 1] = self.id
-    end
-    return car
-  end
-  spectate(env)
-  env.fire("cnr_roundEnd", { reason = "cancelled" })
-  local warnings = {}
-  _G.log = function(level, tag, message)
-    if level == "W" and tag == "cnr_spectate" then warnings[#warnings + 1] = message end
-  end
-  return env, placements, warnings
-end
-
-test("sitting out restores the saved hitch once both new vehicles are owned", function()
-  local env, placements = parkedTrailer()
-  assertEq(#env.spawned, 3)
-  local tow, trailer = env.spawned[1].veh.id, env.spawned[2].veh.id
-  MPVehicleGE.isOwn = function(id) return id == tow end
-  env.tick(1)
-  assertEq(#placements, 0)
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(1)
-  assertEq(#placements, 1); assertEq(placements[1], trailer)
-  assertEq(env.objects[180] ~= nil, true)
-end)
-
-test("only the hitched vehicles bypass automatic ground and clearance placement", function()
-  local env = parkedTrailer()
-  assertEq(env.spawned[1].opt.safeSpawn, false)
-  assertEq(env.spawned[2].opt.safeSpawn, false)
-  assertEq(env.spawned[3].opt.safeSpawn ~= false, true)
-end)
-
-test("restoring an angled rig preserves each saved pose and closes the live hitch gap", function()
-  for _, tag in ipairs({"tow_hitch", "fifthwheel_v2"}) do
-    local env, placements = parkedTrailer(false, tag)
-    local tow, trailer = env.spawned[1], env.spawned[2]
-    MPVehicleGE.isOwn = function() return true end
-    env.tick(1)
-    assertNear(tow.opt.rot.dir:distance(vec3(0.8, 0, 0.6)), 0, 1e-6)
-    assertNear(tow.opt.rot.up:distance(vec3(-0.6, 0, 0.8)), 0, 1e-6)
-    assertNear(trailer.opt.rot.dir:distance(vec3(0, 0.8, 0.6)), 0, 1e-6)
-    assertNear(trailer.opt.rot.up:distance(vec3(0, -0.6, 0.8)), 0, 1e-6)
-    assertNear(tow.veh.pos:distance(vec3(14.6, 11, 5.2)), 0, 1e-6)
-    assertNear(trailer.veh.pos:distance(vec3(13, 8.6, 2.2)), 0, 1e-6)
-    assertEq(#placements, 1); assertEq(placements[1], trailer.veh.id)
-    assertNear(env.spawned[3].veh.pos:distance(vec3(8, -4, 0)), 0, 1e-6)
-  end
-end)
-
-test("a restored trailer already within hitch lock distance stays in its footprint", function()
-  local env, placements = parkedTrailer()
-  local trailer = env.spawned[2].veh
-  trailer.pos = vec3(13.001, 8.6, 2.2)
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(1)
-  assertEq(#placements, 0)
-  assertEq(trailer.pos.x, 13.001)
-  assert(table.concat(env.spawned[1].veh.commands):find("attachExternalCoupler", 1, true))
-end)
-
-test("a restored config without the saved coupler cancels the request before placement", function()
-  for _, i in ipairs({1, 2}) do
-    local env, placements, warnings = parkedTrailer()
-    local car = env.spawned[i].veh
-    core_vehicles.vehsCouplerCache[car.id][i == 1 and 22 or 11] = nil
-    MPVehicleGE.isOwn = function() return true end
-    env.tick(12, 1)
-    assertEq(#placements, 0); assertEq(#warnings, 1)
-    assert(warnings[1]:find("coupler node", 1, true))
-    assert(not table.concat(env.spawned[1].veh.commands):find("attachExternalCoupler", 1, true))
-  end
-end)
-
-test("a different socket at the restored trailer's saved CID leaves the rig in place", function()
-  local env, placements, warnings = parkedTrailer()
-  local socket = core_vehicles.vehsCouplerCache[env.spawned[2].veh.id][11]
-  socket.tag = "door_latch"
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(12, 1)
-  assertEq(#placements, 0)
-  assertEq(#warnings, 1)
-  assert(not table.concat(env.spawned[1].veh.commands):find("attachExternalCoupler", 1, true))
-end)
-
-test("a trailer which latched during spawn is left in place", function()
-  local env, placements = parkedTrailer()
-  local tow, trailer = env.spawned[1].veh.id, env.spawned[2].veh.id
-  core_vehicles.attachedCouplers = { {tow, trailer, 22, 11} }
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(1)
-  assertEq(#placements, 0)
-end)
-
-test("a delayed latch confirms the exact saved nodes without moving the trailer again", function()
-  local env, placements, warnings = parkedTrailer()
-  local tow, trailer = env.spawned[1].veh.id, env.spawned[2].veh.id
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(2)
-  assertEq(#placements, 1)
-  core_vehicles.attachedCouplers = { {trailer, tow, 11, 22} }
-  env.tick(11)
-  assertEq(#placements, 1); assertEq(#warnings, 0)
-end)
-
-test("a missing latch or one on different nodes times out once", function()
-  for _, wrongNodes in ipairs({false, true}) do
-    local env, placements, warnings = parkedTrailer()
-    local tow, trailer = env.spawned[1].veh.id, env.spawned[2].veh.id
-    MPVehicleGE.isOwn = function() return true end
-    env.tick(1)
-    if wrongNodes then core_vehicles.attachedCouplers = { {tow, trailer, 22, 33} } end
-    env.tick(20, 1)
-    assertEq(#placements, 1); assertEq(#warnings, 1)
-    assert(warnings[1]:find("timed out", 1, true))
-  end
-end)
-
-test("restoring leaves an occupied hitch where it is", function()
-  local env, placements, warnings = parkedTrailer()
-  local tow, trailer = env.spawned[1].veh.id, env.spawned[2].veh.id
-  MPVehicleGE.isOwn = function() return true end
-  core_vehicles.attachedCouplers = { {trailer, tow, 33, 22} }
-  env.tick(12, 1)
-  assertEq(#placements, 0); assertEq(#warnings, 1)
-end)
-
-test("an expired hitch request never moves the trailer", function()
-  local env, placements, warnings = parkedTrailer()
-  env.tick(2)
-  MPVehicleGE.isOwn = function() return true end
-  env.M.onUpdate(12, 12)
-  env.tick(1)
-  assertEq(#placements, 0); assertEq(#warnings, 1)
-end)
-
-test("a trailer placement error ends the request without interrupting the update", function()
-  local env, _, warnings = parkedTrailer()
-  MPVehicleGE.isOwn = function() return true end
-  local calls = 0
-  env.spawned[2].veh.setClusterPosRelRot = function() calls = calls + 1; error("placement failed") end
-  env.tick(12, 1)
-  assertEq(calls, 1); assertEq(#warnings, 1)
-  assert(warnings[1]:find("placement failed", 1, true))
-end)
-
-test("a pending hitch is forgotten on leave or when a restored vehicle disappears", function()
-  for _, leave in ipairs({true, false}) do
-    local env, placements = parkedTrailer()
-    if leave then env.M.onBeamMPServerLeave() else env.spawned[2].veh:delete() end
-    MPVehicleGE.isOwn = function() return true end
-    env.tick(1)
-    assertEq(#placements, 0)
-  end
-end)
-
-test("replacing either end in place cancels the pending hitch before the reused ID can be used", function()
-  for _, index in ipairs({1, 2}) do
-    for _, placed in ipairs({false, true}) do
-      local env, placements, warnings = parkedTrailer()
-      MPVehicleGE.isOwn = function() return true end
-      if placed then env.tick(0.3) end
-      local id = env.spawned[index].veh.id
-      env.M.onBeforeVehicleReplaced(id)
-      env.addObject(id, vec3(10, 20, 0)).model = "etk800"
-      env.tick(12, 1)
-      assertEq(#placements, placed and 1 or 0)
-      local tow = env.objects[env.spawned[1].veh.id]
-      for _, cmd in ipairs(tow.commands) do assert(not cmd:find("attachExternalCoupler", 1, true)) end
-      assertEq(#warnings, 0)
-    end
-  end
-end)
-
-test("destroying a trailer cancels retries even if its ID returns before the next update", function()
-  local env, placements, warnings = parkedTrailer()
-  MPVehicleGE.isOwn = function() return true end
-  local tow, trailer = env.spawned[1].veh, env.spawned[2].veh
-  local attempts = 0
-  function tow:queueLuaCommand(cmd)
-    if cmd:find("attachExternalCoupler", 1, true) then attempts = attempts + 1 end
-  end
-  env.tick(1)
-  assertEq(attempts, 1)
-  env.M.onVehicleDestroyed(trailer.id)
-  trailer:delete()
-  env.addObject(trailer.id, vec3(10, 20, 0))
-  env.tick(12, 1)
-  assertEq(#placements, 1); assertEq(attempts, 1); assertEq(#warnings, 0)
-end)
-
-test("a parts edit on either restored vehicle cancels the saved hitch", function()
-  for _, index in ipairs({1, 2}) do
-    for _, placed in ipairs({false, true}) do
-      local env, placements, warnings = parkedTrailer()
-      MPVehicleGE.isOwn = function() return true end
-      if placed then env.tick(0.3) end
-      local id = env.spawned[index].veh.id
-      core_vehicles.vehsCouplerCache[id] = {}
-      env.M.onVehicleSpawned(id)
-      env.tick(12, 1)
-      assertEq(#placements, placed and 1 or 0)
-      for _, cmd in ipairs(env.spawned[1].veh.commands) do assert(not cmd:find("attachExternalCoupler", 1, true)) end
-      assertEq(#warnings, 0)
-    end
-  end
-end)
-
-test("deferred initial spawn callbacks still allow the saved hitch", function()
-  local env, placements = parkedTrailer(true)
-  MPVehicleGE.isOwn = function() return true end
-  env.tick(1)
-  assertEq(#placements, 0)
-  for i, spawnResult in ipairs(env.spawned) do
-    local id = spawnResult.veh.id
-    core_vehicles.vehsCouplerCache[id] = i == 1 and { [22] = { couplerTag = "tow_hitch" } } or { [11] = { tag = "tow_hitch" } }
-    env.M.onVehicleSpawned(id)
-  end
-  env.tick(1)
-  assertEq(#placements, 1)
-end)
-
-test("replacing an unrelated vehicle keeps the pending hitch", function()
-  local env, placements = parkedTrailer()
-  MPVehicleGE.isOwn = function() return true end
-  env.M.onBeforeVehicleReplaced(env.spawned[3].veh.id)
-  env.tick(1)
-  assertEq(#placements, 1)
-end)
-
-test("an unavailable vehicle command queue ends the hitch request once", function()
-  local env, _, warnings = parkedTrailer()
-  MPVehicleGE.isOwn = function() return true end
-  local calls = 0
-  env.spawned[1].veh.queueLuaCommand = function(_, command)
-    if command:find("attachExternalCoupler", 1, true) then calls = calls + 1; error("queue failed") end
-  end
-  env.tick(12, 1)
-  assertEq(calls, 1); assertEq(#warnings, 1)
-  assert(warnings[1]:find("queue failed", 1, true))
-end)
-
-test("trailer restoration targets only its saved partner and stops on timeout, removal or leave", function()
-  for _, stop in ipairs({"timeout", "remove", "leave"}) do
-    local env, placements, warnings = parkedTrailer()
-    local tow, trailer = env.spawned[1].veh, env.spawned[2].veh
-    local attempts, latching = 0, false
-    local vm = {
-      beamstate = { couplerCache = { [22] = { cid = 22, couplerTag = "tow_hitch", couplerStrength = 801000 } } },
-      obj = {
-        getNodeLatch = function() return latching and 1 or 0 end,
-        getNodeCoupler = function() return 0 end,
-        attachExternalCoupler = function(_, node, target, targetNode, strength, radius, lockRadius, speed, targets)
-          assertEq(node, 22); assertEq(target, trailer.id); assertEq(targetNode, 11); assertEq(strength, 801000)
-          assertEq(radius, 0.2); assertEq(lockRadius, 0.025); assertEq(speed, 0.3); assertEq(targets, 0)
-          assertEq(latching, false); attempts = attempts + 1; latching = true
-        end,
-      },
-    }
-    function tow:queueLuaCommand(command)
-      if command:find("attachExternalCoupler", 1, true) then assert(load(command, nil, "t", vm))() end
-    end
-    MPVehicleGE.isOwn = function() return true end
-    env.tick(1.5)
-    assertEq(#placements, 1)
-    assert(attempts > 0)
-    if stop == "timeout" then env.tick(10, 1)
-    elseif stop == "remove" then trailer:delete()
-    else env.M.onBeamMPServerLeave() end
-    local finished = attempts
-    latching = false
-    env.tick(55, 1)
-    assertEq(attempts, finished); assertEq(#placements, 1)
-    assertEq(#warnings, stop == "timeout" and 1 or 0)
-    if stop == "timeout" then assert(warnings[1]:find("timed out", 1, true)) end
-  end
-end)
-
-test("a cancelled round puts the parked car back too", function()
-  withCamera(function()
-    local env = bootClient()
-    spectate(env)
-    env.fire("cnr_roundEnd", { reason = "cancelled", message = "Round cancelled" })
-    assertEq(#env.spawned, 1); assertEq(env.spawned[1].model, "pickup")
-    env.fire("cnr_roundEnd", { reason = "cancelled" })
-    assertEq(#env.spawned, 1)
-  end)
-end)
-
-test("the parked car is found while watching someone else's car", function()
-  withCamera(function(cam)
-    local env = bootClient()
-    env.player = env.addObject(300, vec3(0, 0, 0))
-    spectate(env)
-    assertEq(env.objects[100], nil); assertEq(env.objects[300] ~= nil, true)
-    assertEq(cam.free, false)
-    env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 })
-    assertEq(#env.spawned, 1)
-  end)
-end)
-
-test("a second spectate (New car) keeps the parked car", function()
-  withCamera(function()
-    local env = bootClient()
-    env.veh.model = "etk800"
-    spectate(env)
-    spectate(env)
-    env.fire("cnr_roundEnd", { reason = "cancelled" })
-    assertEq(#env.spawned, 1); assertEq(env.spawned[1].model, "etk800")
-  end)
-end)
-
-test("a mid-round joiner without a car gets nothing back", function()
-  withCamera(function()
-    local env = bootClient()
-    env.objects[100] = nil
-    spectate(env, { phase = "running", chaseElapsed = 30 })
-    env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 40, runnerId = 2 })
-    assertEq(#env.spawned, 0)
-  end)
-end)
-
-test("a map change, leaving or unloading drops the parked car and leaves nothing behind", function()
-  for _, leave in ipairs({ "onClientEndMission", "onBeamMPServerLeave", "onExtensionUnloaded" }) do
-    withCamera(function()
-      local env = bootClient()
-      env.fire("cnr_mode", { version = CNR_VERSION })
-      spectate(env, { phase = "running", chaseElapsed = 5, heli = { phase = "arriving", seconds = 60 },
-        sky = { weather = "storm", driving = true, windDir = 0, windSeed = 7 } })
-      env.tick(0.2)
-      assertEq(env.actionFilter.cnr_locked, true); assertEq(env.sky.locked, true)
-      env.M[leave]()
-      assertEq(env.actionFilter.cnr_locked, false, leave)
-      assertEq(env.sky.locked, false, leave)
-      if leave ~= "onExtensionUnloaded" then
-        env.fire("cnr_roundEnd", { reason = "cancelled" })
-        assertEq(#env.spawned, 0, leave)
-        env.fire("cnr_mode", { version = CNR_VERSION })
-        env.tick(0.2)
-        assertEq(env.hud().mode, "lobby", leave); assertEq(env.hud().spectate, nil, leave)
-      end
-    end)
-  end
 end)
 
 test("a spectator's locks leave switching cars and free camera open", function()
@@ -4755,97 +4291,6 @@ test("a spectator's locks leave switching cars and free camera open", function()
     assertEq(env.actionFilter.cnr_locked, false)
     startCop(env)
     assertEq(inLockGroup(env, "switch_next_vehicle"), true); assertEq(inLockGroup(env, "toggleCamera"), true)
-  end)
-end)
-
-test("cycling lands on round cars only, in both directions", function()
-  withCamera(function(cam)
-    local env = bootClient()
-    roundCars(env)
-    spectate(env)
-    env.tick(0.1)
-    assertEq(cam.free, true)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(env.player:getID(), 201)
-    assertEq(cam.free, false)
-    env.tick(0.1)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(env.player:getID(), 202)
-    env.tick(0.1)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(env.player:getID(), 201)
-    env.tick(0.1)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
-    assertEq(env.player:getID(), 202)
-    env.tick(0.1)
-    local n = #env.entered
-    env.player = env.objects[201]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 201)
-    assertEq(#env.entered, n)
-    env.tick(0.1)
-    cam.free = true
-    env.tick(0.1)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
-    assertEq(env.player:getID(), 202)
-    env.player = nil
-    env.tick(0.1)
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
-    assertEq(env.player:getID(), 202)
-    env.fire("cnr_roundEnd", { reason = "cancelled" })
-    n = #env.entered
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(#env.entered, n)
-  end)
-end)
-
-test("a round player's cycling is left to the game", function()
-  local env = bootClient()
-  roundCars(env)
-  startCop(env)
-  env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-  assertEq(#env.entered, 0)
-end)
-
-test("spectating shows the countdowns, the chase clock, the helicopter and who is watched", function()
-  withCamera(function(cam)
-    local env = bootClient()
-    env.fire("cnr_mode", { version = CNR_VERSION })
-    env.fire("cnr_rules", { roundTimeLimitSeconds = 600 })
-    roundCars(env)
-    spectate(env, { phase = "countdown", countdownRemaining = 2 })
-    env.tick(0.2)
-    local h = env.hud()
-    assertEq(h.center.kind, "countdown"); assertEq(h.center.label, "RUNNER STARTS IN"); assertEq(h.center.number, 2)
-    assertEq(h.spectate.time, nil); assertEq(h.driving, false); assertEq(h.prep, nil); assertEq(h.status, nil)
-    env.fire("cnr_runnerGo", { headStartSeconds = 7 })
-    env.tick(0.2)
-    assertEq(env.hud().center.label, "COPS RELEASED IN")
-    env.fire("cnr_release", {})
-    env.fire("cnr_heli", { phase = "arriving", seconds = 60 })
-    env.tick(5.2)
-    h = env.hud()
-    assertEq(h.spectate.time, "0:05"); assertEq(h.spectate.limit, "10:00")
-    assertEq(h.spectate.heli.text, "HELICOPTER IN")
-    assertEq(h.center == nil or h.center.kind ~= "flash", true)
-    assertEq(env.hud().spectate.name, "free camera")
-    cam.free = false
-    env.player = env.objects[201]
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "Bob")
-    env.player = env.objects[202]
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "Kim")
-    cam.free = true
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "free camera")
-    assertEq(env.lastSent("cnr_sight"), nil)
   end)
 end)
 
@@ -4906,7 +4351,7 @@ test("a spectator sees the forecast under the chase clock and the weather notice
     local f = env.hud().spectate.forecast
     assertEq(f.text, "Forecast: a storm in 5-8 min"); assertEq(f.heli, "(helicopter grounded)")
     local joiner = bootClient()
-    local traffic = package.loaded["copsAndRobbers/traffic"]
+    local traffic = package.loaded["arcade/traffic"]
     local past = countEvents(joiner, "Weather: rain coming")
     joiner.fire("cnr_mode", { version = CNR_VERSION })
     joiner.fire("cnr_rules", { helicopter = true })
@@ -4951,77 +4396,6 @@ test("a sitting-out player's own traffic is removed on spectate and never comes 
     for _, id in ipairs(ids) do assertEq(env.objects[id], nil) end
     env.fire("cnr_roundEnd", { reason = "cancelled" })
     assertEq(#env.spawned, 1); assertEq(env.spawned[1].model, "pickup")
-  end)
-end)
-
-test("spectating leaves parking-system cars alone and restores only the personal car", function()
-  withCamera(function()
-    local env = bootClient()
-    local entered = env.veh
-    local ambient = env.addObject(140, vec3(20, 30, 0))
-    env.addObject(150, vec3(30, 40, 0)).model = "etk800"
-    env.ownCars = { [140] = true, [150] = true }
-    local oldParking = gameplay_parking
-    _G.gameplay_parking = { getParkedCarsData = function() return { [entered.id] = {}, [140] = {} } end }
-    local ok, err = pcall(spectate, env)
-    _G.gameplay_parking = oldParking
-    assert(ok, err)
-    assertEq(env.objects[entered.id], entered); assertEq(env.objects[140], ambient)
-    assertEq(env.objects[150], nil)
-    env.fire("cnr_roundEnd", { reason = "cancelled" })
-    assertEq(#env.spawned, 1); assertEq(env.spawned[1].model, "etk800")
-    assertEq(env.spawned[1].opt.autoEnterVehicle, true)
-  end)
-end)
-
-test("a walking player's walker is removed but only the real car comes back", function()
-  withCamera(function()
-    local env = bootClient()
-    env.veh.model = "unicycle"
-    local car = env.addObject(150, vec3(30, 40, 0))
-    car.model = "etk800"
-    env.ownCars = { [150] = true }
-    spectate(env)
-    assertEq(env.objects[100], nil); assertEq(env.objects[150], nil)
-    env.fire("cnr_roundEnd", { reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2 })
-    assertEq(#env.spawned, 1)
-    assertEq(env.spawned[1].model, "etk800"); assertEq(env.spawned[1].opt.pos.x, 30)
-    assertEq(env.spawned[1].opt.autoEnterVehicle ~= false, true)
-    local walker = bootClient()
-    walker.veh.model = "unicycle"
-    spectate(walker)
-    walker.fire("cnr_roundEnd", { reason = "cancelled" })
-    assertEq(#walker.spawned, 0)
-  end)
-end)
-
-test("a car that can't be put back says so once", function()
-  withCamera(function()
-    local env = bootClient()
-    env.fire("cnr_mode", { version = CNR_VERSION })
-    env.addObject(150, vec3(30, 40, 0))
-    env.ownCars = { [150] = true }
-    local warnings = 0
-    _G.log = function(level, tag) if level == "W" and tag == "cnr_spectate" then warnings = warnings + 1 end end
-    core_vehicles.spawnNewVehicle = function() return false end
-    spectate(env)
-    env.fire("cnr_roundEnd", { reason = "cancelled" })
-    env.tick(0.2)
-    local found = false
-    for _, n in ipairs(env.hud().notices) do
-      if n.text == "Your car could not be put back" and n.tone == "warn" then found = true end
-    end
-    assertEq(found, true); assertEq(warnings, 1)
-  end)
-end)
-
-test("the parked car comes back even when the rest of the round end fails", function()
-  withCamera(function()
-    local env = bootClient()
-    spectate(env)
-    core_input_actionFilter.setGroup = function() error("boom") end
-    pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
-    assertEq(#env.spawned, 1)
   end)
 end)
 
@@ -5172,38 +4546,6 @@ test("the watched AI runner flees from the nearest AI cop, never from itself, an
   assertEq(#targetsOf(aiRunner), 1)
 end)
 
-test("Tab goes through the AI cars and the card names the one watched", function()
-  withCamera(function()
-    local env = bootClient()
-    MPVehicleGE.isOwn = function() return true end
-    env.fire("cnr_mode", { version = CNR_VERSION })
-    env.mpPlayers[1] = { name = "Reinder" }
-    env.addObject(250, vec3(90, 0, 0))
-    watchPractice(env)
-    env.tick(0.2)
-    local ids = { env.spawned[1].veh:getID(), env.spawned[2].veh:getID(), env.spawned[3].veh:getID() }
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(env.player:getID(), ids[1])
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "AI runner")
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, 250)
-    assertEq(env.player:getID(), ids[2])
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "AI cop 1")
-    local n = #env.entered
-    env.player = env.objects[ids[3]]
-    env.M.onVehicleCycleSwitchPerformedByUser(1, 0, ids[3])
-    assertEq(#env.entered, n)
-    env.tick(0.2)
-    assertEq(env.hud().spectate.name, "AI cop 2")
-    env.player = env.objects[250]
-    env.M.onVehicleCycleSwitchPerformedByUser(-1, 0, 250)
-    assertEq(env.player:getID(), ids[2])
-  end)
-end)
-
 test("New car in a watched practice keeps your parked car and puts the new AI cars by it again", function()
   withCamera(function()
     local env = bootClient()
@@ -5251,7 +4593,7 @@ test("the panel knows you sit out, so it can offer watching the AI practise", fu
   env.fire("cnr_panelState", { phase = "idle" })
   assertEq(env.lastTrigger("CnRPanel").sitOut, nil)
   env.fire("cnr_sitOut", { on = true })
-  env.M.onBeamMPServerLeave()
+  env.engineHook("onBeamMPServerLeave")
   env.fire("cnr_panelState", { phase = "idle" })
   assertEq(env.lastTrigger("CnRPanel").sitOut, nil)
 end)
@@ -5342,34 +4684,6 @@ test("the AI runner doesn't flee from a cop serving a crash penalty, unless ever
   end)
 end)
 
-test("New car while watching an AI car goes to free camera first, not to some other car", function()
-  withCamera(function(cam)
-    local env = bootClient()
-    env.addObject(250, vec3(90, 0, 0))
-    watchPractice(env)
-    env.player = env.spawned[2].veh
-    cam.free = false
-    spectate(env)
-    assertEq(cam.free, true)
-    for _, old in ipairs(env.spawned) do assertEq(env.objects[old.veh.id], nil, "old AI still uses a slot") end
-    env.fire("cnr_setupAI", aiOnlySetup())
-    env.player = env.objects[250]
-    cam.free = false
-    watchPractice(env)
-    assertEq(cam.free, false)
-  end)
-  withCamera(function(cam)
-    local env = bootClient()
-    local d = copy(SETUP); d.role, d.runnerId, d.inPlace = "runner", 1, true
-    env.fire("cnr_roundSetup", d)
-    env.fire("cnr_setupAI", { model = "pickup", config = "vehicles/pickup/base.pc", runnerId = 1, ai = { { id = -10, role = "cop", index = 1, name = "AI cop 1" } } })
-    env.tick(0.6)
-    env.player = env.spawned[1].veh
-    env.fire("cnr_setupAI", { model = "pickup", config = "vehicles/pickup/base.pc", runnerId = 1, ai = { { id = -10, role = "cop", index = 1, name = "AI cop 1" } } })
-    assertEq(cam.free, false)
-  end)
-end)
-
 local WATCH_SPAWN = "You can't spawn a car while watching the AI"
 local WATCH_REMOVE = "You can't remove a car while watching the AI"
 
@@ -5427,7 +4741,7 @@ test("the AI cars still spawn on New car, your car still comes back, and the gam
   withCamera(function()
     local env = bootClient()
     watchPractice(env)
-    env.M.onBeamMPServerLeave()
+    env.engineHook("onBeamMPServerLeave")
     core_vehicles.spawnNewVehicle("pickup", {})
     assertEq(#env.spawned, 4)
   end)
@@ -5531,6 +4845,25 @@ test("driving removes attached and loose personal cars and keeps the round cars 
   end
 end)
 
+test("AI setup waits for active-round cleanup to be scheduled", function()
+  local env = bootClient()
+  env.fire("cnr_roundSetup", copy(SETUP))
+  env.fire("cnr_setupAI", {model = "pickup", ai = {{id = -1, role = "runner", name = "AI runner"}}})
+  assertEq(#env.spawned, 0)
+  env.tick(1)
+  assertEq(#env.spawned, 1)
+end)
+
+test("extra own cars are removed and AI cars are kept", function()
+  local env = bootClient()
+  local aiCar = practiceAsCop(env)
+  local extra = env.addObject(120)
+  env.ownCars = { [extra.id] = true, [aiCar.id] = true }
+  env.tick(2)
+  assertEq(env.objects[extra.id], nil)
+  assertEq(env.objects[aiCar.id], aiCar)
+end)
+
 test("practice with three full slots places both AI cars after freeing the trailer and spare", function()
   local env = bootClient()
   env.ownCars = { [120] = true, [121] = true }
@@ -5619,25 +4952,6 @@ test("extra cars are removed after round placement and their own BeamMP registra
   assertEq(env.objects[121], nil)
 end)
 
-test("deleting the round car suspends cleanup until a replacement is placed", function()
-  local env = bootClient()
-  startCop(env)
-  env.veh:delete()
-  env.M.onVehicleDestroyed(100)
-  local replacement = env.addObject(140, vec3(3, 4, 0))
-  local spare = env.addObject(141, vec3(5, 8, 0))
-  env.ownCars = {[140] = true, [141] = true}
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
-  env.fire("cnr_roundCars", {keys = {"1-7"}})
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], spare)
-  env.mpVehicles["1-7"] = {gameVehicleID = 140}
-  MPVehicleGE.isOwn = function(id) return env.ownCars[id] end
-  env.tick(2)
-  assertEq(env.objects[140], replacement); assertEq(env.objects[141], nil)
-end)
-
 test("repainting or rebuilding while focused on an owned traffic car keeps the player's placed car", function()
   for _, event in ipairs({"cnr_paint", "cnr_rebuild"}) do
     local env = bootClient()
@@ -5660,81 +4974,6 @@ test("failed replacement keeps the personal rig", function()
   env.tick(2)
   assert(env.objects[100]); assert(env.objects[120]); assert(env.objects[121])
   assertEq(env.lastSent("cnr_myVehicle"), nil)
-end)
-
-test("practice bystanders park and restore their cars once, including late ownership", function()
-  withCamera(function(cam)
-    local env = bootClient()
-    addSpareCars(env)
-    core_vehicles.attachedCouplers = {}
-    env.ownCars[121] = nil
-    env.fire("cnr_parkBystanderCars", {on = true})
-    assertEq(env.objects[100], nil); assertEq(env.objects[120], nil)
-    assert(env.objects[121]); assert(cam.free)
-    env.fire("cnr_parkBystanderCars", {on = true})
-    env.ownCars[121] = true
-    env.tick(2)
-    assertEq(env.objects[121], nil)
-    for _, id in ipairs({122, 123, 124, 125}) do assert(env.objects[id], "lost car " .. id) end
-    env.fire("cnr_parkBystanderCars", {on = false})
-    env.fire("cnr_parkBystanderCars", {on = false})
-    env.tick(2)
-    assertEq(#env.spawned, 3)
-    assertEq(env.spawned[1].model, "pickup"); assertEq(env.spawned[1].opt.autoEnterVehicle, true)
-    assertEq(env.spawned[2].model, "cargotrailer"); assertEq(env.spawned[3].model, "fullsize")
-    assertEq(env.spawned[3].opt.pos.x, 9)
-  end)
-end)
-
-test("all spectator parking waits for the whole rig and leaves owned practice AI on the map", function()
-  for _, mode in ipairs({"sit out", "watch", "bystander"}) do
-    local env = bootClient()
-    local trailer = env.addObject(120, vec3(0, -4, 0))
-    trailer.model = "cargotrailer"
-    function trailer:getDirectionVectorUp() return vec3(0, 0, 1) end
-    env.veh.getDirectionVectorUp = trailer.getDirectionVectorUp
-    core_vehicles.attachedCouplers = { {100, 120, 22, 11} }
-    core_vehicles.vehsCouplerTags = { [100] = { [22] = "tow_hitch" } }
-    core_vehicles.couplerTagsOptions = { tow_hitch = "autoCouple" }
-    core_vehicles.vehsCouplerOffset = { [100] = { [22] = vec3(0, -2, 0) }, [120] = { [11] = vec3(0, 2, 0) } }
-    local getVehicle = MPVehicleGE.getVehicleByGameID
-    MPVehicleGE.getVehicleByGameID = function(id)
-      if id ~= 120 or env.ownCars then return getVehicle(id) end
-    end
-    if mode == "watch" then
-      watchPractice(env)
-    elseif mode == "sit out" then
-      spectate(env)
-    else
-      env.fire("cnr_parkBystanderCars", {on = true})
-    end
-    assert(env.objects[100]); assert(env.objects[120])
-    env.ownCars = {[120] = true}
-    local aiCount = #env.spawned
-    for _, car in ipairs(env.spawned) do env.ownCars[car.veh.id] = true end
-    env.tick(2)
-    for _, car in ipairs(env.spawned) do assert(env.objects[car.veh.id], "parked a practice AI car") end
-    assertEq(env.objects[100], nil); assertEq(env.objects[120], nil)
-    local towId, trailerId = env.nextId + 1, env.nextId + 2
-    core_vehicles.vehsCouplerCache = {
-      [towId] = { [22] = {cid = 22, couplerTag = "tow_hitch"} },
-      [trailerId] = { [11] = {cid = 11, tag = "tow_hitch"} },
-    }
-    if mode == "bystander" then
-      env.fire("cnr_parkBystanderCars", {on = false})
-    else
-      env.fire("cnr_roundEnd", {reason = "cancelled"})
-    end
-    assertEq(#env.spawned, aiCount + 2)
-    local tow, restored = env.spawned[aiCount + 1], env.spawned[aiCount + 2]
-    assertEq(tow.model, "pickup"); assertEq(restored.model, "cargotrailer")
-    tow.veh.getNodePosition = function() return vec3(0, -2, 0) end
-    restored.veh.getNodePosition = function() return vec3(0, 2, 0) end
-    MPVehicleGE.isOwn = function(id) return id == towId or id == trailerId end
-    env.tick(1)
-    local commands = table.concat(tow.veh.commands, "\n")
-    assert(commands:find("attachExternalCoupler(c.cid, " .. trailerId .. ", 11", 1, true))
-  end
 end)
 
 test("the starting grid follows a two-way heading and the configured cop distance", function()
@@ -5789,8 +5028,8 @@ end)
 test("round result, leave, mission end and unload release the lightning scene", function()
   local exits = {
     function(env) env.fire("cnr_roundEnd", {reason = "called", runnerName = "Bob", survivedSeconds = 3, runnerId = 2}) end,
-    function(env) env.M.onBeamMPServerLeave() end,
-    function(env) env.M.onClientEndMission() end,
+    function(env) env.engineHook("onBeamMPServerLeave") end,
+    function(env) env.engineHook("onClientEndMission") end,
     function(env) env.M.onExtensionUnloaded() end,
   }
   for _, exit in ipairs(exits) do
@@ -6043,25 +5282,25 @@ test("turning lightning off cancels the current flash and preserves its thunder"
     local drawn = glow()
     assertEq(drawn > 0, true)
     assert(boltRods(env) > 0)
-    env.M.ui({action = "setting", key = "lightning", value = false})
+    arcade.ui({action = "setting", key = "lightning", value = false})
     assertEq(env.sky.objects.cnr_lightning_flash, nil)
     assertEq(boltRods(env), 0)
     assertEq(env.written["settings/cnr_settings.json"].lightning, false)
     assertEq(env.hud().settings.lightning, false)
     assertEq(env.hud().settings.sound, false)
-    env.M.ui({action = "setting", key = "lightning", value = true})
+    arcade.ui({action = "setting", key = "lightning", value = true})
     local nextPulse = events[1].pulses[2].start + 0.01
     env.M.onUpdate(nextPulse)
     assertEq(env.sky.objects.cnr_lightning_flash, nil)
     assertEq(glow(), drawn)
-    env.M.ui({action = "setting", key = "lightning", value = false})
+    arcade.ui({action = "setting", key = "lightning", value = false})
     env.M.onUpdate(events[1].range / 343 + 0.01 - nextPulse)
     assertEq(thunderPlays(env), 1)
     assertEq(env.sky.objects.cnr_thunder_1.playing, true)
     local now = events[1].at + events[1].range / 343 + 0.01
     env.M.onUpdate(events[2].at - now)
     assertEq(env.sky.objects.cnr_lightning_flash, nil)
-    env.M.ui({action = "setting", key = "lightning", value = true})
+    arcade.ui({action = "setting", key = "lightning", value = true})
     local pulse = events[2].pulses[2].start + 0.01
     env.M.onUpdate(pulse)
     assertEq(env.sky.objects.cnr_lightning_flash, nil)
@@ -6100,8 +5339,8 @@ end)
 test("light, emitter and pending thunder are discarded when their round or seed ends", function()
   local exits = {
     result = function(env) env.fire("cnr_roundEnd", {reason = "called", runnerId = 2}) end,
-    leave = function(env) env.M.onBeamMPServerLeave() end,
-    mission = function(env) env.M.onClientEndMission() end,
+    leave = function(env) env.engineHook("onBeamMPServerLeave") end,
+    mission = function(env) env.engineHook("onClientEndMission") end,
     unload = function(env) env.M.onExtensionUnloaded() end,
     unseeded = function(env) env.fire("cnr_sky", {weather = "thunderstorm"}) end,
     replacement = function(env) env.fire("cnr_sky", {weather = "clear", lightningSeed = 12}) end,
@@ -6486,7 +5725,7 @@ test("personal placement, repaint and rebuild bind sight even after a seat chang
         env.fire("cnr_paint", {color = {r = 0, g = 1, b = 0}})
       elseif kind == "pending" or kind == "destroyed" then
         assigned:delete()
-        env.M.onVehicleDestroyed(assigned.id)
+        env.engineHook("onVehicleDestroyed", assigned.id)
         env.addObject(assigned.id, vec3(12, 0, 0))
         MPVehicleGE.getVehicleByGameID = function(id) return {serverVehicleString = "1-" .. id} end
       end
@@ -6524,9 +5763,10 @@ for _, loss in ipairs({"destruction", "failed repaint", "pending disappearance"}
         sample(env)
         assertEq(env.lastSent("cnr_myVehicle"), nil)
       else
-        env.M.onVehicleDestroyed(100)
+        env.engineHook("onVehicleDestroyed", 100)
       end
       env.player = env.addObject(100, vec3(10, 0, 0))
+      env.ownCars = { [env.player.id] = true }
       env.tick(2, 0.25)
       assertEq(env.lastSent("cnr_sight").seen, false)
       assertEq(#rays, before)
@@ -6651,7 +5891,7 @@ test("watching Practice reports independent AI sight changes, keepalives and dis
     check(0.25, true, nil)
     check(0.25, nil, true)
     cop:delete()
-    env.M.onVehicleDestroyed(cop.id)
+    env.engineHook("onVehicleDestroyed", cop.id)
     env.addObject(cop.id, vec3(0, 0, 0))
     check(0.25, false, nil)
   end)
@@ -6771,7 +6011,7 @@ test("Practice shares runner conditions and lighting and gives rebuilt cars new 
     local env, camera, rays = sightFixture()
     practice(env, "cop", 400)
     local conditions = require("copsAndRobbers/sightConditions")
-    local street = require("arcade/streetLights")
+    local street = env.manager.conditions.streetLights
     local calls, lights = 0, 0
     local day = 1
     conditions.sample = function(runner)
@@ -6839,7 +6079,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
   for _, exit in ipairs({"onClientEndMission", "onBeamMPServerLeave", "onExtensionUnloaded"}) do
     withCamera(function()
       local env = sightFixture()
-      local street = require("arcade/streetLights")
+      local street = env.manager.conditions.streetLights
       local advances, scans = 0, 0
       local advance, find = street.advance, scenetree.findClassObjects
       street.advance = function() advances = advances + 1; advance() end
@@ -6870,7 +6110,7 @@ test("streetlight discovery pauses across idle rounds and is cleared at each mis
       assertEq(advances, 1)
       setup(400)
       assertEq(advances, 2); assertEq(scans, 1)
-      env.M[exit]()
+      if exit == "onExtensionUnloaded" then env.M.onExtensionUnloaded() else env.engineHook(exit) end
       street.beginMissionIndex()
       assertEq(scans, 2, exit)
     end)

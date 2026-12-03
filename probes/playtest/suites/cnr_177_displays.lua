@@ -39,7 +39,7 @@ local function near(a, b)
 end
 
 local function roundVehicle(pid)
-  local key = require("copsAndRobbers/traffic").roundCar(pid)
+  local key = arcade.traffic.roundCar(pid)
   local entry = key and MPVehicleGE.getVehicles()[key]
   local id = entry and not entry.isDeleted and entry.isSpawned ~= false and tonumber(entry.gameVehicleID)
   return id and be:getObjectByID(id)
@@ -82,7 +82,7 @@ local function readDom(s, script)
 end
 
 local function openApp(s, name)
-  local apps = require("copsAndRobbers/apps")
+  local apps = arcade.apps
   if not apps.isOpen(name) then
     s.opened[name] = true
     apps.open(name)
@@ -297,7 +297,7 @@ return function(h)
     s.fixture = true
     openApp(s, "panel")
     openApp(s, "board")
-    local apps = require("copsAndRobbers/apps")
+    local apps = arcade.apps
     s.helpWasOpen = apps.isOpen("howto")
     require("copsAndRobbers/hudfeed").help(true)
     openApp(s, "howto")
@@ -384,9 +384,9 @@ return function(h)
     if s.restoreAuto then command(ctx, "auto on") end
     if s.units then settings.setValue("uiUnitLength", s.units) end
     if s.helpWasOpen ~= nil then require("copsAndRobbers/hudfeed").help(s.helpWasOpen) end
-    for name in pairs(s.opened or {}) do require("copsAndRobbers/apps").close(name) end
+    for name in pairs(s.opened or {}) do arcade.apps.close(name) end
     if s.opened then
-      local apps = require("copsAndRobbers/apps")
+      local apps = arcade.apps
       ctx.send("cnr_panel", {action = apps.isOpen("panel") and "open" or "close"})
       ctx.send("cnr_board", {action = apps.isOpen("board") and "open" or "close"})
     end

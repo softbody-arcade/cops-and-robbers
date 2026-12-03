@@ -237,7 +237,7 @@ return function(helpers)
     end
     steps[#steps + 1] = show
     local expected = timeout and missing or numeric
-    local name = mode .. " fallback HUD"
+    local name = timeout and "sampling timeout fallback HUD" or "completion fallback HUD"
     required[#required + 1] = name
     local pollPrompt, hud = prompt.poll
     local sawPrompt, sawToast = false, false

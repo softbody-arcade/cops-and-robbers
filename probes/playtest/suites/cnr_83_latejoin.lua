@@ -29,7 +29,7 @@ local function loadingScreenClear()
 end
 
 local function roundCar(pid)
-  return require("copsAndRobbers/traffic").roundCar(pid)
+  return arcade.traffic.roundCar(pid)
 end
 
 local function ownsIn(keys, pid)

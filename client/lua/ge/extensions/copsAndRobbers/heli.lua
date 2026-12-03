@@ -4,6 +4,11 @@ local beam = require("copsAndRobbers/beam")
 local search = require("copsAndRobbers/heliSearch")
 
 local M = {}
+local world, swept
+
+function M.setWorld(service)
+  world, swept = service, false
+end
 
 M.COVER_INTERVAL = 0.25
 M.COVER_HEIGHT = 1.5
@@ -99,8 +104,11 @@ local function forgetLight(state)
 end
 
 local function removeLight(state)
-  local obj = scenetree.findObject(M.LIGHT_NAME)
-  if obj then obj:delete() end
+  if world then
+    local gone, err = world.removeObject(M.LIGHT_NAME)
+    if not gone then error(err or "searchlight cleanup failed", 0) end
+    swept = true
+  end
   forgetLight(state)
 end
 
@@ -166,27 +174,34 @@ local function lightError(state, msg)
   log("E", "cnr_heli", msg)
 end
 
+local function sweepStale(state, clock)
+  local at = state.leftoverAt
+  if at and clock >= at and clock - at < M.LEFTOVER_INTERVAL then return false end
+  state.leftoverAt = clock
+  local ok, err = pcall(removeLight, state)
+  if not ok and not state.sweepLogged then
+    state.sweepLogged = true
+    log("E", "cnr_heli", "searchlight cleanup failed: " .. tostring(err))
+  end
+  return ok
+end
+
 local function setUpLight(obj)
   for _, f in ipairs(FIELDS) do obj:setField(f[1], 0, tostring(f[2])) end
   pcall(applyField, obj, "flareType", M.FLARE_TYPE)
-  obj.canSave = false
-  obj:registerObject(M.LIGHT_NAME)
 end
 
 local function createLight(state)
-  local obj = createObject("SpotLight")
-  if not obj then return false end
-  local ok, err = pcall(setUpLight, obj)
-  if not ok then
-    pcall(function() obj:delete() end)
+  local checkMessage = "searchlight did not register"
+  local obj, err = world.createObject("SpotLight", M.LIGHT_NAME, setUpLight, { checkMessage = checkMessage })
+  if not obj then
+    if err == checkMessage then
+      lightError(state, err)
+      return false
+    end
+    if err == "no SpotLight" then return false end
     error(err, 0)
   end
-  if not scenetree.findObject(M.LIGHT_NAME) then
-    obj:delete()
-    lightError(state, "searchlight did not register")
-    return false
-  end
-  scenetree.MissionGroup:addObject(obj)
   state.light = obj
   state.aim = M.newAim()
   state.fx = { mode = "hover", t0 = 0 }
@@ -428,13 +443,14 @@ end
 
 local function tickLight(state, target, phase, last, night, clock, opts)
   if state.light and not scenetree.findObject(M.LIGHT_NAME) then forgetLight(state) end
+  local clean = swept or state.light ~= nil or sweepStale(state, clock)
   if not target then
     if leftover(state, clock) then removeLight(state) end
     return
   end
   local car = target:getPosition()
   local f = state.flight
-  local desired = isUp(phase) and night and f ~= nil
+  local desired = clean and isUp(phase) and night and f ~= nil
   if phase ~= last and not (isUp(phase) and isUp(last)) then
     if isUp(phase) and (last == "arriving" or flyingAway(last)) then
       if desired then startApproach(state, clock) end
@@ -455,7 +471,7 @@ local function tickLight(state, target, phase, last, night, clock, opts)
       startFadeIn(state, clock)
     end
   end
-  if f then f.daylight = isUp(phase) and not night end
+  if f then f.daylight = isUp(phase) and not (clean and night) end
   if state.light and not (state.flight and advance(state, car, clock)) then removeLight(state) end
   if state.light then beamTick(state, clock, opts) end
 end
@@ -473,6 +489,10 @@ function M.lightTick(state, target, night, clock, opts)
         log("E", "cnr_heli", "helicopter flight stopped: " .. tostring(err))
       end
     end
+  end
+  if not world then
+    forgetLight(state)
+    return
   end
   if state.failed then
     if leftover(state, clock) then pcall(removeLight, state) end
@@ -504,7 +524,7 @@ function M.clear(state)
   state.flightLogged = nil
   state.aimSwitch, state.aimRetarget, state.sweepZ, state.sweepRayAt, state.sweepRayFor = nil, nil, nil, nil, nil
   state.sweepRayJump = nil
-  state.lightLogged = nil
+  state.lightLogged, state.sweepLogged = nil, nil
   M.resetCover(state)
 end
 

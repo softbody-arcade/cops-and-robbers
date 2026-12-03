@@ -1,9 +1,6 @@
 local hud = require("copsAndRobbers/hud")
-local sky = require("arcade/sky")
 local groundingWeather = require("copsAndRobbers/groundingWeather")
-local apps = require("copsAndRobbers/apps")
 local game = require("copsAndRobbers/game")
-local units = require("arcade/units")
 
 local M = {}
 
@@ -193,18 +190,22 @@ local function showing(clock, info)
 end
 
 local function push(clock, info)
+  local manager = rawget(_G, "arcade")
+  local conditions = manager and manager.conditions
+  local apps = manager and manager.apps
+  if not conditions then return end
   lastPush = clock
   visibleSent = true
-  if helpOpen and apps.dismissed("howto") then
+  if apps and helpOpen and apps.dismissed("howto") then
     helpOpen = false
     apps.close("howto", true)
   end
   if not info.active and clock - appsCheckedAt >= APPS_CHECK_INTERVAL then
     appsCheckedAt = clock
-    appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") }
+    if apps then appsOpen = { panel = apps.isOpen("panel"), board = apps.isOpen("board") } end
     if lobbyCheck then lobbyCheck() end
   end
-  local forecast = sky.forecast()
+  local forecast = conditions.forecast()
   if forecast and info.heliOn then
     if groundingWeather[forecast.to] then
       forecast.heli = "(helicopter grounded)"
@@ -217,7 +218,7 @@ local function push(clock, info)
   if sighting then parts = game.directionTo(sighting.pos, "Runner seen") end
   guihooks.trigger("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
-    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = parts, infoSeenAt = sighting and sighting.at, units = units.read(), infoTag = info.infoTag,
+    resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = parts, infoSeenAt = sighting and sighting.at, units = conditions.units.read(), infoTag = info.infoTag,
     timer = info.timer, flash = flash, prep = prep, events = events, resetFlashUntil = resetFlashUntil,
     change = change, applying = applying, releaseAt = releaseAt, heli = heli, forecast = forecast,
     result = result, rules = rules, lobby = lobby, color = color, settings = prefs, warnings = M.warnings(), apps = appsOpen, helpOpen = helpOpen,
@@ -237,7 +238,8 @@ function M.update(clock, info)
   elseif visibleSent then
     hide()
   end
-  apps.update(clock)
+  local manager = rawget(_G, "arcade")
+  if manager and manager.apps then manager.apps.update() end
 end
 
 return M

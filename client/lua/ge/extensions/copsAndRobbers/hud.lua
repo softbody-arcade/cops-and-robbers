@@ -1,5 +1,3 @@
-local units = require("arcade/units")
-
 local M = {}
 
 local EXTRAPOLATE_MAX = 0.3
@@ -175,7 +173,7 @@ local function appsOpen(info)
   return { panel = apps.panel == true, board = apps.board == true }
 end
 
-local function statusBlock(info, now)
+local function statusBlock(info, now, units)
   local isRunner = info.role == "runner"
   local status
   if info.chaseStart then
@@ -191,7 +189,7 @@ local function statusBlock(info, now)
   status.resetFlash = type(info.resetFlashUntil) == "number" and now < info.resetFlashUntil
   local p = info.infoParts
   if type(p) == "table" then
-    status.info = { before = p.before, dist = p.meters and units.distance(p.meters, info.units) or nil, after = p.after }
+    status.info = { before = p.before, dist = p.meters and units and units.distance(p.meters, info.units) or nil, after = p.after }
     if type(info.infoSeenAt) == "number" then status.info.age = M.ageText(now - info.infoSeenAt) end
   end
   status.tag = info.infoTag
@@ -240,8 +238,8 @@ local function resultBlock(result, now)
   }
 end
 
-local function helpBlock(open, rules, unit)
-  local help = { open = open == true, units = units.unit(unit) }
+local function helpBlock(open, rules, unit, units)
+  local help = { open = open == true, units = units and units.unit(unit) or "metric" }
   if help.open and type(rules) == "table" then
     local r = {}
     for k, v in pairs(rules) do r[k] = v end
@@ -257,6 +255,8 @@ end
 
 function M.payload(state, now, info)
   info = info or {}
+  local manager = rawget(_G, "arcade")
+  local units = manager and manager.conditions and manager.conditions.units
   local result = info.result
   local showResult = result and type(result.untilT) == "number" and now < result.untilT
   local spectating = type(info.spectate) == "table"
@@ -267,7 +267,7 @@ function M.payload(state, now, info)
     driving = mode == "round" and info.prep == nil and not spectating,
     catch = mode == "result" and { visible = false, percent = 0 } or catchBlock(state, now, info),
     notices = notices(info.events, now),
-    help = helpBlock(info.helpOpen, info.rules, info.units),
+    help = helpBlock(info.helpOpen, info.rules, info.units, units),
   }
   local prefs = type(info.settings) == "table" and info.settings or {}
   local settings = {
@@ -293,7 +293,7 @@ function M.payload(state, now, info)
     payload.center = center(info, now)
     if info.prep then payload.prep = { waiting = waitingText(info.prep, info.applying), color = info.color } end
     if type(info.change) == "table" then payload.change = changeBlock(info.change, info.role) end
-    payload.status = statusBlock(info, now)
+    payload.status = statusBlock(info, now, units)
   end
   return payload
 end

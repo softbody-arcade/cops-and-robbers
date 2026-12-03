@@ -21,9 +21,14 @@ function M.setNotify(fn)
   notify = fn
 end
 
+local function liveVehicle(car)
+  local vehicle = car.gameId and getObjectByID(car.gameId)
+  if vehicle and arcade and car.ownership and arcade.cars.isDisposable(vehicle, car.ownership) then return vehicle end
+end
+
 local function command(car, cmd)
-  local obj = car.gameId and getObjectByID(car.gameId)
-  if obj then obj:queueLuaCommand(cmd) end
+  local vehicle = liveVehicle(car)
+  if vehicle then arcade.cars.queue(vehicle, cmd, car.ownership) end
 end
 
 local function setFreeze(car, on)
@@ -33,7 +38,7 @@ end
 
 local function runnerGameId(humanRunnerId)
   for _, car in pairs(cars) do
-    if car.role == "runner" then return car.gameId end
+    if car.role == "runner" and liveVehicle(car) then return car.gameId end
   end
   return humanRunnerId
 end
@@ -46,7 +51,7 @@ local function startChase(car, humanRunnerId)
 end
 
 local function positionOf(car)
-  local obj = car.gameId and getObjectByID(car.gameId)
+  local obj = liveVehicle(car)
   return obj and obj:getPosition()
 end
 
@@ -80,30 +85,42 @@ local function startFlee(car)
   command(car, 'ai.setMode("flee")')
 end
 
-function M.remove()
-  for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
-    if obj then
-      obj:queueLuaCommand('ai.setMode("disabled")')
-      obj:delete()
-    end
+function M.detach()
+  local detached = cars
+  cars, aiOnly = {}, false
+  return detached
+end
+
+local function removeVehicle(id, vehicle, ownership)
+  arcade.cars.queue(vehicle, 'ai.setMode("disabled")', ownership)
+  arcade.cars.delete(id, vehicle, ownership)
+end
+
+function M.removeCars(list)
+  if not arcade then return end
+  for _, car in pairs(list) do
+    local obj = liveVehicle(car)
+    if obj then removeVehicle(car.gameId, obj, car.ownership) end
   end
-  cars = {}
-  aiOnly = false
+end
+
+function M.remove()
+  M.removeCars(cars)
+  M.detach()
 end
 
 local function spawnCar(model, config, a, pos, rot)
   local opt = vehicles.options(a.role == "cop" and vehicles.copConfig(model, config) or config, a.color)
   opt.autoEnterVehicle = false
   opt.pos, opt.rot = pos, rot
-  local veh = core_vehicles.spawnNewVehicle(model, opt)
+  local veh, ownership = arcade.cars.spawn(model, opt, "disposable")
   if not veh then
     notify("Could not spawn " .. tostring(a.name) .. ", is MaxCars high enough?", "warn")
     return nil
   end
-  if aiOnly then veh:queueLuaCommand(HOLD_INPUTS) end
+  if aiOnly then arcade.cars.queue(veh, HOLD_INPUTS, ownership) end
   lastInstance = lastInstance + 1
-  return veh, lastInstance
+  return veh, lastInstance, ownership
 end
 
 function M.setup(d, center, heading)
@@ -131,23 +148,22 @@ function M.setup(d, center, heading)
       copIndex = copIndex + 1
       pos, rot = roads.findCopSpot(copCenter, d.copSpawnMin or 50, d.copSpawnMax or 150, aiOnly and copIndex or a.index or 1, heading)
     end
-    local veh, instance = spawnCar(d.model, d.config, a, pos, rot)
+    local veh, instance, ownership = spawnCar(d.model, d.config, a, pos, rot)
     if veh then
       cars[a.id] = { id = a.id, role = a.role, name = a.name, color = a.color,
-        gameId = veh:getID(), instance = instance, frozen = true, reported = false }
+        gameId = veh:getID(), ownership = ownership, instance = instance, frozen = true, reported = false }
     end
   end
 end
 
 function M.rebuild(model, config)
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
       local pos, rot = obj:getPosition(), game.uprightRotation(obj)
-      obj:queueLuaCommand('ai.setMode("disabled")')
-      obj:delete()
-      local veh, instance = spawnCar(model, config, car, pos, rot)
-      car.gameId, car.instance = veh and veh:getID(), instance
+      removeVehicle(car.gameId, obj, car.ownership)
+      local veh, instance, ownership = spawnCar(model, config, car, pos, rot)
+      car.gameId, car.ownership, car.instance = veh and veh:getID(), ownership, instance
       car.reported, car.lastFreeze = false, nil
     end
   end
@@ -193,8 +209,9 @@ end
 function M.tick(clock)
   local report = {}
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
+      local ownership = car.ownership
       if not car.reported then
         local vid = game.serverVid(obj)
         if vid then
@@ -204,7 +221,7 @@ function M.tick(clock)
       end
       if car.frozen and clock - (car.lastFreeze or 0) >= FREEZE_REASSERT then
         car.lastFreeze = clock
-        obj:queueLuaCommand("controller.setFreeze(1)")
+        arcade.cars.queue(obj, "controller.setFreeze(1)", ownership)
       end
       if car.fleeing and clock - (car.fleeCheckedAt or -math.huge) >= FLEE_CHECK then
         car.fleeCheckedAt = clock
@@ -217,14 +234,15 @@ end
 
 function M.lightsOn(headlights)
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
+    local obj = liveVehicle(car)
     if obj then
-      if car.role == "cop" then obj:queueLuaCommand(LIGHTS_ON) end
+      local ownership = car.ownership
+      if car.role == "cop" then arcade.cars.queue(obj, LIGHTS_ON, ownership) end
       if headlights then
-        obj:queueLuaCommand(HEADLIGHTS_ON)
+        arcade.cars.queue(obj, HEADLIGHTS_ON, ownership)
         car.headlights = true
       elseif car.headlights then
-        obj:queueLuaCommand(HEADLIGHTS_OFF)
+        arcade.cars.queue(obj, HEADLIGHTS_OFF, ownership)
         car.headlights = nil
       end
     end
@@ -233,20 +251,20 @@ end
 
 function M.runnerObject()
   for _, car in pairs(cars) do
-    if car.role == "runner" then return car.gameId and getObjectByID(car.gameId) end
+    if car.role == "runner" then return liveVehicle(car) end
   end
   return nil
 end
 
 function M.destroyed(gameId)
   for _, car in pairs(cars) do
-    if car.gameId == gameId then car.gameId = nil end
+    if car.gameId == gameId then car.gameId, car.ownership = nil, nil end
   end
 end
 
 function M.nameOf(gameId)
   for _, car in pairs(cars) do
-    if gameId ~= nil and car.gameId == gameId then return car.name end
+    if gameId ~= nil and car.gameId == gameId and liveVehicle(car) then return car.name end
   end
   return nil
 end
@@ -254,8 +272,11 @@ end
 function M.objects()
   local list = {}
   for _, car in pairs(cars) do
-    local obj = car.gameId and getObjectByID(car.gameId)
-    if obj then list[#list + 1] = { id = car.id, obj = obj, role = car.role, instance = car.instance, reported = car.reported } end
+    local obj = liveVehicle(car)
+    if obj then
+      list[#list + 1] = { id = car.id, obj = obj, ownership = car.ownership, role = car.role,
+        instance = car.instance, reported = car.reported }
+    end
   end
   return list
 end
