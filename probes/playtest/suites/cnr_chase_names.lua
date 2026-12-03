@@ -101,7 +101,7 @@ local function readDom(s, script)
     const text = el => el.innerText.replace(/\s+/g, " ").trim()
     const result = (() => { ]] .. script .. [[ })()
     if (!result || !Number.isFinite(result[0])) return
-    const detail = encodeURIComponent(JSON.stringify(result[1] ?? {}))
+    const detail = encodeURIComponent(JSON.stringify({value: result[1] ?? null}))
     window.bngApi.engineLua('if cnrChaseNamesReading then cnrChaseNamesReading(]] ..
     token .. [[,' + result[0] + ',"' + detail + '") end')
   })()]]
@@ -166,7 +166,8 @@ return function(h)
       assert(not _G.cnrChaseNamesReading, "another chase names fixture is active")
       s.callback = function(token, n, detail)
         if token ~= s.token then return end
-        s.detail = jsonDecode((detail:gsub("%%(%x%x)", function(byte) return string.char(tonumber(byte, 16)) end)))
+        local decoded = jsonDecode((detail:gsub("%%(%x%x)", function(byte) return string.char(tonumber(byte, 16)) end)))
+        s.detail = type(decoded) == "table" and decoded.value or nil
         s.reading = n
       end
       _G.cnrChaseNamesReading = s.callback
