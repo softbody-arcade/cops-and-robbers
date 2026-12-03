@@ -218,6 +218,7 @@ local function push(clock, info)
   if sighting then parts = game.directionTo(sighting.pos, "Runner seen") end
   guihooks.trigger("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
+    runnerName = info.runnerName,
     resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = parts, infoSeenAt = sighting and sighting.at, units = conditions.units.read(), infoTag = info.infoTag,
     timer = info.timer, flash = flash, prep = prep, events = events, resetFlashUntil = resetFlashUntil,
     change = change, applying = applying, releaseAt = releaseAt, heli = heli, forecast = forecast,

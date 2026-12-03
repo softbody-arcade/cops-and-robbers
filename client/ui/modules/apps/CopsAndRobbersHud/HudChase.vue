@@ -11,6 +11,10 @@
         <span class="cnr-mono">{{ status.time }}</span>
         <span v-if="status.limit" class="cnr-mono limit">/ {{ status.limit }}</span>
       </span>
+      <span v-if="status.runner" class="item">
+        <BngIcon :type="icons.person" />
+        <span>Runner: {{ status.runner.name }}</span>
+      </span>
       <span v-if="status.tag" class="item" :class="'cnr-tone-' + tagTone">
         <BngIcon :type="status.tag === 'HIDDEN' ? icons.eyeSolidClosed : icons.eyeSolidOpened" />
         <span>{{ status.tag }}</span>

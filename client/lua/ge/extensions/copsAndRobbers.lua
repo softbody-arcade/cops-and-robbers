@@ -41,6 +41,7 @@ local lastSighting
 local pendingAISetup, drivingPractice
 local rebuildId, pendingRebuild
 local runnerId
+local runnerName
 local runnerOut = false
 local runnerShown = true
 local hidingTarget
@@ -246,6 +247,14 @@ local function playerName(id)
   return type(p) == "table" and type(p.name) == "string" and p.name or nil
 end
 
+local function runnerNameOf(d)
+  local id = tostring(d.runnerId)
+  local name = d.runnerName
+  if type(name) == "string" and name ~= "" and name ~= id then return name end
+  name = playerName(d.runnerId)
+  if name and name ~= "" and name ~= id then return name end
+end
+
 local conditions
 
 local heliState, soundState, vanState, heliWorld
@@ -304,6 +313,7 @@ local function onRoundSetup(data)
   role = d.role
   lastSighting = nil
   runnerId = d.runnerId
+  runnerName = runnerNameOf(d)
   runnerShown = d.runnerShown ~= false
   hidingBuiltAt = -math.huge
   evolving = d.evolving == true
@@ -382,6 +392,7 @@ local function onSpectate(data)
   spectating, statusActive, sightMax = true, false, 0
   groundSight.configure(0)
   runnerId = d.runnerId
+  runnerName = runnerNameOf(d)
   local locks = locksService()
   if locks then
     locks.lock(true, true, true)
@@ -705,6 +716,7 @@ local function endRound(leaving, managerWillCleanUp)
   lastSighting = nil
   spotted, nearestParts = nil, nil
   runnerId = nil
+  runnerName = nil
   if m and m.apps then m.apps.clearRoute() end
   routeDrawn = false
   penaltyActive = false
@@ -1055,6 +1067,7 @@ local function onUpdate(dtReal, dtSim)
   if locks and (active or spectating) then locks.enforceEditLock() end
   hudfeed.update(clock, {
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
+    runnerName = runnerName,
     resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, lastSighting = lastSighting, infoTag = infoTag,
     timer = timerEnd and { label = timerLabel, endsAt = timerEnd } or nil,
     spectate = spectating and { name = spectate and spectate.watchedName() } or nil,

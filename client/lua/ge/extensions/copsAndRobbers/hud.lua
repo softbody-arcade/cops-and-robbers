@@ -45,6 +45,18 @@ local function knownName(name)
   return type(name) == "string" and name ~= "" and name or nil
 end
 
+function M.runnerLabel(name)
+  if not knownName(name) then return nil end
+  local characters = 0
+  for start in name:gmatch("()[^\128-\191]") do
+    characters = characters + 1
+    if characters == 21 then
+      return { name = name:sub(1, start - 1) .. "…", full = name }
+    end
+  end
+  return { name = name, full = name }
+end
+
 local function waitingText(prep, applying)
   if applying or prep.waiting ~= "change" then return WAITING_GO end
   if prep.role == "runner" then return "Make your change, then press Apply" end
@@ -184,6 +196,7 @@ local function statusBlock(info, now, units)
     return nil
   end
   status.role = isRunner and "runner" or "cop"
+  status.runner = info.role == "cop" and M.runnerLabel(info.runnerName) or nil
   status.limit = limitText(info)
   status.reset = resetText(info)
   status.resetFlash = type(info.resetFlashUntil) == "number" and now < info.resetFlashUntil
@@ -200,6 +213,7 @@ end
 
 local function spectateBlock(info, now)
   local block = { name = knownName(info.spectate.name) or "free camera", sitOut = info.sitOut == true, apps = appsOpen(info) }
+  block.runner = M.runnerLabel(info.runnerName)
   if info.chaseStart then
     block.time = M.formatTime(now - info.chaseStart)
     block.limit = limitText(info)

@@ -664,11 +664,12 @@ test("unloading drops the cached helper modules so a rejoin loads fresh code", f
   end
 end)
 
-local function copInChase(env)
+local function copInChase(env, overrides)
   local setup = copy(SETUP)
   setup.sightMaxMeters = 400
   setup.sky = { time = "noon", weather = "clear" }
   core_environment.getFogDensity = function() return 0.0004, {} end
+  for key, value in pairs(overrides or {}) do setup[key] = value end
   env.fire("cnr_roundSetup", setup)
   env.tick(1)
   env.addObject(300, vec3(0, 100, 0))
@@ -676,6 +677,68 @@ local function copInChase(env)
   env.fire("cnr_roundCars", { keys = { "2-0" } })
   env.fire("cnr_release", {})
 end
+
+test("the runner label shows from the chase on", function()
+  local env = bootClient()
+  copInChase(env, { runnerName = "Bob" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner.name, "Bob")
+end)
+
+test("the runner label follows the round", function()
+  local env = bootClient()
+  copInChase(env, { runnerName = "Bob" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner.name, "Bob")
+  env.fire("cnr_roundEnd", { reason = "cancelled" })
+  copInChase(env, { runnerId = 3, runnerName = "Cara" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner.name, "Cara")
+end)
+
+test("the runner label falls back to the player name", function()
+  local env = bootClient()
+  env.mpPlayers[2] = { name = "Bob" }
+  copInChase(env)
+  env.tick(0.2)
+  assertEq(env.hud().status.runner.name, "Bob")
+end)
+
+test("an id-only server name falls back to the player name", function()
+  local env = bootClient()
+  env.mpPlayers[2] = { name = "Bob" }
+  copInChase(env, { runnerName = "2" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner.name, "Bob")
+end)
+
+test("the runner label hides an unknown runner and shows AI runner", function()
+  local env = bootClient()
+  copInChase(env, { runnerName = "2" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner, nil)
+
+  local practice = bootClient()
+  copInChase(practice, { runnerId = -10, runnerName = "AI runner" })
+  practice.tick(0.2)
+  assertEq(practice.hud().status.runner.name, "AI runner")
+end)
+
+test("a spectator sees the runner apart from the watched car", function()
+  local env = bootClient()
+  env.fire("cnr_mode", { version = CNR_VERSION })
+  env.fire("cnr_spectate", { runnerId = 2, runnerName = "Bob", phase = "running", chaseElapsed = 25 })
+  env.tick(1)
+  assertEq(env.hud().spectate.runner.name, "Bob")
+  assertEq(env.hud().spectate.name ~= nil, true)
+end)
+
+test("the runner's own HUD has no runner label", function()
+  local env = bootClient()
+  copInChase(env, { role = "runner", runnerName = "Bob" })
+  env.tick(0.2)
+  assertEq(env.hud().status.runner, nil)
+end)
 
 local function countSentEv(env, ev)
   local n = 0

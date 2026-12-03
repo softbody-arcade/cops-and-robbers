@@ -19,6 +19,40 @@ test("formatTime", function()
   assertEq(hud.formatTime(0), "0:00"); assertEq(hud.formatTime(192.7), "3:12")
 end)
 
+test("status carries the runner label for cops only", function()
+  local info = { active = true, role = "cop", chaseStart = 0, runnerName = "Bob" }
+  local label = hud.payload(hud.new(), 10, info).status.runner
+  assertEq(label.name, "Bob")
+  assertEq(label.full, "Bob")
+  info.role = "runner"
+  assertEq(hud.payload(hud.new(), 10, info).status.runner, nil)
+end)
+
+test("spectate carries the runner apart from the watched name", function()
+  local info = { spectate = { name = "Alice" }, runnerName = "Bob", chaseStart = 0 }
+  local spectate = hud.payload(hud.new(), 10, info).spectate
+  assertEq(spectate.name, "Alice")
+  assertEq(spectate.runner.name, "Bob")
+end)
+
+test("an empty runner name is hidden", function()
+  local info = { active = true, role = "cop", chaseStart = 0, runnerName = "" }
+  assertEq(hud.payload(hud.new(), 10, info).status.runner, nil)
+end)
+
+test("runnerLabel cuts at 20 characters, counting UTF-8", function()
+  local ascii = "ABCDEFGHIJKLMNOPQRSTU"
+  local label = hud.runnerLabel(ascii)
+  assertEq(label.name, "ABCDEFGHIJKLMNOPQRST…")
+  assertEq(label.full, ascii)
+  local twenty = string.rep("Ä", 20)
+  assertEq(hud.runnerLabel(twenty).name, twenty)
+  local twentyOne = twenty .. "Ä"
+  label = hud.runnerLabel(twentyOne)
+  assertEq(label.name, twenty .. "…")
+  assertEq(label.full, twentyOne)
+end)
+
 test("catchAt extrapolates between samples", function()
   local s = hud.new()
   hud.catchSample(s, 10.0, 0.10); hud.catchSample(s, 10.25, 0.14)
