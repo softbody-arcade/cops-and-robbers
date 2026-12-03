@@ -1,3 +1,5 @@
+local places = require("copsAndRobbers/places")
+
 local M = {}
 
 local EXTRAPOLATE_MAX = 0.3
@@ -43,6 +45,18 @@ end
 
 local function knownName(name)
   return type(name) == "string" and name ~= "" and name or nil
+end
+
+function M.runnerLabel(name)
+  if not knownName(name) then return nil end
+  local characters = 0
+  for start in name:gmatch("()[^\128-\191]") do
+    characters = characters + 1
+    if characters == 21 then
+      return { name = name:sub(1, start - 1) .. "…", full = name }
+    end
+  end
+  return { name = name, full = name }
 end
 
 local function waitingText(prep, applying)
@@ -184,12 +198,17 @@ local function statusBlock(info, now, units)
     return nil
   end
   status.role = isRunner and "runner" or "cop"
+  status.runner = info.role == "cop" and M.runnerLabel(info.runnerName) or nil
   status.limit = limitText(info)
   status.reset = resetText(info)
   status.resetFlash = type(info.resetFlashUntil) == "number" and now < info.resetFlashUntil
   local p = info.infoParts
   if type(p) == "table" then
-    status.info = { before = p.before, dist = p.meters and units and units.distance(p.meters, info.units) or nil, after = p.after }
+    if p.place then
+      status.info = { before = p.before, place = places.text(p.place) }
+    else
+      status.info = { before = p.before, dist = p.meters and units and units.distance(p.meters, info.units) or nil, after = p.after }
+    end
     if type(info.infoSeenAt) == "number" then status.info.age = M.ageText(now - info.infoSeenAt) end
   end
   status.tag = info.infoTag
@@ -201,6 +220,7 @@ end
 local function spectateBlock(info, now)
   local block = { name = knownName(info.spectate.name) or "free camera", sitOut = info.sitOut == true, apps = appsOpen(info) }
   if info.chaseStart then
+    block.runner = M.runnerLabel(info.runnerName)
     block.time = M.formatTime(now - info.chaseStart)
     block.limit = limitText(info)
     block.forecast = forecastItem(info.forecast)
@@ -279,6 +299,7 @@ function M.payload(state, now, info)
     model = prefs.model ~= false,
     lightning = prefs.lightning ~= false,
     route = (prefs.route == "always" or prefs.route == "never") and prefs.route or "sight",
+    sighting = prefs.sighting == "distance" and "distance" or "place",
     sirensAllowed = not (type(info.rules) == "table" and info.rules.sirensAllowed == false),
   }
   if mode ~= "result" then payload.settings = settings end

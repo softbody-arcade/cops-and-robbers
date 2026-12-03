@@ -88,7 +88,7 @@ debugDrawer:drawSphere 8.6668 177.2969 102.5500 0.2500 {[1.0000]=40.0000,[2.0000
 debugDrawer:drawSphere 8.6668 177.2969 102.5500 1.0731 {[1.0000]=40.0000,[2.0000]=255.0000,[3.0000]=90.0000,[4.0000]=70.0000} true
 debugDrawer:drawSphere 1.8568 179.6969 102.7000 0.2500 {[1.0000]=255.0000,[2.0000]=245.0000,[3.0000]=230.0000,[4.0000]=235.0000} true
 debugDrawer:drawSphere 1.8568 179.6969 102.7000 1.0731 {[1.0000]=255.0000,[2.0000]=245.0000,[3.0000]=230.0000,[4.0000]=70.0000} true
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["heli"]={["text"]="HELICOPTER",["time"]="1:40"},["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:00"},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=false,["headlights"]=true,["lightning"]=true,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["status"]={["heli"]={["text"]="HELICOPTER",["time"]="1:40"},["reset"]="",["resetFlash"]=false,["role"]="cop",["time"]="0:00"},["visible"]=true}
 call "cnr_heli_light" "delete"
 call "cnr_heli_sound" "delete"
 call "cnr_heli_van" "delete"

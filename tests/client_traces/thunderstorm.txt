@@ -1693,7 +1693,7 @@ call "cnr_lightning_bolt_1_94" "delete"
 call "cnr_lightning_bolt_1_95" "delete"
 call "cnr_lightning_bolt_1_96" "delete"
 call "cnr_lightning_flash" "delete"
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=3.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=3.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
 field "cnr_precipitation" "numDrops" 1040.0000
 call "cnr_rain_sound" "setVolumePitchCT" 0.6933 1.0000 0.0000 0.0000
 TriggerServerEvent "cnr_myVehicle" {["vid"]=100.0000}
@@ -1706,11 +1706,11 @@ call "SFXEmitter#100" "registerObject" "cnr_thunder_1"
 MissionGroup:addObject "cnr_thunder_1"
 call "cnr_thunder_1" "setVolumePitchCT" 1.0000 1.0000 0.0000 0.0000
 call "cnr_thunder_1" "play"
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=2.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["center"]={["kind"]="countdown",["label"]="RUNNER STARTS IN",["number"]=2.0000,["tone"]="runner"},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
 TriggerServerEvent "cnr_lightningClock" {["id"]=2.0000,["seed"]=55.0000}
 field "cnr_precipitation" "numDrops" 3000.0000
 call "cnr_rain_sound" "setVolumePitchCT" 2.0000 1.0000 0.0000 0.0000
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
 createObject "SFXEmitter"
 call "SFXEmitter#101" "setField" "fileName" 0.0000 "/art/sound/cnr/thunder_close_1.ogg"
 call "SFXEmitter#101" "setField" "is3D" 0.0000 "0"
@@ -1720,7 +1720,7 @@ call "SFXEmitter#101" "registerObject" "cnr_thunder_2"
 MissionGroup:addObject "cnr_thunder_2"
 call "cnr_thunder_2" "setVolumePitchCT" 1.0000 1.0000 0.0000 0.0000
 call "cnr_thunder_2" "play"
-guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
+guihooks.trigger "CnRHud" {["catch"]={["label"]="HOLDING RUNNER",["percent"]=0.0000,["tone"]="cop",["visible"]=false},["driving"]=true,["help"]={["open"]=false,["units"]="metric"},["mode"]="round",["notices"]={},["settings"]={["beam"]=true,["headlights"]=true,["lightning"]=false,["model"]=true,["route"]="sight",["sighting"]="place",["siren"]=false,["sirensAllowed"]=true,["sound"]=true},["visible"]=true}
 call "cnr_thunder_1" "delete"
 call "cnr_thunder_2" "delete"
 core_environment.enableChanges true

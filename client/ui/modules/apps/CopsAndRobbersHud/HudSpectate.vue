@@ -5,6 +5,10 @@
         <BngIcon :type="icons.movieCamera" />
         <span>SPECTATING · <span class="watched">{{ spectate.name }}</span></span>
       </span>
+      <span v-if="spectate.runner" class="item">
+        <BngIcon :type="icons.person" />
+        <span>Runner: {{ spectate.runner.name }}</span>
+      </span>
       <span v-if="spectate.time" class="item">
         <BngIcon :type="icons.stopwatchArrows02" />
         <span class="cnr-mono">{{ spectate.time }}</span>
