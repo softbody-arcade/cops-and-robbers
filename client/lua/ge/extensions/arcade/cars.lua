@@ -174,8 +174,7 @@ function M.forget(id)
   end
   if deletion then
     local current = getObjectByID(id)
-    if (round and round.id == id and round.placement ~= deletion.placement)
-      or (disposable[id] and disposable[id] ~= deletion.ownership)
+    if (disposable[id] and disposable[id] ~= deletion.ownership)
       or (current and current ~= deletion.vehicle) then return false, true end
     return deletion.byManager, false
   end

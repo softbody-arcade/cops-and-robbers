@@ -892,6 +892,18 @@ test("a destroy callback from before a manager reload preserves the new round ca
   assertEq(arcade.cars.roundCar(), nil)
 end)
 
+test("a lost destroy callback from before a manager reload does not hide the new round car's destruction", function()
+  local env = bootClient()
+  local old = spawnAtId(env, env.manager.cars, 201, "disposable")
+  env.unload("arcade")
+  assertEq(getObjectByID(old.id), nil)
+  extensions.load("arcade")
+  local current = spawnAtId(env, arcade.cars, old.id, "round")
+  current:delete()
+  env.engineHook("onVehicleDestroyed", current.id)
+  assertEq(arcade.cars.roundCar(), nil, "the round car's own destruction was taken for the lost callback")
+end)
+
 test("a delayed game-requested deletion reaches the game when the ID is unused", function()
   local env = bootClient()
   local cars = toolsFor(env)
