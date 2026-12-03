@@ -17,11 +17,15 @@ Paths are relative to `server/CopsAndRobbers/`. **Since** gives the first split 
 | Parses command text into a name and arguments.                                                                          | manager          | [arcade/commands.lua](../server/CopsAndRobbers/arcade/commands.lua)                                                     | 2.16.0 |
 | Picks and re-rolls the round's sky, runs the round's lightning and answers clients' lightning clock requests.           | manager          | [arcade/conditions.lua](../server/CopsAndRobbers/arcade/conditions.lua)                                                 | 2.18.0 |
 | Runs the lobby, round and results lifecycle and dispatches events to game hooks.                                        | manager          | [arcade/cycle.lua](../server/CopsAndRobbers/arcade/cycle.lua)                                                           | 2.17.0 |
+| Loads and saves the run document. Handles `cnr_board` subscriptions and sends `cnr_boardState` updates. | manager | [arcade/leaderboard.lua](../server/CopsAndRobbers/arcade/leaderboard.lua) | next |
 | Sends client events, logs messages and mirrors command replies to the panel.                                            | manager          | [arcade/messages.lua](../server/CopsAndRobbers/arcade/messages.lua)                                                     | 2.16.0 |
 | Delivers panel and lobby updates (2.16.0) and checks commands against the game's allow-list (2.17.0).                   | manager          | [arcade/panel.lua](../server/CopsAndRobbers/arcade/panel.lua)                                                           | 2.16.0 |
 | Saves and loads players' colour choices.                                                                                | manager          | [arcade/playerColors.lua](../server/CopsAndRobbers/arcade/playerColors.lua)                                             | 2.16.0 |
 | Tracks who is sitting out and clears per-player state on disconnect (2.16.0), and lists the connected players (2.17.0). | manager          | [arcade/roster.lua](../server/CopsAndRobbers/arcade/roster.lua)                                                         | 2.16.0 |
 | Combines manager and game settings and validates changes (2.16.0), and snapshots them at round start (2.17.0).          | manager          | [arcade/settings.lua](../server/CopsAndRobbers/arcade/settings.lua)                                                     | 2.16.0 |
+| Validates settings display declarations when combining global and game settings. | manager | [arcade/settings.lua](../server/CopsAndRobbers/arcade/settings.lua) | next |
+| Declares global defaults, validation limits and display data. | manager | [arcade/settingsGlobal.lua](../server/CopsAndRobbers/arcade/settingsGlobal.lua) | next |
+| Builds the settings groups and the set of keys with their own controls from the shared declarations. | manager | [arcade/settingsList.lua](../server/CopsAndRobbers/arcade/settingsList.lua) | next |
 | Chooses the round's sky settings and prepares them for clients and run records.                                         | manager          | [arcade/sky.lua](../server/CopsAndRobbers/arcade/sky.lua)                                                               | 2.18.0 |
 | Sends spectator instructions, parks bystanders and releases them after the round.                                       | manager          | [arcade/spectators.lua](../server/CopsAndRobbers/arcade/spectators.lua)                                                 | 2.17.0 |
 | Reads, copies and writes files and handles JSON persistence.                                                            | manager          | [arcade/store.lua](../server/CopsAndRobbers/arcade/store.lua)                                                           | 2.16.0 |
@@ -32,17 +36,18 @@ Paths are relative to `server/CopsAndRobbers/`. **Since** gives the first split 
 | Tracks the evolving car's setup, build steps and change history.                                                        | game             | [cnr/build.lua](../server/CopsAndRobbers/cnr/build.lua)                                                                 | 2.16.0 |
 | Tracks how long cops hold the runner and decides when the runner is caught.                                             | game             | [cnr/catch.lua](../server/CopsAndRobbers/cnr/catch.lua)                                                                 | 2.16.0 |
 | Matches runner selections and finds eligible players for the next run.                                                  | game             | [cnr/commands.lua](../server/CopsAndRobbers/cnr/commands.lua)                                                           | 2.16.0 |
-| Declares chase settings, defaults and validation limits.                                                                | game             | [cnr/config.lua](../server/CopsAndRobbers/cnr/config.lua)                                                               | 2.16.0 |
+| Combines the global and chase declarations and delegates settings validation to the manager. | game | [cnr/config.lua](../server/CopsAndRobbers/cnr/config.lua) | 2.16.0 |
 | Detects sudden speed loss and assesses fault using nearby cars.                                                         | game             | [cnr/crash.lua](../server/CopsAndRobbers/cnr/crash.lua)                                                                 | 2.16.0 |
 | Implements the game hooks and applies chase effects through the manager's services.                                     | game             | [cnr/game.lua](../server/CopsAndRobbers/cnr/game.lua)                                                                   | 2.17.0 |
 | Decides whether the weather grounds the helicopter, including just after a weather change.                              | game             | [cnr/grounding.lua](../server/CopsAndRobbers/cnr/grounding.lua)                                                         | 2.18.0 |
 | Lists the weather conditions that ground the helicopter.                                                                | game             | [cnr/groundingWeather.lua](../server/CopsAndRobbers/cnr/groundingWeather.lua)                                           | 2.16.0 |
 | Tracks the helicopter's availability and whether it can follow the runner.                                              | game             | [cnr/helicopter.lua](../server/CopsAndRobbers/cnr/helicopter.lua)                                                       | 2.16.0 |
-| Records runs and ranks runners and cops by map.                                                                         | game             | [cnr/leaderboard.lua](../server/CopsAndRobbers/cnr/leaderboard.lua)                                                     | 2.16.0 |
+| Ranks runs and builds runner, cop and player standings. | game | [cnr/leaderboard.lua](../server/CopsAndRobbers/cnr/leaderboard.lua) | 2.16.0 |
 | Builds the chase panel's player rows, available actions and state.                                                      | game             | [cnr/panel.lua](../server/CopsAndRobbers/cnr/panel.lua)                                                                 | 2.16.0 |
 | Checks reset eligibility, including station proximity and waiting time.                                                 | game             | [cnr/resets.lua](../server/CopsAndRobbers/cnr/resets.lua)                                                               | 2.16.0 |
 | Runs chase preparation, the start, pursuit and finish, and produces the resulting effects.                              | game             | [cnr/round.lua](../server/CopsAndRobbers/cnr/round.lua)                                                                 | 2.16.0 |
 | Builds the rules payload sent to players.                                                                               | game             | [cnr/rules.lua](../server/CopsAndRobbers/cnr/rules.lua)                                                                 | 2.16.0 |
+| Declares chase defaults and validation limits. Defines the Settings tab layout and display data. | game | [cnr/settingsGame.lua](../server/CopsAndRobbers/cnr/settingsGame.lua) | next |
 | Tracks cops' reports of seeing the runner and expires stale sightings.                                                  | game             | [cnr/sight.lua](../server/CopsAndRobbers/cnr/sight.lua)                                                                 | 2.16.0 |
 | Compares nested tables and reports differing keys.                                                                      | game             | [cnr/tables.lua](../server/CopsAndRobbers/cnr/tables.lua)                                                               | 2.16.0 |
 | Formats the traffic allowance for the panel, including runner-only traffic.                                             | game             | [cnr/traffic.lua](../server/CopsAndRobbers/cnr/traffic.lua)                                                             | 2.16.0 |
@@ -54,12 +59,13 @@ Paths are relative to `server/CopsAndRobbers/`. **Since** gives the first split 
 
 - Game module entry points — `manifest`, `settingsDeclaration`, `new`.
 - Game hooks called by the manager — `canStart`, `beforeStart` (optional), `start`, `tick`, `roundFinished`, `join`, `leave`, `checkVehicle`, `onVehicle`, `panelState`, `lobbyFields`, `panelAction`, `clientEvent`, `settingsChanged`, `rulesChanged`.
-- Manager services on `ctx` — `round`, `panel`, `messages`, `roster`, `settings`, `clock`, `store`, `playerColors`, `traffic`, `cars`, `spectators`, `autoRounds`, `conditions`.
+- Optional leaderboard hooks — `boardSubscription` handles subscription rules and `boardView` builds the view for a subscriber.
+- Manager services on `ctx` — `round`, `panel`, `messages`, `roster`, `settings`, `clock`, `store`, `playerColors`, `traffic`, `cars`, `spectators`, `autoRounds`, `conditions`, `leaderboard`.
 - Values on `ctx` — `map`, `dataDir`, `version`.
 
 ## Client
 
-Paths are relative to `client/lua/ge/extensions/`. The client split started in 2.18.0 with the client manager, the `arcade` extension, and the round conditions it owns. The rest of the game extension, [copsAndRobbers](../client/lua/ge/extensions/copsAndRobbers.lua) with its [supporting modules](../client/lua/ge/extensions/copsAndRobbers/), is still one game extension; some of its modules use manager modules directly (`arcade/sky`, `arcade/roof`, `arcade/streetLights`, `arcade/units`).
+Lua paths are relative to `client/lua/ge/extensions/`. The `arcade` extension loads the game and provides client services. The game has its own [supporting modules](../client/lua/ge/extensions/copsAndRobbers/).
 
 | Concern                                                                                                                                                                                                                | Side    | Where                                                                              | Since  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------- | ------ |
@@ -79,14 +85,52 @@ Paths are relative to `client/lua/ge/extensions/`. The client split started in 2
 | Keeps the lightning clock in step with the server's.                                                                                                                                                                   | manager | [arcade/strikeClock.lua](../client/lua/ge/extensions/arcade/strikeClock.lua)       | 2.18.0 |
 | Indexes the map's street lights and estimates how much light reaches a position.                                                                                                                                       | manager | [arcade/streetLights.lua](../client/lua/ge/extensions/arcade/streetLights.lua)     | 2.18.0 |
 | Reads the player's unit choice and formats temperatures and distances.                                                                                                                                                 | manager | [arcade/units.lua](../client/lua/ge/extensions/arcade/units.lua)                   | 2.18.0 |
-| Runs the chase on the client: roles, HUD, sight, helicopter, placement, traffic and the player's settings. It reaches round conditions through `arcade.conditions` and gives the manager its `gate` and `onSky` hooks. | game    | [copsAndRobbers.lua](../client/lua/ge/extensions/copsAndRobbers.lua)               | 2.18.0 |
+| Routes traffic starts, round car snapshots and bystander parking. Dispatches vehicle and UI callbacks to services and game hooks. | manager | [arcade.lua](../client/lua/ge/extensions/arcade.lua) | 2.19.0 |
+| Manages app layouts, open and close actions, Help state and navigation routes. | manager | [arcade/apps.lua](../client/lua/ge/extensions/arcade/apps.lua) | 2.19.0 |
+| Captures vehicle mode settings, tracks them by model and builds restore commands. | manager | [arcade/carModes.lua](../client/lua/ge/extensions/arcade/carModes.lua) | 2.19.0 |
+| Finds the local vehicle and its server vehicle ID and calculates an upright rotation. | manager | [arcade/carUtil.lua](../client/lua/ge/extensions/arcade/carUtil.lua) | 2.19.0 |
+| Places, tracks and replaces round cars. Handles resets, freezing and disposable vehicles. | manager | [arcade/cars.lua](../client/lua/ge/extensions/arcade/cars.lua) | 2.19.0 |
+| Keeps the client time supplied by the game for manager services. | manager | [arcade/clock.lua](../client/lua/ge/extensions/arcade/clock.lua) | 2.19.0 |
+| Attaches and detaches the game hooks and calls them with error handling. | manager | [arcade/game.lua](../client/lua/ge/extensions/arcade/game.lua) | 2.19.0 |
+| Applies headlight preferences and synchronises lights across round cars. | manager | [arcade/lights.lua](../client/lua/ge/extensions/arcade/lights.lua) | 2.19.0 |
+| Applies and removes input, spawn and editing restrictions. | manager | [arcade/locks.lua](../client/lua/ge/extensions/arcade/locks.lua) | 2.19.0 |
+| Places apps in layouts and tracks changes to restore on cleanup. | manager | [arcade/placement.lua](../client/lua/ge/extensions/arcade/placement.lua) | 2.19.0 |
+| Loads, validates and saves player preferences. Accepts game preference declarations. | manager | [arcade/prefs.lua](../client/lua/ge/extensions/arcade/prefs.lua) | 2.19.0 |
+| Runs manager service cleanup in order on leave and reset. | manager | [arcade/resets.lua](../client/lua/ge/extensions/arcade/resets.lua) | 2.19.0 |
+| Parks and restores cars, handles hitches and switches spectator targets. | manager | [arcade/spectate.lua](../client/lua/ge/extensions/arcade/spectate.lua) | 2.19.0 |
+| Hides and restores vehicle name tags. | manager | [arcade/tags.lua](../client/lua/ge/extensions/arcade/tags.lua) | 2.19.0 |
+| Starts, releases and stops local traffic. Tracks round car owners and instances. | manager | [arcade/traffic.lua](../client/lua/ge/extensions/arcade/traffic.lua) | 2.19.0 |
+| Tracks scene objects, reversible vehicle effects and temporary files. | manager | [arcade/world.lua](../client/lua/ge/extensions/arcade/world.lua) | 2.19.0 |
+| Answers `arcade.ui({action="settingsList"})` with `ArcadeSettingsList`. Builds the list from the global and game declarations. | manager | [arcade.lua](../client/lua/ge/extensions/arcade.lua) | next |
+| Answers `arcade.ui({action="prefsList"})` with `ArcadePrefsList`. | manager | [arcade.lua](../client/lua/ge/extensions/arcade.lua) | next |
+| Builds ordered preference rows from the global and game preference declarations. | manager | [arcade/prefs.lua](../client/lua/ge/extensions/arcade/prefs.lua) | next |
+| Runs the client chase logic for roles, HUD, sight and the helicopter. Uses manager services for round conditions, placement, traffic and player preferences. | game | [copsAndRobbers.lua](../client/lua/ge/extensions/copsAndRobbers.lua) | 2.19.0 |
+
+### Client game hooks
+
+- The game attaches through `arcade.game.attach`. The manager calls `active`, `spectating`, `trafficHeld`, `watchable` and `carName` for chase state. It calls `onSky`, `onRoundCars` and `vehicleDestroyed` when conditions or vehicles change.
+- The manager calls `notify`, `requestReset` and `ui` for game feedback and actions. It calls `missionEnd`, `serverLeave` and `leaveAfterFailure` for cleanup.
+- The `settingsDisplay` hook supplies the game's settings declaration when the panel asks for the list. Both list events are sent only on request.
+
+### Client UI
+
+Paths are relative to `client/ui/modules/`.
+
+| Concern | Side | Where | Since |
+| --- | --- | --- | --- |
+| Draws the Settings tab from the requested settings list. | game | [apps/CopsAndRobbersPanel/PanelSettings.vue](../client/ui/modules/apps/CopsAndRobbersPanel/PanelSettings.vue) | next |
+| Draws the player settings card from the requested preference rows and includes the colour control. | game | [apps/CopsAndRobbersHud/HudSettings.vue](../client/ui/modules/apps/CopsAndRobbersHud/HudSettings.vue) | next |
+| Evaluates display conditions with `holds` for the panel and the HUD. | game | [copsAndRobbers/conditions.js](../client/ui/modules/copsAndRobbers/conditions.js), used by [settings.js](../client/ui/modules/apps/CopsAndRobbersPanel/settings.js) and [HudSettings.vue](../client/ui/modules/apps/CopsAndRobbersHud/HudSettings.vue) | next |
 
 ## Shared Lua files
 
-Two client symlinks share the server's Lua source.
+Client symlinks share these Lua files with the server.
 
 - [arcade/strikeSchedule.lua](../client/lua/ge/extensions/arcade/strikeSchedule.lua) points to [server/CopsAndRobbers/arcade/strikeSchedule.lua](../server/CopsAndRobbers/arcade/strikeSchedule.lua).
 - [copsAndRobbers/groundingWeather.lua](../client/lua/ge/extensions/copsAndRobbers/groundingWeather.lua) points to [server/CopsAndRobbers/cnr/groundingWeather.lua](../server/CopsAndRobbers/cnr/groundingWeather.lua).
+- [arcade/settingsGlobal.lua](../client/lua/ge/extensions/arcade/settingsGlobal.lua) points to [server/CopsAndRobbers/arcade/settingsGlobal.lua](../server/CopsAndRobbers/arcade/settingsGlobal.lua).
+- [arcade/settingsList.lua](../client/lua/ge/extensions/arcade/settingsList.lua) points to [server/CopsAndRobbers/arcade/settingsList.lua](../server/CopsAndRobbers/arcade/settingsList.lua).
+- [copsAndRobbers/settingsGame.lua](../client/lua/ge/extensions/copsAndRobbers/settingsGame.lua) points to [server/CopsAndRobbers/cnr/settingsGame.lua](../server/CopsAndRobbers/cnr/settingsGame.lua).
 
 ## References
 

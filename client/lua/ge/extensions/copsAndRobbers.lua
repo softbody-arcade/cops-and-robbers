@@ -14,6 +14,7 @@ local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
+local settingsGame = require("copsAndRobbers/settingsGame")
 
 local CLIENT_VERSION = "2.19.1"
 local CHANGE_CHECK_INTERVAL = 1
@@ -1213,6 +1214,7 @@ local function attachGame(arcade)
     notify = function(text, tone) hudfeed.event(text, clock, tone) end,
     requestReset = requestReset,
     ui = ui,
+    settingsDisplay = function() return settingsGame end,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
     leaveAfterFailure = leaveAfterFailure,
@@ -1229,12 +1231,40 @@ local function onExtensionLoaded()
   conditions = arcade.conditions
   initHeli(arcade and arcade.world)
   arcade.prefs.declare({
-    siren = { default = false },
-    beam = { default = true },
-    sound = { default = true },
-    model = { default = true },
-    route = { default = "sight", choices = { always = true, sight = true, never = true } },
-    sighting = { default = "place", choices = { place = true, distance = true } },
+    beam = {
+      default = true, kind = "bool", order = 20,
+      label = "Searchlight beam", desc = "The helicopter's beam in the air; off helps the frame rate",
+    },
+    sound = {
+      default = true, kind = "bool", order = 30,
+      label = "Helicopter sound", desc = "The police helicopter's rotor; heard from far off",
+    },
+    model = {
+      default = true, kind = "bool", order = 40,
+      label = "Helicopter model", desc = "The police helicopter's body and lights, seen from far off",
+    },
+    siren = {
+      default = false, kind = "bool", order = 60,
+      label = "Siren", desc = "As a cop, once cops are released",
+      disabled = { when = { key = "sirensAllowed", is = false }, desc = "Turned off by the host" },
+    },
+    route = {
+      default = "sight", choices = { always = true, sight = true, never = true },
+      label = "Route to the runner", desc = "As a cop", kind = "choice", order = 70,
+      options = {
+        { value = "always", label = "Always" },
+        { value = "sight", label = "Out of sight" },
+        { value = "never", label = "Never" },
+      },
+    },
+    sighting = {
+      default = "place", choices = { place = true, distance = true },
+      label = "Runner's position", desc = "As a cop", kind = "choice", order = 80,
+      options = {
+        { value = "place", label = "Place name" },
+        { value = "distance", label = "Distance" },
+      },
+    },
   })
   prefs = arcade.prefs.values()
   hudfeed.settings(prefs)

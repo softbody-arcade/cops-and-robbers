@@ -1460,6 +1460,74 @@ test("the board app gets state on open, after a run and on a filter change", fun
   env.cleanup()
 end)
 
+test("first board open and first filter show only the current map", function()
+  local env = boot({ leaderboard = encode({ format = 2, runs = {
+    { player = "West", survivedSeconds = 60, map = "west_coast_usa", endedAt = 1 },
+    { player = "Italy", survivedSeconds = 90, map = "italy", endedAt = 2 },
+  } }) })
+  env.names = { "Reinder", "Bob", "Kim" }
+  local function runners(pid, request)
+    env.call("cnr_board", pid, request)
+    local state = assert(env.lastSent("cnr_boardState"))
+    assertEq(state.pid, pid)
+    return decodeJson(state.data).runners
+  end
+  for pid, request in ipairs({ '{"action":"open"}', '{"action":"filter"}' }) do
+    local rows = runners(pid, request)
+    assertEq(#rows, 1)
+    assertEq(rows[1].player, "West")
+  end
+  local rows = runners(3, '{"action":"filter","map":"all"}')
+  assertEq(#rows, 2)
+  assertEq(rows[1].player, "Italy")
+  assertEq(rows[2].player, "West")
+  env.cleanup()
+end)
+
+test("more before open sends nothing", function()
+  local env = boot()
+  env.call("cnr_board", 2, '{"action":"more"}')
+  assertEq(env.lastSent("cnr_boardState"), nil)
+  runningRound(env)
+  env.panel(1, "end")
+  assert(env.lastSent("cnr_top"))
+  assertEq(env.lastSent("cnr_boardState"), nil)
+  env.cleanup()
+end)
+
+test("cnr_board is the manager's event", function()
+  local env = boot()
+  local manifest = require("cnr.game").manifest(CNR_VERSION)
+  assertEq(env.events.cnr_board, "cnrOnBoard")
+  env.cleanup()
+  for _, event in ipairs(manifest.clientEvents) do
+    assert(event ~= "cnr_board", "cnr_board is still in the game manifest")
+  end
+end)
+
+test("a locked run still reaches open boards and the result line", function()
+  local bytes = '{"runs":[]}'
+  local env = boot({ leaderboard = bytes, renameFails = true })
+  env.call("cnr_board", 2, '{"action":"open"}')
+  assertEq(#decodeJson(env.lastSent("cnr_boardState").data).runners, 0)
+  runningRound(env)
+  env.sent = {}
+  env.panel(1, "end")
+  local state = assert(env.lastSent("cnr_boardState"))
+  assertEq(state.pid, 2)
+  assertEq(decodeJson(state.data).runners[1].player, "Reinder")
+  local recipients = {}
+  for _, message in ipairs(env.sent) do
+    if message.ev == "cnr_top" then
+      recipients[message.pid] = true
+      assertEq(decodeJson(message.data).rows[1].player, "Reinder")
+    end
+  end
+  for pid in pairs(MP.GetPlayers()) do assertEq(recipients[pid], true) end
+  assertEq(readFileAt(env.dir .. "data/leaderboard.json"), bytes)
+  env.cleanup()
+end)
+
 test("a board subscriber who leaves gets no more pushes", function()
   local env = boot()
   env.call("cnr_board", 2, '{"action":"open"}')

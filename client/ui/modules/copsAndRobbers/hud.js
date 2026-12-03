@@ -6,11 +6,16 @@ export function useCnrHud(app) {
   const { api } = useBridge()
   const events = useEvents()
   const hud = ref({ visible: false })
+  const prefsRows = ref([])
   let lastReport = ""
   let lastReportAt = 0
 
   function ui(msg) {
     api.engineLua(`if arcade then arcade.ui(${api.serializeToLua(msg)}) end`)
+  }
+
+  function requestPrefs() {
+    ui({ action: "prefsList" })
   }
 
   function report(where, err) {
@@ -33,10 +38,16 @@ export function useCnrHud(app) {
   })
 
   events.on("CnRHud", data => {
-    hud.value = data && typeof data === "object" ? data : { visible: false }
+    const state = data && typeof data === "object" ? data : { visible: false }
+    if (!state.visible) prefsRows.value = []
+    hud.value = state
+  })
+
+  events.on("ArcadePrefsList", data => {
+    if (hud.value.visible) prefsRows.value = Array.isArray(data?.rows) ? data.rows : []
   })
 
   onMounted(() => ui({ action: "hello" }))
 
-  return { hud, ui }
+  return { hud, ui, prefsRows, requestPrefs }
 }

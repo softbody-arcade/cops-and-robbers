@@ -17,12 +17,16 @@ local function buildRace(env, path)
   local colors = require("arcade.playerColors").new(path .. ".colors", roster, messages)
   local panel = require("arcade.panel").new(messages, roster)
   local auto = require("arcade.autoRounds").new()
+  local leaderboardService = require("arcade.leaderboard").new({
+    path = path .. ".leaderboard", store = store, clock = clock,
+    log = messages.log, roster = roster, send = messages.send,
+  })
   local cycle
   local conditions = require("arcade.conditions").new({
     messages = messages, roster = roster, clock = clock, state = function() return cycle:state() end,
   })
   cycle = require("arcade.cycle").new({
-    conditions = conditions,
+    conditions = conditions, leaderboard = leaderboardService,
     messages = messages, roster = roster, store = store, clock = clock, settings = config,
     traffic = traffic, cars = cars, spectators = spectators, playerColors = colors, panel = panel, autoRounds = auto,
   }, manifest)
@@ -30,6 +34,8 @@ local function buildRace(env, path)
   local ctx = cycle:context()
   local game = race.new(ctx)
   cycle:attach(game)
+  leaderboardService:attach(game)
+  leaderboardService:load()
   return cycle, ctx, game
 end
 
@@ -203,4 +209,11 @@ raceTest("its prefix-free command reaches panelAction, and an unknown one doesn'
   assertEq(cycle:state(), "round")
   assertEq(decodeJson(env.lastSent("cnr_panelReply").data).text, "Race started")
   assertEq(decodeJson(env.lastSent("cnr_panelState").data).phase, "grid")
+end)
+
+raceTest("a game without board hooks ignores board requests", function(env, _, ctx)
+  ctx.leaderboard:onBoard(1, '{"action":"open"}')
+  ctx.leaderboard:push()
+  assertEq(#env.sent, 0)
+  assertEq(#env.logs, 0)
 end)
