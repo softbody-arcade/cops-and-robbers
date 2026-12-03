@@ -137,7 +137,7 @@ local function readDom(s, script, parameters, once)
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
     const text = el => el?.innerText.replace(/\s+/g, " ").trim()
     const report = result => {
-      const data = encodeURIComponent(JSON.stringify(result))
+      const data = encodeURIComponent(JSON.stringify({value: result}))
       window.bngApi.engineLua("if cnrSettingsReading then cnrSettingsReading(" + token + ",[=[" + data + "]=]) end")
     }
     const button = (root, label) => all(root + " button").find(el => !el.disabled && text(el) === label)
@@ -262,7 +262,8 @@ return function(h)
       s.callback = function(token, encoded)
         if token ~= s.token then return end
         local decoded = encoded:gsub("%%(%x%x)", function(byte) return string.char(tonumber(byte, 16)) end)
-        s.reading = jsonDecode(decoded)
+        local reply = jsonDecode(decoded)
+        s.reading = type(reply) == "table" and reply.value or nil
       end
       _G.cnrSettingsReading = s.callback
       local hud = require("copsAndRobbers/hudfeed")
