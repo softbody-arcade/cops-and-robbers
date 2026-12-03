@@ -197,6 +197,25 @@ test("the panel requests the list once per connection and clears it on disconnec
   assert.deepEqual(renderedLabels(root), common)
 })
 
+for (const [name, payload] of [
+  ["empty", {}],
+  ["missing own", { groups: [] }],
+  ["array own", { groups: [], own: [] }],
+]) {
+  test("the panel ignores a settings list with " + name, async t => {
+    const { root, requests, emit } = await mountApp(t)
+    await emit("CnRPanel", connected)
+    await emit("ArcadeSettingsList", payload)
+    assert.equal(Boolean(buttonFor(root, "Reset to default")), false)
+    await emit("CnRPanel", connected)
+    assert.equal(requests().length, 1)
+    await emit("ArcadeSettingsList", { groups: {}, own: {} })
+    assert.ok(buttonFor(root, "Reset to default"))
+    await emit("ArcadeSettingsList", payload)
+    assert.ok(buttonFor(root, "Reset to default"))
+  })
+}
+
 test("an initial snapshot received while mounting requests the list", async t => {
   const { requests, emit } = await mountApp(t, connected)
   assert.equal(requests().length, 1)

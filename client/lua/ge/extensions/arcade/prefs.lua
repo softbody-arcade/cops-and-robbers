@@ -69,7 +69,11 @@ function M.rows()
   end
   table.sort(keys, function(a, b)
     local left, right = specFor(a).order, specFor(b).order
+    if type(left) ~= "number" or left ~= left then left = nil end
+    if type(right) ~= "number" or right ~= right then right = nil end
     if left == right then return a < b end
+    if left == nil then return false end
+    if right == nil then return true end
     return left < right
   end)
 

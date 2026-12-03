@@ -95,8 +95,8 @@ end)
 
 test("display conditions name declared settings even inside nested alternatives", function()
   local condition = { any = { { key = "autoNextRound", is = true }, { any = { { key = "unknown", is = true } } } } }
-  rejectsDisplay({ SHOW = { autoNextDelaySeconds = { when = condition } } }, "Unknown display setting unknown")
-  rejectsDisplay({ SHOW = { autoNextDelaySeconds = { vary = { when = condition } } } }, "Unknown display setting unknown")
+  rejectsDisplay({ DEFAULTS = { delay = 15 }, SHOW = { delay = { when = condition } } }, "Unknown display setting unknown")
+  rejectsDisplay({ DEFAULTS = { delay = 15 }, SHOW = { delay = { vary = { when = condition } } } }, "Unknown display setting unknown")
   rejectsDisplay({ SHOW_EXTRA = { trafficPerPlayer = { vary = { when = condition } } } }, "Unknown display setting unknown")
 end)
 
@@ -110,6 +110,43 @@ test("display options have the same values as server choices", function()
   end
   checkOptions({ { "short", "Short" } })
   checkOptions({ { "short", "Short" }, { "long", "Long" }, { "extra", "Extra" } })
+end)
+
+test("display choices require options", function()
+  rejectsDisplay({
+    DEFAULTS = { track = "short" }, CHOICES = { track = { short = true } },
+    SHOW = { track = { label = "Track" } },
+  }, "Missing options for track")
+end)
+
+test("an explicit choice display requires options", function()
+  rejectsDisplay({
+    DEFAULTS = { track = "short" }, SHOW = { track = { kind = "choice" } },
+  }, "Missing options for track")
+end)
+
+test("display options must be an array", function()
+  rejectsDisplay({
+    DEFAULTS = { track = "short" }, CHOICES = { track = { short = true } },
+    SHOW = { track = { options = { { "short", "Short" }, extra = { "short", "Short" } } } },
+  }, "Choices differ for track")
+end)
+
+test("display options cannot duplicate values", function()
+  rejectsDisplay({
+    DEFAULTS = { track = "short" }, CHOICES = { track = { short = true } },
+    SHOW = { track = { options = { { "short", "Short" }, { "short", "Short again" } } } },
+  }, "Duplicate option short for track")
+end)
+
+test("a declaration cannot replace another declaration's display entry", function()
+  rejectsDisplay({ SHOW = { autoNextDelaySeconds = { label = "Delay" } } },
+    "Display setting autoNextDelaySeconds belongs to another declaration")
+end)
+
+test("a display extra requires a display entry", function()
+  rejectsDisplay({ SHOW_EXTRA = { autoNextRound = { help = "Rounds" } } },
+    "Display extra without a setting autoNextRound")
 end)
 
 test("display extras allow wording and notes only", function()

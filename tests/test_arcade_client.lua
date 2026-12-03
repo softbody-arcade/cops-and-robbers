@@ -125,6 +125,44 @@ test("prefs rows equal the committed fixture", function()
   assertEq(serverBoot.encode(actual, true), serverBoot.encode(expected, true))
 end)
 
+test("a throwing settings list build logs the error and sends no list", function()
+  local env = bootClient()
+  local errors = recordErrors()
+  env.manager.game.attach({ settingsDisplay = function() return { LAYOUT = { { title = "x" } } } end })
+  local ok, err = pcall(env.manager.ui, { action = "settingsList" })
+  assert(ok, err)
+  assertEq(#settingsListEvents(env), 0)
+  assertEq(#errors, 1)
+  assert(errors[1]:find("settingsList build failed:", 1, true))
+end)
+
+test("a throwing prefs list build logs the error and sends no list", function()
+  local env = bootClient()
+  local errors = recordErrors()
+  local prefs = require("arcade/prefs")
+  local rows = prefs.rows
+  prefs.rows = function() error("injected prefs failure", 0) end
+  local ok, err = pcall(env.manager.ui, { action = "prefsList" })
+  prefs.rows = rows
+  assert(ok, err)
+  assertEq(env.lastTrigger("ArcadePrefsList"), nil)
+  assertEq(#errors, 1)
+  assertEq(errors[1], "prefsList build failed: injected prefs failure")
+end)
+
+test("labelled prefs without numeric order follow ordered rows by key", function()
+  bootClient()
+  local prefs = require("arcade/prefs")
+  prefs.declare({
+    alpha = { default = false, label = "Alpha", order = "1" },
+    last = { default = true, label = "Last" },
+    ordered = { default = false, label = "Ordered", order = 50 },
+  })
+  local keys = {}
+  for i, row in ipairs(prefs.rows()) do keys[i] = row.key end
+  assertEq(table.concat(keys, ","), "headlights,lightning,ordered,alpha,last")
+end)
+
 test("hudHidden is not a prefs row", function()
   bootClient()
   local prefs = require("arcade/prefs")

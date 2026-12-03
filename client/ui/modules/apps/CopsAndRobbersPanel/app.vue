@@ -201,7 +201,10 @@ onErrorCaptured((err, instance, info) => {
 })
 
 events.on("ArcadeSettingsList", data => {
-  if (listRequested) list.value = data
+  if (!listRequested || !data || typeof data !== "object" || Array.isArray(data)) return
+  const { groups, own } = data
+  if (!groups || typeof groups !== "object" || !own || typeof own !== "object" || Array.isArray(own)) return
+  list.value = data
 })
 
 events.on("CnRPanel", data => {

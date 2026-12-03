@@ -61,23 +61,38 @@ local function assertEntryConditions(entry, decl)
   if entry.vary then assertCondition(entry.vary.when, decl) end
 end
 
-local function assertDisplay(declaration, combined)
-  for key, entry in pairs(declaration.SHOW or {}) do
+local function assertDisplay(declaration, combined, otherShow)
+  local defaults, show = declaration.DEFAULTS or {}, declaration.SHOW or {}
+  for key, entry in pairs(show) do
     assertDisplayKey(key, combined)
+    assert(defaults[key] ~= nil, "Display setting " .. key .. " belongs to another declaration")
     assertEntryConditions(entry, combined)
-    if entry.options then
-      local choices, displayed = combined.CHOICES[key] or {}, {}
-      for _, option in ipairs(entry.options) do
-        assert(choices[option[1]], "Choices differ for " .. key)
-        displayed[option[1]] = true
+    local choices, options = combined.CHOICES[key], entry.options
+    if choices or entry.kind == "choice" then
+      assert(options ~= nil, "Missing options for " .. key)
+    end
+    if options ~= nil then
+      local mismatch = "Choices differ for " .. key
+      assert(type(options) == "table", mismatch)
+      local displayed, count, size = {}, 0, #options
+      choices = choices or {}
+      for index, option in pairs(options) do
+        assert(type(index) == "number" and index % 1 == 0 and index >= 1 and index <= size, mismatch)
+        local value = type(option) == "table" and option[1]
+        assert(type(option) == "table" and choices[value], mismatch)
+        assert(not displayed[value], "Duplicate option " .. tostring(value) .. " for " .. key)
+        displayed[value] = true
+        count = count + 1
       end
+      assert(count == size, mismatch)
       for choice in pairs(choices) do
-        assert(displayed[choice], "Choices differ for " .. key)
+        assert(displayed[choice], mismatch)
       end
     end
   end
   for key, extra in pairs(declaration.SHOW_EXTRA or {}) do
     assertDisplayKey(key, combined)
+    assert(show[key] or otherShow[key], "Display extra without a setting " .. key)
     for field in pairs(extra) do
       assert(field == "help" or field == "vary" or field == "note", "Invalid display extra " .. field .. " for " .. key)
     end
@@ -120,8 +135,8 @@ function M.combine(global, game)
       assert(max >= min, maxKey .. " default is below " .. minKey)
     end
   end
-  assertDisplay(global, decl)
-  assertDisplay(game, decl)
+  assertDisplay(global, decl, game.SHOW or {})
+  assertDisplay(game, decl, global.SHOW or {})
   return decl
 end
 

@@ -302,17 +302,25 @@ function M.onWorldReadyState(state)
   if game.attached() and state == 2 then apps.start() end
 end
 
+local function buildList(action, build, ...)
+  local ok, result = pcall(build, ...)
+  if ok then return result end
+  log("E", "arcade", action .. " build failed: " .. errorText(result))
+end
+
 function M.ui(msg)
   if not game.attached() or type(msg) ~= "table" then return end
   if msg.action == "settingsList" then
     local _, display = game.call("settingsDisplay")
     if type(display) == "table" then
-      guihooks.trigger("ArcadeSettingsList", settingsList.build(settingsGlobal, display))
+      local list = buildList(msg.action, settingsList.build, settingsGlobal, display)
+      if list then guihooks.trigger("ArcadeSettingsList", list) end
     end
     return
   end
   if msg.action == "prefsList" then
-    guihooks.trigger("ArcadePrefsList", { rows = prefs.rows() })
+    local rows = buildList(msg.action, prefs.rows)
+    if rows then guihooks.trigger("ArcadePrefsList", { rows = rows }) end
     return
   end
   local changed = false
