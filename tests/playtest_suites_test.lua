@@ -2933,7 +2933,7 @@ do
 end
 
 do
-  local function takeover(missingAi, lostAtStart)
+  local function takeover(missingAi, lostAtStart, registerAfterSwitch)
     local world = gapWorld()
     local suite = loadSuite("cnr_147_takeover", world.game)
     local ctx = gapCtx()
@@ -2953,6 +2953,13 @@ do
       if id == 50 then return world.seat == 50 end
       return isOwn(id)
     end
+    if registerAfterSwitch then
+      local getTrafficData = world.game.gameplay_traffic.getTrafficData
+      world.game.gameplay_traffic.getTrafficData = function()
+        if world.seat ~= 50 then return {} end
+        return getTrafficData()
+      end
+    end
     ctx.input = function(action)
       assert(action == "switch_next_vehicle")
       world.seat = 50
@@ -2967,7 +2974,8 @@ do
       originalDelete()
       if lostAtStart then world.existing[50] = nil end
     end
-    local panel = {phase = "idle", can = {go = true}, settings = {trafficPerPlayer = 0}}
+    local panel = {phase = "idle", can = {go = true}, settings = {trafficPerPlayer = 0, carMode = "evolving",
+      catchHoldSeconds = 5, runnerCountdownSeconds = 3, headStartSeconds = 4, roundTimeLimitSeconds = 90}}
     local runPractice = panelDriver(world, {placeSeat = 50})
     local driver = function(c)
       for _, sent in ipairs(c.sent) do
@@ -3015,6 +3023,48 @@ do
     local ok, err = pcall(test)
     if not ok then failures[#failures + 1] = name .. ": " .. tostring(err) end
   end
+  case("focused takeover requires a verdict", function()
+    local world = gapWorld()
+    local required = loadSuite("cnr_147_takeover", world.game).required
+    assert(required and next(required) == "first" and next(required, "first") == nil and
+      #required.first == 1 and required.first[1] == "check 3a round car survives traffic",
+      "only check 3a on the first client is required")
+  end)
+  case("gap suites keep their required verdicts", function()
+    local world = gapWorld()
+    local baseline = loadSuite("cnr_110_gaps", world.game, false).required
+    assert(table.concat(baseline.first, "|") == "check 1 light bar after the round|check 3a round car survives traffic|" ..
+      "check 4 recovery patch after the round|check 4 light bar after the round")
+    assert(table.concat(baseline.second, "|") == "check 2 seat after the round|check 3b removeTraffic targets")
+    local release = loadSuite("cnr_110_gaps", world.game, true).required
+    assert(table.concat(release.first, "|") == "release / cop tags hidden|release / cop minimap marks hidden|release / cop tags cleared")
+    assert(table.concat(release.second, "|") == "release / runner tag hidden|release / runner minimap mark hidden|" ..
+      "release / runner tag cleared|release / late spectator cycling and return|check 12 gap 2 seat after the round|" ..
+      "check 12 gap 3b removeTraffic targets")
+  end)
+  case("focused takeover sets and restores host settings", function()
+    local world = gapWorld()
+    local _, steps = names(loadSuite("cnr_147_takeover", world.game))
+    assert(steps["setup / settings"], "focused takeover includes the shared settings step")
+    local ctx = takeover(false, false)
+    local setup, restore
+    for _, sent in ipairs(ctx.sent) do
+      local payload = sent.payload
+      if payload.id == "gaps-setup / settings" then setup = payload.values end
+      if payload.id == "gaps-cleanup" then restore = payload.values end
+    end
+    assert(setup and setup.carMode == "random" and setup.catchHoldSeconds == 3600 and
+      setup.runnerCountdownSeconds == 0 and setup.headStartSeconds == 0 and setup.roundTimeLimitSeconds == 0)
+    assert(restore and restore.carMode == "evolving" and restore.catchHoldSeconds == 5 and
+      restore.runnerCountdownSeconds == 3 and restore.headStartSeconds == 4 and restore.roundTimeLimitSeconds == 90)
+  end)
+  case("focused takeover before traffic registration survives", function()
+    local ctx, result = takeover(false, false, true)
+    assert(hasNote(ctx, "before takeover: pickup 50, ownership=remote, isAi=not registered in traffic, vehicleGroup=autoTraffic"),
+      "a tagged pickup can be sampled before traffic registration")
+    assert(hasNote(ctx, "after takeover: pickup 50, ownership=local, isAi=false, vehicleGroup=player"))
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+  end)
   case("focused takeover survives", function()
     local ctx, result = takeover(false, false)
     assert(result and result.ok == true, "the round car survives both traffic operations")

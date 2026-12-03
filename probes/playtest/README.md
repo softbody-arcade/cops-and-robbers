@@ -57,6 +57,8 @@ extensions.load("arcadePlaytest"); arcadePlaytest.run("cnr_71")
 make playtest SUITE=cnr_110_gaps SHA=<reviewed 40-character commit>
 ```
 
+Run `make playtest SUITE=cnr_147_takeover` from the same checkout to run only the lobby traffic takeover with two clients. The maintainer turns on traffic switching in their own game settings. The suite reads those settings and leaves them as the maintainer set them. It requires the first client to report a PASS or FAIL for check 3a, `check 3a round car survives traffic`. An inconclusive observation fails the run.
+
 On builds with the step 3b manager services, the suite runs the release phase. First, both clients participate in a normal round to check the opposing name tags, inspect the minimap and check that the tags return. The second round follows the same rejoin and New car route as the baseline. The guest confirms cycling and return of the seat or free camera. Release check 12 repeats only gaps 2 and 3b. A completed re-pick with a recorded cleanup call and zero removal targets can pass 3b on the release build.
 
 On older builds, the suite runs the baseline checks below. Gaps 2 and 3b were confirmed. Gaps 1, 3a and 4 are tracked in #144, #145 and #146. [Baseline verdicts and decisions](https://github.com/softbody-arcade/cops-and-robbers/issues/110)

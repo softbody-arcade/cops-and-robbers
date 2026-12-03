@@ -254,10 +254,19 @@ local function addRestore(g, what, fn)
   g.restore[#g.restore + 1] = {what = what, fn = fn}
 end
 
-local function recordLobbyTraffic(c)
+local function recordLobbyTraffic(c, takeover, seated, data)
   for _, vehicle in ipairs(getAllVehicles()) do
     if vehicle:getDynDataFieldbyName("spawnMeta", 0) == c.trafficTag then
-      c.spawned[vehicle:getID()] = true
+      local id = vehicle:getID()
+      c.spawned[id] = true
+      if takeover and id ~= seated then
+        c.beforeTakeover = c.beforeTakeover or {}
+        if not c.beforeTakeover[id] then
+          local entry = type(data) == "table" and data[id]
+          local unregistered = type(data) == "table" and entry == nil
+          c.beforeTakeover[id] = takeover.pickup(id, try(isOwn, id), entry, vehicle, unregistered)
+        end
+      end
     end
   end
 end
@@ -833,9 +842,9 @@ return function(helpers, release, takeover)
         end
       end
       if c.spawnFailed or not c.spawned then return end
-      recordLobbyTraffic(c)
       local pool = c.aiPool
       local data = type(gt) == "table" and type(gt.getTrafficData) == "function" and gt.getTrafficData() or nil
+      recordLobbyTraffic(c, takeover, id, data)
       local entry = type(data) == "table" and data[id]
       local registered = type(entry) == "table" and type(entry.isAi) == "boolean"
       local seat = id and be:getObjectByID(id)
@@ -851,10 +860,6 @@ return function(helpers, release, takeover)
         for vid, vehicle in pairs(data) do
           if vid ~= id and c.spawned[vid] and type(vehicle) == "table" and vehicle.isAi == true then
             pool[vid] = true
-            if takeover then
-              c.beforeTakeover = c.beforeTakeover or {}
-              c.beforeTakeover[vid] = takeover.pickup(vid, try(isOwn, vid), vehicle, try(function() return be:getObjectByID(vid) end))
-            end
           end
         end
       end
@@ -985,6 +990,11 @@ return function(helpers, release, takeover)
     ctx.send("cnr_panel", {action = "open"})
   end)
 
+  settingsStep("setup / settings", "Saving host settings for the gap checks and waiting up to 30 seconds for confirmation.", function(saved)
+    return {catchHoldSeconds = 3600, runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0,
+      carMode = saved.carMode == "evolving" and "random" or nil}
+  end)
+
   if takeover then
     poll("first", "setup / wait for second client", 185, "Waiting for the guest to confirm it has joined before starting the takeover.", function(ctx)
       return ctx.signaled("second", "in-game")
@@ -1001,11 +1011,6 @@ return function(helpers, release, takeover)
     end
     return steps
   end
-
-  settingsStep("setup / settings", "Saving host settings for the gap checks and waiting up to 30 seconds for confirmation.", function(saved)
-    return {catchHoldSeconds = 3600, runnerCountdownSeconds = 0, headStartSeconds = 0, roundTimeLimitSeconds = 0,
-      carMode = saved.carMode == "evolving" and "random" or nil}
-  end)
 
   local function recordRemovals(ctx, g)
     local traffic = gameplay_traffic

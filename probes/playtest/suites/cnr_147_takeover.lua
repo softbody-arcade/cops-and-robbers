@@ -3,10 +3,14 @@ local gaps = require("arcadePlaytest/suites/cnr_110_gaps")
 
 local CHECK = "check 3a round car survives traffic"
 
-local function pickup(id, own, entry, vehicle)
+local function pickup(id, own, entry, vehicle, unregistered)
   local sample = {id = id}
   if own ~= nil then sample.ownership = own and "local" or "remote" end
-  if type(entry) == "table" and type(entry.isAi) == "boolean" then sample.isAi = entry.isAi end
+  if unregistered then
+    sample.isAi = "not registered in traffic"
+  elseif type(entry) == "table" and type(entry.isAi) == "boolean" then
+    sample.isAi = entry.isAi
+  end
   local ok, group = pcall(function() return vehicle and vehicle.vehicleGroup end)
   if ok and type(group) == "string" then sample.vehicleGroup = group == "" and '""' or group end
   return sample
@@ -70,5 +74,7 @@ local function report(ctx, c, pickupAfterStop, roundAfterStop, kind, detail)
 end
 
 return function(helpers)
-  return gaps(helpers, false, {pickup = pickup, report = report})
+  local steps = gaps(helpers, false, {pickup = pickup, report = report})
+  steps.required = {first = {CHECK}}
+  return steps
 end
