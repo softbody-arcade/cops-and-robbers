@@ -39,7 +39,7 @@
             @station="station"
             @refresh="refreshStations"
           />
-          <PanelSettings v-model:more-open="moreOpen" tab-heading="Settings" :state="state" :store="store" @command="command" />
+          <PanelSettings v-model:more-open="moreOpen" tab-heading="Settings" :state="state" :store="store" :list="list" @command="command" />
         </BngTabs>
         <div v-if="reply.text" class="p-reply" :class="reply.tone ? `p-reply-${reply.tone}` : null">
           <BngIcon :type="reply.tone === 'good' ? icons.checkmarkBold : reply.tone === 'warn' ? icons.caution : icons.info" />
@@ -75,6 +75,7 @@ const { api } = useBridge()
 const events = useEvents()
 
 const state = ref({})
+const list = ref(null)
 const tab = ref(0)
 const folded = ref(false)
 const runnerPick = ref(null)
@@ -83,6 +84,7 @@ const moreOpen = ref(false)
 const stations = ref(null)
 const reply = ref({ text: "", tone: "" })
 let openTimer = null
+let listRequested = false
 
 const connected = computed(() => !!state.value.phase)
 const can = computed(() => state.value.can || {})
@@ -109,7 +111,7 @@ function clearReply() {
   reply.value = { text: "", tone: "" }
 }
 
-const store = useSettings(state, send, clearReply)
+const store = useSettings(state, send, clearReply, list)
 
 const carFilter = computed(() => {
   if (can.value.build !== true || store.valueOf("carMode") !== "evolving") return null
@@ -198,14 +200,23 @@ onErrorCaptured((err, instance, info) => {
   return false
 })
 
+events.on("ArcadeSettingsList", data => {
+  if (listRequested) list.value = data
+})
+
 events.on("CnRPanel", data => {
   state.value = data && typeof data === "object" && data.phase ? data : {}
   if (!state.value.phase) {
+    list.value = null
+    listRequested = false
     store.clear()
     moreOpen.value = false
     carChoice.value = null
     stations.value = null
     folded.value = false
+  } else if (!list.value && !listRequested) {
+    listRequested = true
+    api.engineLua(`if arcade then arcade.ui(${api.serializeToLua({ action: "settingsList" })}) end`)
   }
 })
 

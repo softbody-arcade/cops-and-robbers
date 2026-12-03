@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import * as Vue from "vue"
 import { apps, buttonFor, descendants, loadUi, node, renderer } from "./mount-ui.mjs"
 
@@ -53,9 +54,10 @@ await settings.evaluate()
 const state = Vue.ref({ can: { settings: true }, settings: {
   weather: "thunderstorm", weatherChanges: false, lightningMinSeconds: 5, lightningMaxSeconds: 5,
 } })
-const store = settings.namespace.useSettings(state, () => {}, () => {})
+const list = Vue.ref(JSON.parse(readFileSync(new URL("../../tests/fixtures/settings_list_4a.json", import.meta.url))))
+const store = settings.namespace.useSettings(state, () => {}, () => {}, list)
 const root = node("root")
-const app = renderer.createApp(panel.namespace.default, { state: state.value, store })
+const app = renderer.createApp(panel.namespace.default, { state: state.value, store, list: list.value })
 app.mount(root)
 
 const limitKey = "roundTimeLimitSeconds"

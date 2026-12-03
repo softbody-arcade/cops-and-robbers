@@ -35,7 +35,7 @@
             </template>
           </span>
           <span class="set-help">{{ item.help }}</span>
-          <span v-if="item.key === 'trafficPerPlayer' && state.trafficNote" class="set-help">{{ state.trafficNote }}</span>
+          <span v-if="item.note && state[item.note]" class="set-help">{{ state[item.note] }}</span>
           <input
             v-if="item.kind === 'list'"
             v-bng-text-input
@@ -54,7 +54,7 @@
     </template>
     <div class="p-buttons p-gap">
       <BngButton class="p-btn" :accent="ACCENTS.secondary" :disabled="locked" @click="emit('command', 'reload')">Reload config.json</BngButton>
-      <BngButton class="p-btn" :accent="ACCENTS.destructive" :disabled="locked" @click="resetAll">
+      <BngButton v-if="list" class="p-btn" :accent="ACCENTS.destructive" :disabled="locked" @click="resetAll">
         {{ armed === "all" ? "Click again to reset" : "Reset to default" }}
       </BngButton>
     </div>
@@ -65,12 +65,13 @@
 import { computed } from "vue"
 import { BngButton, BngIcon, BngSwitch, ACCENTS, icons } from "@/common/components/base"
 import { vBngTextInput, vBngTooltip } from "@/common/directives"
-import { settingGroups, shown, liveItem } from "./settings.js"
+import { holds, settingGroups, shown, liveItem } from "./settings.js"
 import { useConfirm } from "./confirm.js"
 
 const props = defineProps({
   state: { type: Object, required: true },
   store: { type: Object, required: true },
+  list: { type: [Object, null], required: true },
 })
 const emit = defineEmits(["command"])
 
@@ -79,8 +80,8 @@ const moreOpen = defineModel("moreOpen", { type: Boolean, default: false })
 
 const locked = computed(() => !(props.state.can && props.state.can.settings === true))
 
-const groups = computed(() => settingGroups(props.state.settings || {}))
-const open = item => !item.when || item.when(props.store.valueOf)
+const groups = computed(() => settingGroups(props.list, props.state.settings))
+const open = item => holds(item.when, props.store.valueOf)
 const live = item => liveItem(item, props.store.valueOf)
 const common = computed(() =>
   groups.value
@@ -93,7 +94,9 @@ const more = computed(() =>
     .filter(g => g.items.length)
 )
 const moreCount = computed(() => more.value.reduce((n, g) => n + g.items.length, 0))
-const visible = computed(() => [...common.value, { id: "toggle", toggle: true }, ...(moreOpen.value ? more.value : [])])
+const visible = computed(() => props.list
+  ? [...common.value, { id: "toggle", toggle: true }, ...(moreOpen.value ? more.value : [])]
+  : [])
 
 function resetAll() {
   confirm("all", true, () => props.store.resetAll())
