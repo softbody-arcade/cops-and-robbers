@@ -308,9 +308,10 @@ return function(h)
     ]])
   end, function(ctx)
     local s = ctx.state
-    if not s.wasOpen then return true end
-    s.panelView = viewRead(ctx.t)
-    if not s.panelView then return end
+    if s.wasOpen then
+      s.panelView = viewRead(ctx.t)
+      if not s.panelView then return end
+    end
     arcade.apps.close("panel")
     return true
   end)
