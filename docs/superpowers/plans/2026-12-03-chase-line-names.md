@@ -241,7 +241,8 @@ for f in sorted(glob.glob("tests/client_traces/*.txt")):
         if o == n:
             if needs(o): print(f, i, "missing token"); bad += 1
             continue
-        ok = len(hits) == 1 and strip(n, hits[0]) == o and inside(n, hits[0].start(), blocks)
+        openers = (('jsonWriteFile "settings/cnr_settings.json" {',) if mode == "sighting" and o.startswith("jsonWriteFile") else blocks)
+        ok = len(hits) == 1 and strip(n, hits[0]) == o and inside(n, hits[0].start(), openers)
         if not ok: print(f, i, "unexpected change"); bad += 1
 print("bad", bad)
 sys.exit(1 if bad else 0)
