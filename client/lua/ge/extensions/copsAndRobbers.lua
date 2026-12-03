@@ -13,6 +13,7 @@ local heli = require("copsAndRobbers/heli")
 local heliSound = require("copsAndRobbers/heliSound")
 local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
+local settingsGame = require("copsAndRobbers/settingsGame")
 
 local CLIENT_VERSION = "2.19.0"
 local CHANGE_CHECK_INTERVAL = 1
@@ -1196,6 +1197,7 @@ local function attachGame(arcade)
     notify = function(text, tone) hudfeed.event(text, clock, tone) end,
     requestReset = requestReset,
     ui = ui,
+    settingsDisplay = function() return settingsGame end,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
     leaveAfterFailure = leaveAfterFailure,

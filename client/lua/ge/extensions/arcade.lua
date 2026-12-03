@@ -15,6 +15,8 @@ local apps = require("arcade/apps")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
+local settingsGlobal = require("arcade/settingsGlobal")
+local settingsList = require("arcade/settingsList")
 
 resets.add("tags", tags)
 resets.add("cars", cars)
@@ -302,6 +304,13 @@ end
 
 function M.ui(msg)
   if not game.attached() or type(msg) ~= "table" then return end
+  if msg.action == "settingsList" then
+    local _, display = game.call("settingsDisplay")
+    if type(display) == "table" then
+      guihooks.trigger("ArcadeSettingsList", settingsList.build(settingsGlobal, display))
+    end
+    return
+  end
   local changed = false
   if msg.action == "setting" then
     changed = prefs.set(msg.key, msg.value)

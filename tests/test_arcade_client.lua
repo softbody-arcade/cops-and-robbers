@@ -66,6 +66,53 @@ test("arcade.ui with no game attached does nothing", function()
   assertEq(#env.sent, 0)
 end)
 
+local function settingsListEvents(env)
+  local lists = {}
+  for _, event in ipairs(env.triggers) do
+    if event.name == "ArcadeSettingsList" then lists[#lists + 1] = event end
+  end
+  return lists
+end
+
+test("settings list answers a request", function()
+  local env = bootClient()
+  env.manager.ui({ action = "settingsList" })
+  local lists = settingsListEvents(env)
+  assertEq(#lists, 1)
+  assertEq(#lists[1].data.groups, 9)
+  assertEq(lists[1].data.own.carMode, true)
+end)
+
+test("settings list before attach sends nothing", function()
+  local env = bootClient({ beforeLoad = function()
+    require("arcade").ui({ action = "settingsList" })
+  end })
+  assertEq(#settingsListEvents(env), 0)
+end)
+
+test("attach and unload send no list", function()
+  local env = bootClient()
+  assertEq(#settingsListEvents(env), 0, "attach")
+  extensions.unload("arcade")
+  assertEq(#settingsListEvents(env), 0, "unload")
+  env = bootClient()
+  env.manager.game.detach()
+  assertEq(#settingsListEvents(env), 0, "detach")
+end)
+
+test("a game without settingsDisplay gets no answer", function()
+  local env = bootClient()
+  local calls = 0
+  local hooks = { ui = function() calls = calls + 1 end }
+  env.manager.game.attach(hooks)
+  env.manager.ui({ action = "settingsList" })
+  assertEq(#settingsListEvents(env), 0, "missing hook")
+  hooks.settingsDisplay = function() return false end
+  env.manager.ui({ action = "settingsList" })
+  assertEq(#settingsListEvents(env), 0, "non-table result")
+  assertEq(calls, 0, "settingsList must not reach the game UI hook")
+end)
+
 test("a throwing ui hook is logged and nothing else runs", function()
   local env = bootClient()
   local errors = recordErrors()
