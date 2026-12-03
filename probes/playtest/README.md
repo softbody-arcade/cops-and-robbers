@@ -82,6 +82,8 @@ A check whose precondition isn't met by those actions ends on its own with a NOT
 
 Read PASS, FAIL, SKIP and NOTE lines in `settings/arcade-playtest/<suite>.txt` under the current user folder or look for `arcade-playtest` in `beamng.log`. The runner calls `steps.cleanup(ctx)` once at the end of every run, including an external stop, abort, fatal failure or runner unload. Use `arcadePlaytest.stop()` when the GE console is available. After an interrupted run, check the original settings recorded in the results.
 
+`cnr_147_takeover` runs only check 3a of `cnr_110_gaps`, the lobby traffic takeover, with the same two clients. Run `make playtest SUITE=cnr_147_takeover SHA=<reviewed 40-character commit>` from the same checkout. The maintainer turns on traffic switching in their own game settings. The suite reads those settings and leaves them as the maintainer set them. It requires the first client to report a PASS or FAIL for check 3a, `check 3a round car survives traffic`. An inconclusive observation fails the run.
+
 ## Automated night-sight regressions (#139 / #162)
 
 Run `cnr_night_regression` on an idle test server as host, with the **Arcade Playtest** and **Messages** apps on the active HUD. Install this build's optional sight probe as described above. The suite checks the server’s lobby state without opening or closing the host panel. It uses the seated vehicle, or spawns a temporary Covet if the player is on foot. On completion or interruption it returns the player to the saved walking position and heading before removing the Covet. It reads the original lamps, sets high beams as the baseline, and answers the sampling and comparison prompts automatically.

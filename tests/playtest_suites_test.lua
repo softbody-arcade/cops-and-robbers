@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -2067,6 +2067,7 @@ local function gapWorld(client)
         if id and group[1] and group[1].spawnMeta then
           world.spawnTags = {[id] = group[1].spawnMeta}
           world.existing[id] = true
+          world.own[id] = true
           world.traffic = {[id] = {isAi = true}}
         end
         world.spawns = (world.spawns or 0) + 1
@@ -2298,11 +2299,13 @@ do
   ctx.input = function(action)
     ctx.inputs[#ctx.inputs + 1] = action
     world.seat = world.traffic[50] and 50 or 53
+    world.traffic[50] = nil
   end
   assert(drive(step, ctx, function(c)
     if c.t < 3 then assert(attempts == 0 and #c.inputs == 0, "switching off prevents spawn and input") end
     if c.t == 3 then
       world.switching = true
+      world.existing[53], world.own[53] = true, true
       world.traffic = {[53] = {isAi = true}}
     end
     if c.t < 8 and world.seat == 53 then
@@ -2311,7 +2314,8 @@ do
     if c.t == 8 then
       assert(attempts == 1 and amount == 3 and #group == amount, "switching on spawns exactly one group of three")
       world.spawnTags = {[50] = group[1].spawnMeta, [51] = group[2].spawnMeta, [52] = group[3].spawnMeta}
-      world.existing[50], world.existing[51], world.existing[52], world.existing[53] = true, true, true, true
+      world.own[50], world.own[51], world.own[52] = true, true, true
+      world.existing[50], world.existing[51], world.existing[52] = true, true, true
       world.traffic = {[50] = {isAi = true}, [51] = {isAi = true}, [53] = {isAi = true}}
     end
   end))
@@ -2345,6 +2349,59 @@ do
     assert(notes == 1 and calls == (failure == "missing" and 0 or 1), "spawn failure reports the reason once")
     noFails(brokenCtx, "lobby traffic spawn failure")
   end
+end
+
+do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local step = gapStep(suite, "check 3a / switch into a traffic car")
+  world.seat, world.switching = 74274, true
+  local tag
+  world.game.gameplay_traffic.spawnTraffic = function(_, group)
+    tag = group[1].spawnMeta
+    return 3
+  end
+  step.enter(ctx)
+  assert(not step.poll(ctx))
+  world.seat = 76775
+  world.existing[76775], world.spawnTags = true, {[76775] = tag}
+  world.own[76775] = true
+  assert(not step.poll(ctx), "a spawn tag alone cannot prove traffic registration")
+  world.traffic = {[76775] = {isAi = false}}
+  world.own[76775] = false
+  assert(not step.poll(ctx), "a seat without confirmed local ownership cannot start practice")
+  world.own[76775] = true
+  world.spawnTags[76775] = "another run"
+  assert(not step.poll(ctx), "a local registered pickup must still carry this run's tag")
+  world.spawnTags[76775] = tag
+  assert(step.poll(ctx) and ctx.state.gap.c3a.lobbyCar == 76775,
+    "recognize the suite pickup first registered while the player was driving it")
+  assert(#ctx.checks == 0, "entering lobby traffic only establishes the practice precondition")
+end
+
+for _, earlyEnd in ipairs({true, false}) do
+  local world = gapWorld(nil)
+  local suite, ctx = newRun(world)
+  local step = gapStep(suite, "check 3a / switch into a traffic car")
+  world.seat, world.switching, world.lobbySpawnId = 10, true, 50
+  if earlyEnd then
+    ctx.state.panel = {phase = "idle"}
+    local practice = gapStep(suite, "check 1 / practice as runner")
+    practice.enter(ctx)
+    practice.poll(ctx)
+    ctx.t = 60
+    ctx.emit("cnr_roundEnd", {})
+    gapStep(suite, "check 1 / end round").enter(ctx)
+    assert(ctx.state.gap.c1.endAt == nil and ctx.state.gap.c1.registrationClosed == 60)
+  else
+    ctx.state.gap.c1.endAt = 60
+  end
+  step.enter(ctx)
+  ctx.t = 65
+  assert(not step.poll(ctx) and not world.spawns and #ctx.inputs == 0,
+    "the prior round can still delete newly activated traffic for 15 seconds after it stops")
+  ctx.t = 76
+  assert(not step.poll(ctx) and world.spawns == 1, "spawn once the prior round's cleanup has finished")
 end
 
 do
@@ -2873,6 +2930,183 @@ do
   drive(gapStep(unstopped, "check 3a / observe"), unstoppedCtx)
   assert(hasNote(unstoppedCtx, "traffic stop was not observed") and #unstoppedCtx.checks == 0, "no traffic stop is inconclusive")
   noFails(unstoppedCtx, "3a unstopped")
+end
+
+do
+  local function takeover(missingAi, lostAtStart, registerAfterSwitch, registerLater)
+    local world = gapWorld()
+    local suite = loadSuite("cnr_147_takeover", world.game)
+    local ctx = gapCtx()
+    ctx.role = "first"
+    world.game.AddEventHandler, world.game.TriggerServerEvent = true, true
+    world.seat, world.switching, world.lobbySpawnId = 10, true, 50
+    world.myKey = "7-0"
+    world.vehicles["7-0"].gameVehicleID = 50
+    local getCar = world.game.be.getObjectByID
+    world.game.be.getObjectByID = function(be, id)
+      local car = getCar(be, id)
+      if car and id == 50 then car.vehicleGroup = world.seat == 50 and "player" or "autoTraffic" end
+      return car
+    end
+    local isOwn = world.game.MPVehicleGE.isOwn
+    world.game.MPVehicleGE.isOwn = function(id)
+      if id == 50 then return world.seat == 50 end
+      return isOwn(id)
+    end
+    if registerLater then
+      local getTrafficData, reads = world.game.gameplay_traffic.getTrafficData, 0
+      world.game.gameplay_traffic.getTrafficData = function()
+        reads = reads + 1
+        if reads == 1 then return {} end
+        return getTrafficData()
+      end
+    end
+    if registerAfterSwitch then
+      local getTrafficData = world.game.gameplay_traffic.getTrafficData
+      world.game.gameplay_traffic.getTrafficData = function()
+        if world.seat ~= 50 then return {} end
+        return getTrafficData()
+      end
+    end
+    local presses = 0
+    ctx.input = function(action)
+      assert(action == "switch_next_vehicle")
+      presses = presses + 1
+      if registerLater and presses == 1 then return end
+      world.seat = 50
+      world.traffic[50].isAi = false
+      if missingAi then world.traffic[50].isAi = nil end
+    end
+
+    local originalDelete = world.game.gameplay_traffic.deleteVehicles
+    local originalStart = world.trafficModule.start
+    local originalStop = world.trafficModule.stop
+    world.game.gameplay_traffic.deleteVehicles = function()
+      originalDelete()
+      if lostAtStart then world.existing[50] = nil end
+    end
+    local panel = {phase = "idle", can = {go = true}, settings = {trafficPerPlayer = 0, carMode = "evolving",
+      catchHoldSeconds = 5, runnerCountdownSeconds = 3, headStartSeconds = 4, roundTimeLimitSeconds = 90}}
+    local runPractice = panelDriver(world, {placeSeat = 50})
+    local driver = function(c)
+      for _, sent in ipairs(c.sent) do
+        if not sent.done and sent.payload.action == "open" then
+          sent.done = true
+          c.emit("cnr_panelState", panel)
+        elseif not sent.done and sent.payload.action == "settings" then
+          sent.done = true
+          c.emit("cnr_panelReply", {id = sent.payload.id, ok = true})
+        end
+      end
+      local before = panel.phase
+      runPractice(c)
+      if before == "idle" and panel.phase == "prep" then
+        c.emit("cnr_roundCars", {keys = {"7-0"}})
+      elseif before == "prep" and panel.phase == "running" then
+        world.trafficModule.start()
+      elseif before == "running" and panel.phase == "idle" then
+        c.emit("cnr_roundEnd", {})
+        world.trafficModule.stop()
+      end
+    end
+    local guest = gapCtx()
+    guest.role = "second"
+    guest.signal = function(name) ctx.signalSet["second:" .. name] = true end
+    world.game.worldReadyState = 2
+    for _, step in ipairs(suite) do
+      assert(step.name:match("^setup / ") or step.name:match("^check 3a / "), step.name)
+      assert(not step.ask and not step.look, "check 3a asks no visual questions")
+      assert(drive(step, guest, function(c) c.emit("cnr_panelState", panel) end), step.name)
+      assert(drive(step, ctx, driver), step.name)
+    end
+    suite.cleanup(ctx)
+    suite.cleanup(guest)
+    assert(world.trafficModule.start == originalStart and world.trafficModule.stop == originalStop,
+      "cleanup restores the traffic functions")
+    assert(world.settingsWrites == 0 and not sentCommand(guest, "test cop"), "only the host runs Practice")
+    noFails(ctx, "focused takeover")
+    assert(#ctx.passes == 0, "setup must not add PASS results to a focused verdict")
+    return ctx, byCheck(ctx)["check 3a round car survives traffic"]
+  end
+
+  local failures = {}
+  local function case(name, test)
+    local ok, err = pcall(test)
+    if not ok then failures[#failures + 1] = name .. ": " .. tostring(err) end
+  end
+  case("focused takeover requires a verdict", function()
+    local world = gapWorld()
+    local required = loadSuite("cnr_147_takeover", world.game).required
+    assert(required and next(required) == "first" and next(required, "first") == nil and
+      #required.first == 1 and required.first[1] == "check 3a round car survives traffic",
+      "only check 3a on the first client is required")
+  end)
+  case("gap suites keep their required verdicts", function()
+    local world = gapWorld()
+    local baseline = loadSuite("cnr_110_gaps", world.game, false).required
+    assert(table.concat(baseline.first, "|") == "check 1 light bar after the round|check 3a round car survives traffic|" ..
+      "check 4 recovery patch after the round|check 4 light bar after the round")
+    assert(table.concat(baseline.second, "|") == "check 2 seat after the round|check 3b removeTraffic targets")
+    local release = loadSuite("cnr_110_gaps", world.game, true).required
+    assert(table.concat(release.first, "|") == "release / cop tags hidden|release / cop minimap marks hidden|release / cop tags cleared")
+    assert(table.concat(release.second, "|") == "release / runner tag hidden|release / runner minimap mark hidden|" ..
+      "release / runner tag cleared|release / late spectator cycling and return|check 12 gap 2 seat after the round|" ..
+      "check 12 gap 3b removeTraffic targets")
+  end)
+  case("focused takeover sets and restores host settings", function()
+    local world = gapWorld()
+    local _, steps = names(loadSuite("cnr_147_takeover", world.game))
+    assert(steps["setup / settings"], "focused takeover includes the shared settings step")
+    local ctx = takeover(false, false)
+    local setup, restore
+    for _, sent in ipairs(ctx.sent) do
+      local payload = sent.payload
+      if payload.id == "gaps-setup / settings" then setup = payload.values end
+      if payload.id == "gaps-cleanup" then restore = payload.values end
+    end
+    assert(setup and setup.carMode == "random" and setup.catchHoldSeconds == 3600 and
+      setup.runnerCountdownSeconds == 0 and setup.headStartSeconds == 0 and setup.roundTimeLimitSeconds == 0)
+    assert(restore and restore.carMode == "evolving" and restore.catchHoldSeconds == 5 and
+      restore.runnerCountdownSeconds == 3 and restore.headStartSeconds == 4 and restore.roundTimeLimitSeconds == 90)
+  end)
+  case("focused takeover before traffic registration survives", function()
+    local ctx, result = takeover(false, false, true)
+    assert(hasNote(ctx, "before takeover: pickup 50, ownership=remote, isAi=not registered in traffic, vehicleGroup=autoTraffic"),
+      "a tagged pickup can be sampled before traffic registration")
+    assert(hasNote(ctx, "after takeover: pickup 50, ownership=local, isAi=false, vehicleGroup=player"))
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+  end)
+  case("focused takeover refreshes the before sample after traffic registration", function()
+    local ctx, result = takeover(false, false, false, true)
+    assert(hasNote(ctx, "before takeover: pickup 50, ownership=remote, isAi=true, vehicleGroup=autoTraffic"),
+      "the last reading before the switch is reported, not the first one")
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+  end)
+  case("focused takeover survives", function()
+    local ctx, result = takeover(false, false)
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+    for _, note in ipairs({
+      "before takeover: pickup 50, ownership=remote, isAi=true, vehicleGroup=autoTraffic",
+      "after takeover: pickup 50, ownership=local, isAi=false, vehicleGroup=player",
+      "Practice selected pickup 50 as round car 50: yes",
+      "after traffic start: pickup 50 exists=true, round car 50 exists=true",
+      "after traffic stop: pickup 50 exists=true, round car 50 exists=true",
+    }) do
+      assert(hasNote(ctx, note), note)
+    end
+  end)
+  case("focused takeover missing a reading", function()
+    local ctx, result = takeover(true, false)
+    assert(not result, "missing isAi must not pass")
+    assert(hasNote(ctx, "after takeover") and hasNote(ctx, "isAi unavailable"), "explain the missing isAi")
+    assert(#ctx.skips == 1 and hasNote(ctx, "check 3a inconclusive"), "record inconclusive with a skip")
+  end)
+  case("focused takeover loses the round car", function()
+    local ctx, result = takeover(false, true)
+    assert(result and result.ok == false, "start deleted the round car")
+    assert(hasNote(ctx, "after traffic start: pickup 50 exists=false, round car 50 exists=false"))
+  end)
+  assert(#failures == 0, table.concat(failures, "\n"))
 end
 
 local function panelPhase(c, phase)
