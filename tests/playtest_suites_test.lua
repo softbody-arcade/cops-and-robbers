@@ -2933,7 +2933,7 @@ do
 end
 
 do
-  local function takeover(missingAi, lostAtStart, registerAfterSwitch)
+  local function takeover(missingAi, lostAtStart, registerAfterSwitch, registerLater)
     local world = gapWorld()
     local suite = loadSuite("cnr_147_takeover", world.game)
     local ctx = gapCtx()
@@ -2953,6 +2953,14 @@ do
       if id == 50 then return world.seat == 50 end
       return isOwn(id)
     end
+    if registerLater then
+      local getTrafficData, reads = world.game.gameplay_traffic.getTrafficData, 0
+      world.game.gameplay_traffic.getTrafficData = function()
+        reads = reads + 1
+        if reads == 1 then return {} end
+        return getTrafficData()
+      end
+    end
     if registerAfterSwitch then
       local getTrafficData = world.game.gameplay_traffic.getTrafficData
       world.game.gameplay_traffic.getTrafficData = function()
@@ -2960,8 +2968,11 @@ do
         return getTrafficData()
       end
     end
+    local presses = 0
     ctx.input = function(action)
       assert(action == "switch_next_vehicle")
+      presses = presses + 1
+      if registerLater and presses == 1 then return end
       world.seat = 50
       world.traffic[50].isAi = false
       if missingAi then world.traffic[50].isAi = nil end
@@ -3063,6 +3074,12 @@ do
     assert(hasNote(ctx, "before takeover: pickup 50, ownership=remote, isAi=not registered in traffic, vehicleGroup=autoTraffic"),
       "a tagged pickup can be sampled before traffic registration")
     assert(hasNote(ctx, "after takeover: pickup 50, ownership=local, isAi=false, vehicleGroup=player"))
+    assert(result and result.ok == true, "the round car survives both traffic operations")
+  end)
+  case("focused takeover refreshes the before sample after traffic registration", function()
+    local ctx, result = takeover(false, false, false, true)
+    assert(hasNote(ctx, "before takeover: pickup 50, ownership=remote, isAi=true, vehicleGroup=autoTraffic"),
+      "the last reading before the switch is reported, not the first one")
     assert(result and result.ok == true, "the round car survives both traffic operations")
   end)
   case("focused takeover survives", function()

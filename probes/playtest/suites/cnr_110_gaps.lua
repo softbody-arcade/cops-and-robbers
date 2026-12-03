@@ -261,11 +261,13 @@ local function recordLobbyTraffic(c, takeover, seated, data)
       c.spawned[id] = true
       if takeover and id ~= seated then
         c.beforeTakeover = c.beforeTakeover or {}
-        if not c.beforeTakeover[id] then
-          local entry = type(data) == "table" and data[id]
-          local unregistered = type(data) == "table" and entry == nil
-          c.beforeTakeover[id] = takeover.pickup(id, try(isOwn, id), entry, vehicle, unregistered)
+        local entry = type(data) == "table" and data[id]
+        local unregistered = type(data) == "table" and entry == nil
+        local sample = takeover.pickup(id, try(isOwn, id), entry, vehicle, unregistered)
+        for key, value in pairs(c.beforeTakeover[id] or {}) do
+          if sample[key] == nil then sample[key] = value end
         end
+        c.beforeTakeover[id] = sample
       end
     end
   end
