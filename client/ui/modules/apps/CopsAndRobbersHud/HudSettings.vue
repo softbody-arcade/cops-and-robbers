@@ -57,7 +57,7 @@ import { BngButton, BngColorPicker, BngSwitch, ACCENTS } from "@/common/componen
 import { vBngTextInput } from "@/common/directives"
 import CnrCard from "../../copsAndRobbers/CnrCard.vue"
 import { hexToHsl, hslToHex } from "../../copsAndRobbers/format.js"
-import { holds } from "../CopsAndRobbersPanel/settings.js"
+import { holds } from "../../copsAndRobbers/conditions.js"
 
 const HEX = /^#?[0-9a-fA-F]{6}$/
 

@@ -1,5 +1,8 @@
 import { ref } from "vue"
 import { formatTime } from "../../copsAndRobbers/format.js"
+import { holds } from "../../copsAndRobbers/conditions.js"
+
+export { holds }
 
 export const MODE_ITEM = { key: "carMode", label: "Car mode", kind: "mode" }
 
@@ -31,17 +34,6 @@ export function shown(item, v) {
   if (item.offAtZero && n === 0) return "off"
   if (item.duration) return n % 60 === 0 ? `${n / 60} min` : formatTime(n)
   return `${n} ${item.unit || ""}`.trim()
-}
-
-export function holds(cond, valueOf) {
-  if (!cond) return true
-  if (cond.any) return Array.isArray(cond.any) && cond.any.some(alternative => holds(alternative, valueOf))
-
-  const value = valueOf(cond.key)
-  if (value == null) return false
-  if (cond.is != null) return value === cond.is
-  if (cond.oneOf) return Array.isArray(cond.oneOf) && cond.oneOf.some(option => value === option)
-  return typeof value === "number" && value > cond.above
 }
 
 export function liveItem(item, valueOf) {
