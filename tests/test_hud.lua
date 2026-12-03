@@ -35,6 +35,11 @@ test("spectate carries the runner apart from the watched name", function()
   assertEq(spectate.runner.name, "Bob")
 end)
 
+test("spectate shows the runner only once the chase runs", function()
+  local info = { spectate = { name = "Alice" }, runnerName = "Bob" }
+  assertEq(hud.payload(hud.new(), 10, info).spectate.runner, nil)
+end)
+
 test("an empty runner name is hidden", function()
   local info = { active = true, role = "cop", chaseStart = 0, runnerName = "" }
   assertEq(hud.payload(hud.new(), 10, info).status.runner, nil)

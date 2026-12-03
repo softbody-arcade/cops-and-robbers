@@ -213,8 +213,8 @@ end
 
 local function spectateBlock(info, now)
   local block = { name = knownName(info.spectate.name) or "free camera", sitOut = info.sitOut == true, apps = appsOpen(info) }
-  block.runner = M.runnerLabel(info.runnerName)
   if info.chaseStart then
+    block.runner = M.runnerLabel(info.runnerName)
     block.time = M.formatTime(now - info.chaseStart)
     block.limit = limitText(info)
     block.forecast = forecastItem(info.forecast)
