@@ -346,7 +346,7 @@ return function(h)
         if (expanded !== params.more) { toggle.click(); return }
         const vehicleTraffic = setting("Traffic")
         return {
-          order: entries.map(el => el.matches(".p-sec:not(.more)") ? "[" + text(el) + "]" : text(el.querySelector(".set-name") || el)),
+          order: entries.map(el => el.matches(".p-sec:not(.more)") ? "[" + text(el) + "]" : text(el.querySelector(".set-name") || el.querySelector(".p-grow") || el)),
           traffic: text(vehicleTraffic?.querySelector(".set-value")),
           help: vehicleTraffic ? rowTexts(vehicleTraffic, ".set-help") : [],
         }
@@ -354,7 +354,16 @@ return function(h)
     end, function(ctx)
       local current = read(ctx.t)
       local p = ctx.state.panel
-      if not current or not same(current.order, settingsOrder(p.settings, more)) then return end
+      if not current then return end
+      local expected = settingsOrder(p.settings, more)
+      if not same(current.order, expected) then
+        local seen = table.concat(current.order, " | ")
+        if ctx.state.lastMismatch ~= seen then
+          ctx.state.lastMismatch = seen
+          log("W", "cnr74", name .. " saw: " .. seen .. " || expected: " .. table.concat(expected, " | "))
+        end
+        return
+      end
       if extra and (current.traffic ~= "3 for the runner" or not p.trafficNote or current.help[2] ~= p.trafficNote) then return end
       return extra and (current.traffic .. " / " .. p.trafficNote) or table.concat(current.order, " / ")
     end)
