@@ -6284,6 +6284,7 @@ test("an unknown sighting value in the settings file reads as place", function()
   env.fire("cnr_mode", { version = CNR_VERSION })
   env.tick(0.2)
   assertEq(env.hud().settings.sighting, "place")
+  assertEq(arcade.prefs.values().sighting, "place")
 end)
 
 test("place names come back on a second visit to the same map", function()

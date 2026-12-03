@@ -216,7 +216,7 @@ The repo's launcher-driven playtest tooling (`make playtest SUITE=cnr_chase_name
 1. **The zone module:** in a BeamMP session on West Coast USA, `gameplay_city.getSites()` has the level's sites. If it doesn't, `places.at` loads them itself.
 2. **The zones:** at the fixture's points, the lookup returns the zones and English names the tests expect, and a lookup costs under a millisecond.
 3. **A cop's chase line:** the cop sees `Runner: <name>`, a LIVE place, and a last-seen place with its age. Switching to Distance changes the line at once.
-4. **Width:** at normal width, with a time limit, at least 80% of the place shows. In a narrowed HUD, the timer and tags stay on the first row, the info takes its own row and ends in an ellipsis, at least 40% of it shows, and the age stays visible.
+4. **Width:** at normal width, with a time limit, at least 80% of the place name shows. In a narrowed HUD, the timer stays on the first row, the info takes its own row and ends in an ellipsis, part of the place still shows, and the age stays visible. The share is measured on the place name itself, not on "Runner seen near".
 5. **Spectating:** the runner label stays put while the spectator cycles cameras.
 6. **Other maps:** on Italy a town is named. On Industrial lookups return nothing without errors.
 

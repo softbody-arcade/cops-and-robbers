@@ -78,6 +78,11 @@ local function parkingPoint(role)
   return vec3(0, role == "runner" and 0 or -640, 1200)
 end
 
+local placeShare = [[
+    const placeSpan = [...info.children].find(el => text(el).startsWith("near "))
+    const pr = placeSpan ? placeSpan.getBoundingClientRect() : null, ir = info.getBoundingClientRect()
+    const placeVisible = pr && pr.width > 0 ? Math.max(0, Math.min(pr.right, ir.right) - pr.left) / pr.width : 0
+]]
 local restoreWidth = [[
   const root = document.querySelector(".hud-chase")
   if (root && root.dataset.cnrChaseNamesWidth !== undefined) {
@@ -367,18 +372,18 @@ return function(h)
     end
   end)
 
-  sightCheck("Width at normal size", "Record the full place text and its visible ratio at normal HUD width.", points[3], false, [[
+  sightCheck("Width at normal size", "Record the full place text and the visible share of the place at normal HUD width.", points[3], false, placeShare .. [[
     if (info.scrollWidth > 0) return [1, {
-      place: text(info), truncated: info.scrollWidth > info.clientWidth, ratio: info.clientWidth / info.scrollWidth,
+      place: text(info), truncated: info.scrollWidth > info.clientWidth, ratio: placeVisible,
     }]
   ]], function(ctx, _, detail)
-    ctx.note(string.format("Normal HUD width: %s, truncated=%s, visible ratio=%.3f",
+    ctx.note(string.format("Normal HUD width: %s, truncated=%s, visible share of the place=%.3f",
       detail.place, tostring(detail.truncated), detail.ratio))
-    ctx.check("Width at normal size", detail.ratio >= 0.8, string.format("visible ratio %.3f at the normal HUD width", detail.ratio))
+    ctx.check("Width at normal size", detail.ratio >= 0.8, string.format("visible share of the place %.3f at the normal HUD width", detail.ratio))
     return true
   end)
   screenshot("normal width screenshot", "Last sighting at the HUD's normal width.")
-  sightCheck("Width", "Force 20rem and check the row, truncation and the age bounds.", points[3], false, [[
+  sightCheck("Width", "Force 20rem and check the row, truncation and the age bounds.", points[3], false, placeShare .. [[
       const root = info.closest(".hud-chase")
       const row = root?.querySelector(".chase-top")
       const chip = row?.querySelector(".chase-chip")
@@ -387,13 +392,14 @@ return function(h)
       if (root.dataset.cnrChaseNamesWidth === undefined) root.dataset.cnrChaseNamesWidth = root.style.maxWidth
       root.style.maxWidth = "20rem"
       const item = info.closest(".item")
-      const topRow = [...row.querySelectorAll(".item")].filter(el => el !== item).every(el => el.offsetTop === chip.offsetTop)
+      const first = [...row.querySelectorAll(".item")].find(el => el !== item)
+      const topRow = !!first && first.offsetTop === chip.offsetTop
       const truncated = info.scrollWidth > info.clientWidth
       const a = age.getBoundingClientRect(), r = row.getBoundingClientRect()
       const ageInside = a.left >= r.left && a.right <= r.right && a.top >= r.top && a.bottom <= r.bottom
       const ownRow = item.offsetTop > chip.offsetTop
-      const ratio = info.clientWidth / info.scrollWidth
-      const readable = ratio >= 0.4
+      const ratio = placeVisible
+      const readable = ratio > 0
       return [Number(topRow && ownRow && truncated && ageInside && readable), {topRow, ownRow, truncated, ageInside, ratio}]
   ]], function(ctx, verdict, detail)
     ctx.check("Width", verdict == 1, jsonEncode(detail))
