@@ -2,40 +2,7 @@ local store = require("arcade.store")
 
 local M = {}
 
-M.GLOBAL = {
-  DEFAULTS = {
-    includeModVehicles = false,
-    excludedModels = {},
-    autoNextRound = false,
-    autoNextDelaySeconds = 15,
-    timeOfDay = "random",
-    nightChancePercent = 25,
-    dayLength = "moderate",
-    weather = "random",
-    badWeatherChancePercent = 25,
-    weatherDriving = true,
-    weatherChanges = true,
-    weatherChangeMinMinutes = 3,
-    weatherChangeMaxMinutes = 8,
-    lightningMinSeconds = 5,
-    lightningMaxSeconds = 20,
-    trafficPerPlayer = 0,
-  },
-  CHOICES = {
-    timeOfDay = { sunrise = true, morning = true, noon = true, afternoon = true, sunset = true, night = true, random = true },
-    weather = { clear = true, cloudy = true, rain = true, storm = true, fog = true, snow = true, thunderstorm = true, random = true },
-    dayLength = { off = true, fast = true, moderate = true, slow = true, realtime = true },
-  },
-  TIMING_RANGES = {
-    weatherChangeMinMinutes = "weatherChangeMaxMinutes",
-    lightningMinSeconds = "lightningMaxSeconds",
-  },
-  POSITIVE = {},
-  MAXIMA = { nightChancePercent = 100, badWeatherChancePercent = 100, trafficPerPlayer = 20 },
-  WHOLE = { trafficPerPlayer = true },
-  RETIRED_KEYS = { clockSpeed = true },
-  RETIRED_VALUES = { timeOfDay = "map", weather = "map" },
-}
+M.GLOBAL = require("arcade.settingsGlobal")
 
 local function copyList(t)
   local c = {}
@@ -76,6 +43,52 @@ local function validValue(key, v, decl)
   return kind == "boolean" or kind == "string"
 end
 
+local function assertDisplayKey(key, decl)
+  assert(decl.DEFAULTS[key] ~= nil, "Unknown display setting " .. key)
+end
+
+local function assertCondition(condition, decl)
+  if not condition then return end
+  if condition.any then
+    for _, alternative in ipairs(condition.any) do assertCondition(alternative, decl) end
+  else
+    assertDisplayKey(condition.key, decl)
+  end
+end
+
+local function assertEntryConditions(entry, decl)
+  assertCondition(entry.when, decl)
+  if entry.vary then assertCondition(entry.vary.when, decl) end
+end
+
+local function assertDisplay(declaration, combined)
+  for key, entry in pairs(declaration.SHOW or {}) do
+    assertDisplayKey(key, combined)
+    assertEntryConditions(entry, combined)
+    if entry.options then
+      local choices, displayed = combined.CHOICES[key] or {}, {}
+      for _, option in ipairs(entry.options) do
+        assert(choices[option[1]], "Choices differ for " .. key)
+        displayed[option[1]] = true
+      end
+      for choice in pairs(choices) do
+        assert(displayed[choice], "Choices differ for " .. key)
+      end
+    end
+  end
+  for key, extra in pairs(declaration.SHOW_EXTRA or {}) do
+    assertDisplayKey(key, combined)
+    for field in pairs(extra) do
+      assert(field == "help" or field == "vary" or field == "note", "Invalid display extra " .. field .. " for " .. key)
+    end
+    assertEntryConditions(extra, combined)
+  end
+  for key in pairs(declaration.OWN_CONTROLS or {}) do assertDisplayKey(key, combined) end
+  for _, group in ipairs(declaration.LAYOUT or {}) do
+    for _, key in ipairs(group.keys) do assertDisplayKey(key, combined) end
+  end
+end
+
 function M.combine(global, game)
   local decl = {}
   for _, field in ipairs({ "DEFAULTS", "CHOICES", "POSITIVE", "MAXIMA", "WHOLE", "RANGES", "TIMING_RANGES", "RETIRED_KEYS", "RETIRED_VALUES" }) do
@@ -107,6 +120,8 @@ function M.combine(global, game)
       assert(max >= min, maxKey .. " default is below " .. minKey)
     end
   end
+  assertDisplay(global, decl)
+  assertDisplay(game, decl)
   return decl
 end
 

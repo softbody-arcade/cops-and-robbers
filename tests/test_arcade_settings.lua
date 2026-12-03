@@ -71,6 +71,82 @@ test("global and game declarations preserve the server defaults", function()
   sameValues(settings.GLOBAL.DEFAULTS, expected)
 end)
 
+test("global and game declarations preserve the server choices", function()
+  sameValues(decl.CHOICES, {
+    timeOfDay = { sunrise = true, morning = true, noon = true, afternoon = true, sunset = true, night = true, random = true },
+    weather = { clear = true, cloudy = true, rain = true, storm = true, fog = true, snow = true, thunderstorm = true, random = true },
+    dayLength = { off = true, fast = true, moderate = true, slow = true, realtime = true },
+    carMode = { random = true, evolving = true },
+  })
+end)
+
+local function rejectsDisplay(game, message)
+  local ok, err = pcall(settings.combine, settings.GLOBAL, game)
+  assertEq(ok, false, message)
+  assert(err:find(message, 1, true), err)
+end
+
+test("display tables name declared settings", function()
+  rejectsDisplay({ SHOW = { unknown = { label = "Unknown" } } }, "Unknown display setting unknown")
+  rejectsDisplay({ SHOW_EXTRA = { unknown = { help = "Unknown" } } }, "Unknown display setting unknown")
+  rejectsDisplay({ LAYOUT = { { title = "Round", keys = { "unknown" } } } }, "Unknown display setting unknown")
+  rejectsDisplay({ OWN_CONTROLS = { unknown = "round" } }, "Unknown display setting unknown")
+end)
+
+test("display conditions name declared settings even inside nested alternatives", function()
+  local condition = { any = { { key = "autoNextRound", is = true }, { any = { { key = "unknown", is = true } } } } }
+  rejectsDisplay({ SHOW = { autoNextDelaySeconds = { when = condition } } }, "Unknown display setting unknown")
+  rejectsDisplay({ SHOW = { autoNextDelaySeconds = { vary = { when = condition } } } }, "Unknown display setting unknown")
+  rejectsDisplay({ SHOW_EXTRA = { trafficPerPlayer = { vary = { when = condition } } } }, "Unknown display setting unknown")
+end)
+
+test("display options have the same values as server choices", function()
+  local function checkOptions(options)
+    rejectsDisplay({
+      DEFAULTS = { track = "short" },
+      CHOICES = { track = { short = true, long = true } },
+      SHOW = { track = { options = options } },
+    }, "Choices differ for track")
+  end
+  checkOptions({ { "short", "Short" } })
+  checkOptions({ { "short", "Short" }, { "long", "Long" }, { "extra", "Extra" } })
+end)
+
+test("display extras allow wording and notes only", function()
+  rejectsDisplay({ SHOW_EXTRA = { trafficPerPlayer = { label = "Traffic" } } }, "Invalid display extra label for trafficPerPlayer")
+  local combined = settings.combine(settings.GLOBAL, { SHOW_EXTRA = { trafficPerPlayer = { note = "statusMessage" } } })
+  assertEq(combined.DEFAULTS.trafficPerPlayer, 0)
+end)
+
+test("panel range endpoints are accepted when companion settings allow them", function()
+  local fixture = assert(io.open("tests/fixtures/panel_settings_2_19.json", "r"))
+  local groups = decodeJson(fixture:read("*a")).groups
+  fixture:close()
+  local companions = {
+    copSpawnMinMeters = { copSpawnMaxMeters = 150 },
+    copSpawnMaxMeters = { copSpawnMinMeters = 0 },
+    weatherChangeMinMinutes = { weatherChangeMaxMinutes = 8 },
+    weatherChangeMaxMinutes = { weatherChangeMinMinutes = 1 },
+    lightningMinSeconds = { lightningMaxSeconds = 20 },
+    lightningMaxSeconds = { lightningMinSeconds = 1 },
+  }
+  for _, group in ipairs(groups) do
+    for _, item in ipairs(group.items) do
+      for _, endpoint in ipairs({ "min", "max" }) do
+        if type(item[endpoint]) == "number" then
+          local updated, err = settings.setValue(companions[item.key] or {}, item.key, tostring(item[endpoint]), decl)
+          assert(updated, err)
+        end
+      end
+    end
+  end
+  local rejected, err = settings.setValue({ copSpawnMinMeters = 50 }, "copSpawnMaxMeters", "0", decl)
+  assertEq(rejected, nil)
+  assertEq(err, "Invalid value for copSpawnMaxMeters: 0")
+  local accepted = assert(settings.setValue({ copSpawnMinMeters = 0 }, "copSpawnMaxMeters", "0", decl))
+  assertEq(accepted.copSpawnMaxMeters, 0)
+end)
+
 test("duplicate declarations fail even when the shared default is false", function()
   local ok = pcall(settings.combine, settings.GLOBAL, { DEFAULTS = { autoNextRound = true } })
   assertEq(ok, false)

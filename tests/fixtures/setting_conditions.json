@@ -10,6 +10,21 @@
     "expect": false
   },
   {
+    "cond": { "key": "timeOfDay", "is": "random" },
+    "values": { "timeOfDay": "random" },
+    "expect": true
+  },
+  {
+    "cond": { "key": "helicopter", "is": true },
+    "values": { "helicopter": 1 },
+    "expect": false
+  },
+  {
+    "cond": { "key": "helicopter", "is": true },
+    "values": {},
+    "expect": false
+  },
+  {
     "cond": { "key": "weather", "oneOf": ["thunderstorm", "random"] },
     "values": { "weather": "thunderstorm" },
     "expect": true
