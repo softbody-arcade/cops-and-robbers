@@ -146,7 +146,7 @@ local function installExtensions(env)
     order[#order + 1] = name
     if instance.onExtensionLoaded then
       env.loadHookCalls[name] = (env.loadHookCalls[name] or 0) + 1
-      instance.onExtensionLoaded()
+      if instance.onExtensionLoaded() == false then api.unload(name) end
     end
   end
   function api.unload(name)

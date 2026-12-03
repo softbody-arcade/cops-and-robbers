@@ -1896,6 +1896,350 @@ test("colour from the UI is saved and confirmed", function()
   env.cleanup()
 end)
 
+local mixedColors = '{"":"#123","Reinder":"#abc","old:name:Bob":"#def","name:Reinder":"#112233","beammp:73":"#445566","name:Guest":"#778899"}'
+local function bootWithColors()
+  return boot({ files = { ["data/colors.json"] = mixedColors } })
+end
+
+local function assertSavedColors(bytes, target)
+  local expected = { ["name:Reinder"] = target, ["beammp:73"] = "#445566", ["name:Guest"] = "#778899" }
+  assertEq(encode(decodeJson(bytes), true), encode(expected, true))
+end
+
+for _, change in ipairs({ { action = "set", hex = "#f80", saved = "#ff8800" }, { action = "clear" } }) do
+  test("a colour " .. change.action .. " prunes legacy names and keeps offline identities", function()
+    local env = bootWithColors()
+    local path = env.dir .. "data/colors.json"
+    env.call("onPlayerJoin", 1)
+    local loaded, original = decodeJson(sentTo(env, "cnr_myColor", 1)), readFileAt(path)
+    env.call("cnr_color", 1, encode({ hex = change.hex }))
+    local mine, saved = decodeJson(sentTo(env, "cnr_myColor", 1)), readFileAt(path)
+    env.cleanup()
+    assertEq(loaded.hex, "#112233")
+    assertEq(original, mixedColors)
+    assertEq(mine.hex, change.saved)
+    assertEq(mine.error, nil)
+    assertSavedColors(saved, change.saved)
+  end)
+end
+
+test("a failed colour replacement keeps the mixed file and prunes it on retry", function()
+  local env = bootWithColors()
+  local path = env.dir .. "data/colors.json"
+  local move = env.stationHost.moveExclusive
+  env.stationHost.moveExclusive = function() return nil, "move denied" end
+  env.call("cnr_color", 1, '{"hex":"#f80"}')
+  env.stationHost.moveExclusive = move
+  local first, original = decodeJson(sentTo(env, "cnr_myColor", 1)), readFileAt(path)
+  env.call("cnr_color", 1, '{"hex":"#f80"}')
+  local retry, saved = decodeJson(sentTo(env, "cnr_myColor", 1)), readFileAt(path)
+  env.cleanup()
+  assertEq(original, mixedColors)
+  assertEq(first.error, "Could not save colors.json")
+  assertEq(first.hex, "#112233")
+  assertEq(retry.error, nil)
+  assertEq(retry.hex, "#ff8800")
+  assertSavedColors(saved, "#ff8800")
+end)
+
+local cleanupSuffixes = { ".station-save-original" }
+if package.config:sub(1, 1) ~= "\\" then
+  cleanupSuffixes = { ".station-save-publish/stations", ".station-save-publish", ".station-save-original", ".station-save" }
+end
+for _, suffix in ipairs(cleanupSuffixes) do
+  test("a verified colour save is acknowledged when cleanup fails at " .. suffix, function()
+    local env = bootWithColors()
+    local path = env.dir .. "data/colors.json"
+    local remove = os.remove
+    os.remove = function(file)
+      if file == path .. suffix then
+        if suffix == ".station-save-publish" then error("cleanup denied") end
+        return nil, "cleanup denied"
+      end
+      return remove(file)
+    end
+    local ok, err = pcall(env.call, "cnr_color", 1, '{"hex":"#f80"}')
+    os.remove = remove
+    assert(ok, err)
+    local mine, saved = decodeJson(sentTo(env, "cnr_myColor", 1)), readFileAt(path)
+    local warned = env.logHas("cleanup denied") and env.logHas("pending file save")
+    env.call("cnr_color", 1, '{}')
+    local blocked = decodeJson(sentTo(env, "cnr_myColor", 1))
+    env.cleanup()
+    assertEq(mine.error, nil)
+    assertEq(mine.hex, "#ff8800")
+    assertSavedColors(saved, "#ff8800")
+    assertEq(warned, true)
+    assertEq(blocked.error, "Could not save colors.json")
+    assertEq(blocked.hex, "#ff8800")
+  end)
+end
+
+if package.config:sub(1, 1) ~= "\\" then
+  for _, fault in ipairs({ "host edit", "host edit and cleanup failure", "read failure", "read exception" }) do
+    test("final colour verification preserves the original on " .. fault, function()
+      local env = bootWithColors()
+      local path = env.dir .. "data/colors.json"
+      local held = path .. ".station-save-original"
+      local store = require("arcade.store")
+      local copy, read, remove = env.stationHost.copyExclusive, store.read, os.remove
+      local writer = assert(io.open(path, "ab"))
+      local edit = fault:find("host edit", 1, true) and "\nconcurrent edit\0\r\n" or ""
+      local publishing = false
+      env.stationHost.copyExclusive = function(from, to, modeSource)
+        if to == path then
+          publishing = true
+          assert(writer:write(edit))
+          assert(writer:flush())
+        end
+        return copy(from, to, modeSource)
+      end
+      store.read = function(file)
+        if publishing and file == held then
+          if fault == "read failure" then return nil, "held read denied" end
+          if fault == "read exception" then error("held read denied") end
+        end
+        return read(file)
+      end
+      os.remove = function(file)
+        if fault == "host edit and cleanup failure" and file == path .. ".station-save-publish" then
+          return nil, "cleanup denied"
+        end
+        return remove(file)
+      end
+      local ok, err = pcall(env.call, "cnr_color", 1, '{"hex":"#f80"}')
+      store.read, os.remove = read, remove
+      assert(writer:close())
+      assert(ok, err)
+      local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+      local primary, original = readFileAt(path), readFileAt(held)
+      local staged = readFileAt(path .. ".station-save")
+      local pending = store.pendingConditional(path)
+      local warned = env.logHas("pending file save")
+      env.cleanup()
+      assertSavedColors(primary, "#ff8800")
+      assertEq(mine.error, "Could not save colors.json")
+      assertEq(mine.hex, "#112233")
+      assertEq(original, mixedColors .. edit)
+      assertEq(staged, primary)
+      assert(pending)
+      assert(warned)
+    end)
+  end
+
+  test("an unconfirmed colour publication keeps the live colour and recovery files", function()
+    local env = bootWithColors()
+    local path = env.dir .. "data/colors.json"
+    local copy = env.stationHost.copyExclusive
+    env.stationHost.copyExclusive = function(from, to, modeSource)
+      if to ~= path then return copy(from, to, modeSource) end
+      local partial = assert(io.open(to, "wb"))
+      assert(partial:write("{"))
+      assert(partial:close())
+      return nil, "incomplete copy", true
+    end
+    env.call("cnr_color", 1, '{"hex":"#f80"}')
+    local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+    local primary, original = readFileAt(path), readFileAt(path .. ".station-save-original")
+    local warned = env.logHas("pending file save")
+    env.cleanup()
+    assertEq(mine.error, "Could not save colors.json")
+    assertEq(mine.hex, "#112233")
+    assertEq(primary, "{")
+    assertEq(original, mixedColors)
+    assertEq(warned, true)
+  end)
+end
+
+if package.config:sub(1,1) ~= string.char(92) then
+  for _, existing in ipairs({false,true}) do
+    for _, interrupted in ipairs({false,true}) do
+      test("a moved " .. (existing and "replacement" or "first") .. " colour file retains staging when helper interruption is " .. tostring(interrupted), function()
+        local env = existing and bootWithColors() or boot()
+        local path = env.dir .. "data/colors.json"
+        local copy = env.stationHost.copyExclusive
+        env.stationHost.copyExclusive = function(from,to,modeSource)
+          local ok, err, partial = copy(from,to,modeSource)
+          if ok and to == path then
+            assert(os.rename(path,path .. ".host-moved"))
+            if interrupted then return nil, "helper exited 137", false end
+          end
+          return ok, err, partial
+        end
+        env.call("cnr_color",1,'{"hex":"#f80"}')
+        local mine = decodeJson(sentTo(env,"cnr_myColor",1))
+        local staged = readFileAt(path .. ".station-save")
+        local held = readFileAt(path .. ".station-save-original")
+        local moved = readFileAt(path .. ".host-moved")
+        env.stationHost.copyExclusive = copy
+        env.call("cnr_color",1,'{"hex":"#abc"}')
+        local retry = decodeJson(sentTo(env,"cnr_myColor",1))
+        local primary = readFileAt(path)
+        env.cleanup()
+        assertEq(mine.error,"Could not save colors.json")
+        assertEq(held,nil)
+        if existing then assertEq(mine.hex, "#112233") end
+        assertEq(staged,moved)
+        assertEq(decodeJson(staged)["name:Reinder"],"#ff8800")
+        assertEq(retry.error,"Could not save colors.json")
+        assertEq(primary,existing and mixedColors or nil)
+      end)
+    end
+  end
+end
+
+local function mockWindowsStationFile(command, mode)
+  assert(command:find("StationFile", 1, true) and mode == "w")
+  local input = ""
+  return {
+    write = function(_, ...)
+      input = input .. table.concat({ ... })
+      return true
+    end,
+    close = function()
+      local dest, hex = input:match("^[^\n]+\n[^\n]*\n([^\n]+)\n(%x+)\n$")
+      if readFileAt(dest) ~= nil then return nil, "destination exists" end
+      local file = assert(io.open(dest, "wb"))
+      assert(file:write((hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end))))
+      return file:close()
+    end,
+  }
+end
+
+for _, case in ipairs({
+  { name = "clean save", confirmed = true },
+  { name = "cleanup failure", confirmed = true, denyCleanup = true },
+  { name = "staged edit before rename and cleanup failure", edit = "host edit\0\r\n", denyCleanup = true },
+  { name = "unreadable primary after rename", readFailure = true },
+  { name = "primary read exception after rename", readException = true },
+}) do
+  test("Windows colour publication handles " .. case.name, function()
+    local env = bootWithColors()
+    local path = env.dir .. "data/colors.json"
+    local staged, held = path .. ".station-save", path .. ".station-save-original"
+    local store = require("arcade.store")
+    local config, popen, rename, remove, read = package.config, io.popen, os.rename, os.remove, store.read
+    local renamed = false
+    package.config, io.popen = "\\" .. config:sub(2), mockWindowsStationFile
+    os.rename = function(from, to)
+      if from ~= staged or to ~= path then return rename(from, to) end
+      if case.edit then
+        local file = assert(io.open(staged, "wb"))
+        assert(file:write(case.edit))
+        assert(file:close())
+      end
+      renamed = assert(rename(from, to))
+      return renamed
+    end
+    store.read = function(file)
+      if renamed and file == path then
+        if case.readFailure then return nil, "primary read denied" end
+        if case.readException then error("primary read denied") end
+      end
+      return read(file)
+    end
+    os.remove = function(file)
+      if file == held and case.denyCleanup then return nil, "cleanup denied" end
+      return remove(file)
+    end
+    local ok, err = pcall(env.call, "cnr_color", 1, '{"hex":"#f80"}')
+    package.config, io.popen, os.rename, os.remove, store.read = config, popen, rename, remove, read
+    assert(ok, err)
+    local mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+    local primary, original = readFileAt(path), readFileAt(held)
+    local pending = store.pendingConditional(path) ~= nil
+    local warned = env.logHas("inspect " .. path .. " and the displaced original at " .. held)
+    env.cleanup()
+    if case.edit then assertEq(primary, case.edit) else assertSavedColors(primary, "#ff8800") end
+    if case.confirmed then
+      assertEq(mine.error, nil)
+      assertEq(mine.hex, "#ff8800")
+    else
+      assertEq(mine.error, "Could not save colors.json")
+      assertEq(mine.hex, "#112233")
+    end
+    local needsRecovery = not case.confirmed or case.denyCleanup == true
+    assertEq(original, needsRecovery and mixedColors or nil)
+    assertEq(pending, needsRecovery)
+    assertEq(warned, needsRecovery)
+  end)
+end
+
+for _, fault in ipairs({ "changed bytes", "read failure", "removed before readback", "occupied before publication", "none" }) do
+  test("Windows first colour save protects publication on " .. fault, function()
+    local env = boot()
+    local path = env.dir .. "data/colors.json"
+    local store = require("arcade.store")
+    local config, popen, rename, read = package.config, io.popen, os.rename, store.read
+    local published, occupiedReads = false, 0
+    local function afterPublish()
+      published = true
+      if fault == "removed before readback" then
+        assert(os.rename(path, path .. ".host-moved"))
+      elseif fault == "changed bytes" then
+        local file = assert(io.open(path, "wb"))
+        assert(file:write('{"host":"edit"}'))
+        assert(file:close())
+      end
+    end
+    package.config = string.char(92) .. config:sub(2)
+    local calls = 0
+    io.popen = function(command, mode)
+      local pipe = mockWindowsStationFile(command, mode)
+      local close = pipe.close
+      pipe.close = function()
+        calls = calls + 1
+        if calls == 2 and fault == "occupied before publication" then
+          local file = assert(io.open(path, "wb"))
+          assert(file:write("host data"))
+          assert(file:close())
+        end
+        local ok = close()
+        if ok and read(path) then afterPublish() end
+        return ok
+      end
+      return pipe
+    end
+    os.rename = function(from, to)
+      local ok, err, code = rename(from, to)
+      if ok and from ~= to and to == path then afterPublish() end
+      return ok, err, code
+    end
+    store.read = function(file)
+      if calls == 2 and file == path and fault == "occupied before publication" then occupiedReads = occupiedReads + 1 end
+      if published and file == path and fault == "read failure" then return nil, "read denied" end
+      return read(file)
+    end
+    local mine, pending, first, second, final
+    local ok, err = pcall(function()
+      env.call("cnr_color", 1, '{"hex":"#f80"}')
+      mine = decodeJson(sentTo(env, "cnr_myColor", 1))
+      assertEq(occupiedReads, 0)
+      pending = store.pendingConditional(path)
+      first = readFileAt(path)
+      env.call("cnr_color", 1, '{"hex":"#abc"}')
+      second = decodeJson(sentTo(env, "cnr_myColor", 1))
+      final = readFileAt(path)
+    end)
+    package.config, io.popen, os.rename, store.read = config, popen, rename, read
+    assert(ok, err)
+    assertEq(published, fault ~= "occupied before publication")
+    if fault == "occupied before publication" then assertEq(final, "host data") end
+    if fault ~= "none" then assertEq(decodeJson(readFileAt(path .. ".station-save"))["name:Reinder"], "#ff8800") end
+    env.cleanup()
+    if fault == "none" then
+      assertEq(pending, nil)
+      assertEq(mine.hex, "#ff8800")
+      assertEq(second.hex, "#aabbcc")
+    else
+      assertEq(mine.error, "Could not save colors.json")
+      assert(pending, "unconfirmed first save must leave recovery evidence")
+      assertEq(second.error, "Could not save colors.json")
+      assertEq(final, first)
+    end
+  end)
+end
+
 for _, broken in ipairs({ "{bad", "", '{"name:Reinder":"#abc"}\0host\255\r\n' }) do
   test("the first colour save archives and logs malformed bytes " .. string.format("%q", broken), function()
     local env = boot({ files = { ["data/colors.json"] = broken } })
@@ -2292,9 +2636,10 @@ test("a lobby change still goes out when the panel push errors", function()
     failed = failed + 1
     error("boom")
   end
-  capturingLogs(function() env.call("cnr_tick") end)
+  env.call("cnr_tick")
   MP.GetPlayers = realGet
   assertEq(failed, 1)
+  assertEq(env.logHas("panel update failed:"), true)
   assertEq(decodeJson(assert(env.lastSent("cnr_lobby")).data).online, 1)
   env.cleanup()
 end)
@@ -5567,6 +5912,71 @@ test("an AI runner replacement clears both AI and human sight of the old target"
   env.cleanup()
 end)
 
+test("Practice AI sight survives a fresh client Lua state on the same connection", function()
+  dofile("tests/client_stubs.lua")
+  local env = boot({config='{"helicopter":false}'})
+  local function freshClientReports()
+    env.sent = {}
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, PICK)
+    assertEq(sentTo(env, "cnr_setupAI", 1), nil)
+    local serverFS = FS
+    local client = bootClient()
+    client.fire("cnr_roundSetup", decodeJson(sentTo(env, "cnr_roundSetup", 1)))
+    client.tick(1)
+    local placed = assert(client.lastSent("cnr_myVehicle"))
+    placeAI(env, placed.vid, 0)
+    env.positions[1] = 0
+    env.call("cnr_myVehicle", 1, encode(placed))
+    client.fire("cnr_setupAI", decodeJson(sentTo(env, "cnr_setupAI", 1)))
+    client.tick(1)
+    env.go()
+    client.veh.pos = vec3(0, 30, 0)
+    for _, car in ipairs(client.spawned) do car.veh.pos = vec3(0, 0, 0) end
+    client.fire("cnr_release", {})
+    client.tick(0.25)
+    FS = serverFS
+    local registration = assert(client.lastSent("cnr_aiVehicles"))
+    local observation = assert(client.lastSent("cnr_sight"))
+    assertEq(observation.seen, true)
+    for _, car in ipairs(registration.ai) do placeAI(env, car.vid, 300) end
+    advanceSight(env, 41)
+    env.sent = {}
+    return registration, observation
+  end
+  local function sendReports(registration, observation)
+    env.call("cnr_aiVehicles", 1, encode(registration))
+    env.call("cnr_sight", 1, encode(observation))
+    advanceSight(env)
+    return runnerSpotted(env)
+  end
+  local oldCars, oldSight = freshClientReports()
+  assertEq(sendReports(oldCars, oldSight), true, "first Practice")
+  env.panel(1, "end")
+  local newCars, newSight = freshClientReports()
+  assertEq(sendReports(oldCars, oldSight), nil, "delayed previous Practice")
+  assertEq(sendReports(newCars, newSight), true, "Practice after Lua reload")
+  env.cleanup()
+end)
+
+test("a Practice reroll sends the latest accepted AI instance when placement finishes", function()
+  local env = boot()
+  env.panel(1, "test runner")
+  env.call("cnr_vehiclePicked", 1, PICK)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  placeAI(env, 2, 300)
+  registerAI(env, -10, 2, 7)
+  env.panel(1, "reroll")
+  env.sent = {}
+  env.call("cnr_vehiclePicked", 1, PICK)
+  assertEq(sentTo(env, "cnr_setupAI", 1), nil)
+  placeAI(env, 3, 300)
+  registerAI(env, -11, 3, 8)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  assertEq(decodeJson(sentTo(env, "cnr_setupAI", 1)).instanceFloor, 8)
+  env.cleanup()
+end)
+
 test("Practice rejects old registrations across rounds and starts a new serial sequence on reconnect", function()
   local env = boot({config='{"helicopter":false}'})
   setupPracticeSight(env, "runner")
@@ -5590,6 +6000,7 @@ test("Practice rejects old registrations across rounds and starts a new serial s
   env.call("onPlayerDisconnect", 1)
   env.call("onPlayerJoin", 1)
   setupPracticeSight(env, "runner")
+  assertEq(decodeJson(sentTo(env, "cnr_setupAI", 1)).instanceFloor, nil)
   env.sent = {}
   registerAI(env, -10, 2, 1)
   advanceSight(env, 41)

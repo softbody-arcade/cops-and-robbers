@@ -68,6 +68,8 @@ M.apps = {
 }
 local lightningState = lightning.new()
 local registeredEvents = {}
+local startupRefused = false
+local pendingSkyMission
 
 function conditions.apply(p, prep)
   if sky.apply(p, prep) then lightning.clear(lightningState) end
@@ -105,6 +107,10 @@ function conditions.reset()
   if not (sky.busy() or lightningState.seed) then return end
   protectedCleanup(conditions.clearLightning)
   protectedCleanup(conditions.restore, true)
+end
+
+function conditions.retryRestore()
+  if pendingSkyMission and scenetree and pendingSkyMission == scenetree.MissionGroup then conditions.reset() end
 end
 
 local function castUp(pos, range)
@@ -208,7 +214,10 @@ local function unloadGame(stale)
 end
 
 function M.onExtensionLoaded()
-  if extensions.isExtensionLoaded(GAME_EXTENSION) and not unloadGame(true) then return end
+  local staleGame = extensions.isExtensionLoaded(GAME_EXTENSION)
+  startupRefused = staleGame and not unloadGame(true)
+  if startupRefused then return false end
+  if not staleGame then protectedCleanup(cars.leave) end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart)
@@ -242,6 +251,7 @@ function M.onBeamMPServerLeave()
 end
 
 function M.onVehicleSpawned(id)
+  cars.vehicleSpawned(id)
   spectate.vehicleSpawned(id)
 end
 
@@ -311,15 +321,17 @@ function M.requestReset(kind)
   game.call("requestReset", kind)
 end
 
-function M.vehicleModes(data)
-  cars.vehicleModes(data)
+function M.vehicleModes(data, id, placement)
+  cars.vehicleModes(data, id, placement)
 end
 
 function M.onExtensionUnloaded()
-  unloadGame()
+  if not startupRefused then unloadGame() end
+  if sky.busy() then pendingSkyMission = scenetree and scenetree.MissionGroup end
   for _, name in ipairs(world.pending()) do
     log("E", "arcade", "could not remove scene object: " .. name)
   end
+  world.retire()
   for _, operation in ipairs(apps.pending()) do
     log("E", "arcade", "could not " .. operation.kind .. " layout: " .. operation.layout)
   end
@@ -328,6 +340,8 @@ function M.onExtensionUnloaded()
   end
   registeredEvents = {}
   protectedCleanup(clearModules, "arcade")
+  cars.preservePendingDisposables()
+  locks.preservePendingGroups()
 end
 
 return M

@@ -194,7 +194,9 @@ function M.new(ctx)
   end
 
   function game:pushRules(pid, onlyChanged)
-    local cfg = self.current.cfg
+    local current = self.current
+    local cfg = current.cfg
+    if current.test and current.practiceRequest and pid ~= current.issuerId then cfg = ctx.settings:effective() end
     local payload = rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
     local signature = panel.signature(payload)
     if onlyChanged and signature == sharedRulesSignature then return end
@@ -214,6 +216,7 @@ function M.new(ctx)
   function game:rulesChanged()
     if not self.current:isActive() then self.current.cfg = ctx.settings:effective() end
     self:pushRules()
+    if self.current.test and self.current.practiceRequest then self:pushRules(self.current.issuerId) end
   end
 
   function game:settingsChanged(keys)
@@ -272,6 +275,7 @@ function M.new(ctx)
     end
     self.pendingAISetup = nil
     self.aiSpawnsLeft = payload.aiOnly and #payload.ai or 0
+    payload.instanceFloor = self.connectionSerial[pid]
     send(pid, "cnr_setupAI", payload)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
   end
@@ -362,28 +366,29 @@ function M.new(ctx)
       elseif e.kind == "penalty" then
         local msg = string.format("%s: crash penalty %gs%s", tostring(e.name), e.seconds, e.cause == "traffic" and " (traffic)" or "")
         log(msg)
-        send(current.test and current.issuerId or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid })
+        send(e.to or -1, "cnr_notice", { msg = msg, tone = "warn", about = e.pid, practiceTick = self.crashFixtureTick })
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penalty", { seconds = e.seconds, aiId = e.pid })
+          send(e.to, "cnr_penalty", { seconds = e.seconds, aiId = e.pid, practiceTick = self.crashFixtureTick })
         else
           send(e.pid, "cnr_penalty", { seconds = e.seconds })
         end
       elseif e.kind == "penaltyEnd" then
         if round.isAI(e.pid) then
-          send(current.issuerId, "cnr_penaltyEnd", { aiId = e.pid })
+          send(e.to, "cnr_penaltyEnd", { aiId = e.pid })
         else
           send(e.pid, "cnr_penaltyEnd", {})
         end
       elseif e.kind == "release" then
-        send(e.to or -1, "cnr_release", {})
+        send(e.to or -1, "cnr_release", { practiceTick = self.crashFixtureTick })
       elseif e.kind == "state" then
         send(e.pid, "cnr_state", { resetAllowed = e.resetAllowed, resetHint = e.resetHint, catchProgress = e.catchProgress })
       elseif e.kind == "roundEnd" then
         local hasResult = not current.test and not e.to and e.reason ~= "cancelled"
         ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
-          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message,
+          reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
         }, e.to or -1, hasResult)
+        self.crashFixtureTick = nil
         self.aiSpawnsLeft = 0
         self.pendingAISetup = nil
         self.partsBaseline = {}
@@ -503,7 +508,7 @@ function M.new(ctx)
   function game:removeAICar(id)
     if id and self.aiCars[id] then
       self.aiCars[id] = nil
-      self.current:forgetVehicleSight(id)
+      self.current:vehicleChanged(id)
     end
   end
 
@@ -568,10 +573,13 @@ function M.new(ctx)
   function game:onVehicle(kind, pid, vid, decoded, facts, at)
     local current = self.current
     if kind == "replaced" then
-      current:forgetVehicleSight(pid)
+      current:vehicleChanged(pid)
     elseif kind == "delete" then
+      if not facts.confirmed and facts.activeVid == vid then current:forgetCrashSamples(pid) end
       if pid == current.issuerId then self:removeAICar(self:aiSlotForVid(vid)) end
     elseif kind == "reset" then
+      local ai = pid == current.issuerId and self:aiSlotForVid(vid)
+      if ai then return self:applyEffects(current:vehicleReset(at, ai)) end
       if (facts.activeVid or facts.confirmed or facts.trafficOpen) and facts.activeVid ~= vid then return end
       self:applyEffects(current:vehicleReset(at, pid))
     else
@@ -585,6 +593,7 @@ function M.new(ctx)
           and not facts.confirmed and not facts.trafficOpen and cars:activeVid(pid) ~= vid then
         cars:setActive(pid, vid)
       end
+      if not facts.confirmed and facts.activeVid ~= cars:activeVid(pid) then current:forgetCrashSamples(pid) end
     end
   end
 
@@ -755,13 +764,15 @@ function M.new(ctx)
     local current = self.current
     local practice = command == "test"
     if current:isActive() and (practice or not current.test) then return reject(replyTo, "A round is already running") end
-    if ctx.settings:get("carMode") == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
+    local carMode = request.practiceConfig and request.practiceConfig.carMode or ctx.settings:get("carMode")
+    if carMode == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
     local players = roster:players()
     if practice then
       local aiOnly = roster:sittingOut(pid)
       local role = request.text
       if not aiOnly and role ~= "runner" and role ~= "cop" then return reject(replyTo, "Pick practice as runner or as cop") end
-      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players }
+      return { participants = aiOnly and {} or { pid }, solo = true, role = role, aiOnly = aiOnly, issuer = pid, players = players,
+        practiceConfig = request.practiceConfig }
     end
     local participants = roster:playingList(players)
     if #participants == 0 then return reject(replyTo, "Everyone is sitting out") end
@@ -798,6 +809,7 @@ function M.new(ctx)
   end
 
   function game:start(prepared, snapshot, startedAt)
+    snapshot = prepared.practiceConfig or snapshot
     local pid, runnerId = prepared.issuer, prepared.runnerId
     if not prepared.solo then self:requestStations(pid) end
     cars:clearRound()
@@ -878,8 +890,32 @@ function M.new(ctx)
     answer(replacement and "New build: " .. build.label(replacement) or "Build reset")
   end
 
-  local function startCommand(pid, cmd)
-    ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest })
+  local acceptedPracticeRequests = {}
+  local function startCommand(pid, cmd, msg)
+    local practiceConfig
+    if msg.practiceSettings ~= nil then return refuse(pid, "Client Practice settings are unsupported") end
+    if msg.practiceFixture ~= nil then
+      if msg.practiceFixture ~= "crash-expiry" or cmd.name ~= "test" or cmd.rest ~= "runner" or not msg.practiceRequest then
+        return refuse(pid, "Unknown Practice fixture")
+      end
+      practiceConfig = ctx.settings:snapshot()
+      local fixture = {
+        roundTimeLimitSeconds=0.1, runnerCountdownSeconds=0, headStartSeconds=0,
+        crashPenaltySeconds=10, crashSpeedLossKmh=40, copResetMinDistanceMeters=2000,
+        copSpawnMinMeters=50, copSpawnMaxMeters=150, carMode="random", trafficPerPlayer=0,
+      }
+      for key,value in pairs(fixture) do practiceConfig[key] = value end
+    end
+    local request = msg.practiceRequest
+    if cmd.name == "test" and request and acceptedPracticeRequests[request] then
+      return refuse(pid, "Practice request already used")
+    end
+    local started = ctx.round:start({ issuer = pid, command = cmd.name, text = cmd.rest, practiceConfig = practiceConfig })
+    if started and cmd.name == "test" then
+      game.current.practiceRequest = request
+      if request then acceptedPracticeRequests[request] = true end
+      if practiceConfig then game.crashFixtureTick = 0; game:pushRules(pid) end
+    end
   end
 
   local gameCommands = { start = startCommand, test = startCommand }
@@ -894,12 +930,20 @@ function M.new(ctx)
     return { online = online, practice = practice, active = current:isActive() and not current.test or false }
   end
 
-  function gameCommands.go(pid)
-    game:applyEffects(game.current:go(now(), pid))
+  local function matchesPracticeRequest(current, pid, request)
+    return request == nil or (current:isActive() and current.test and current.issuerId == pid
+      and current.practiceRequest == request)
   end
 
-  function gameCommands.stop(pid)
+  function gameCommands.go(pid, _, msg)
     local current = game.current
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
+    game:applyEffects(current:go(now(), pid))
+  end
+
+  function gameCommands.stop(pid, _, msg)
+    local current = game.current
+    if not matchesPracticeRequest(current, pid, msg.practiceRequest) then return end
     local wasActive = current:isActive()
     game:applyEffects(current:stop(now(), pid))
     if not wasActive then send(-1, "cnr_roundEnd", { reason = "cancelled" }) end
@@ -953,7 +997,9 @@ function M.new(ctx)
   function game:panelAction(pid, action, msg)
     if action == "command" then
       local cmd = parseText(msg.text)
-      gameCommands[cmd.name](pid, cmd)
+      local request = msg.practiceRequest
+      if request ~= nil and (type(request) ~= "string" or #request > 256) then return end
+      gameCommands[cmd.name](pid, cmd, msg)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)
@@ -1238,7 +1284,12 @@ function M.new(ctx)
     if not integer(vid) or vid < 0 or not game:roundCarActive() or current.players[pid] == nil then return end
     local owned = cars:vehicles(pid)
     if not owned[vid] or (pid == current.issuerId and game:aiSlotForVid(vid)) then return end
-    if cars:confirm(pid, vid) then current:forgetVehicleSight(pid) end
+    local previous = cars:activeVid(pid)
+    if cars:confirm(pid, vid) then
+      current:vehicleChanged(pid)
+    elseif previous ~= vid then
+      current:forgetCrashSamples(pid)
+    end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
     local rebuildId = tonumber(decoded.rebuild)
@@ -1348,6 +1399,7 @@ function M.new(ctx)
 
   function game:tick(tickAt)
     local current = self.current
+    if self.crashFixtureTick then self.crashFixtureTick = self.crashFixtureTick + 1 end
     game:dispatchAISetup()
     if game.pendingAISetup and tickAt >= game.pendingAISetup.deadline then
       local pid = game.pendingAISetup.pid
@@ -1362,7 +1414,22 @@ function M.new(ctx)
     local runner = positions[current.runnerId]
     local startPos = current.startGrid and current.startGrid[1] and current.startGrid[1].pos
     ctx.conditions:tickLightning(current.sky, runner and runner.pos, startPos, current.test and current.issuerId or -1)
-    game:applyEffects(current:tick(tickAt, positions, game.stations, ctx.traffic:cars()))
+    -- Round:tick clears the round on expiry. Remember whether the previous
+    -- detector sample was the release, then log the same positions tick used.
+    local afterRelease = self.crashFixtureTick and current.releasedAt and current.lastTickAt == current.releasedAt
+    local effects = current:tick(tickAt, positions, game.stations, ctx.traffic:cars())
+    if self.crashFixtureTick then
+      local phase = afterRelease and "first post-release"
+      for _, effect in ipairs(effects) do
+        if effect.kind == "release" then phase = "release"; break end
+      end
+      if phase then
+        local cop = positions[round.AI_FIRST]
+        local speed = cop and string.format("%.1f km/h", vec.speedKmh(cop.vel)) or "missing"
+        log(string.format("Crash fixture sample: %s tick=%d AI cop 1 speed=%s", phase, self.crashFixtureTick, speed))
+      end
+    end
+    game:applyEffects(effects)
   end
 
   return game

@@ -37,7 +37,7 @@ local penaltyActive = false
 local statusActive = false
 local chaseStart
 local infoParts
-local infoSeenAt
+local lastSighting
 local pendingAISetup, drivingPractice
 local rebuildId, pendingRebuild
 local runnerId
@@ -57,8 +57,10 @@ local sirensAllowed = true
 local heliOn = false
 local routeDrawn = false
 
+local owner
+
 local function manager()
-  return rawget(_G, "arcade")
+  if owner == rawget(_G, "arcade") then return owner end
 end
 
 local function carsService()
@@ -128,7 +130,7 @@ end
 local function startStatus()
   statusActive = true
   chaseStart = clock
-  infoParts, infoTag, infoSeenAt = nil, nil, nil
+  infoParts, infoTag, lastSighting = nil, nil, nil
 end
 
 local function watchCenter()
@@ -246,19 +248,31 @@ end
 
 local conditions
 
-local heliState, soundState, vanState
+local heliState, soundState, vanState, heliWorld
 
-local function initHeli(world)
+local function setHeliWorld(world)
+  heliWorld = world
   heli.setWorld(world)
   heliSound.setWorld(world)
   heliVan.setWorld(world)
+end
+
+local function initHeli(world)
+  setHeliWorld(world)
   heliState = heli.new()
   soundState = heliSound.new()
   vanState = heliVan.new()
 end
 
+local function checkHeliWorld()
+  if not heliWorld then return end
+  local m = manager()
+  if not m or m.world ~= heliWorld then setHeliWorld(nil) end
+end
+
 local function setHeli(h)
   if not heliState then return end
+  checkHeliWorld()
   heli.set(heliState, h, clock)
   if type(h) ~= "table" or type(h.phase) ~= "string" then
     hudfeed.heli(nil)
@@ -288,6 +302,7 @@ local function onRoundSetup(data)
   routeDrawn = false
   active = true
   role = d.role
+  lastSighting = nil
   runnerId = d.runnerId
   runnerShown = d.runnerShown ~= false
   hidingBuiltAt = -math.huge
@@ -535,11 +550,12 @@ end
 
 local function onLastSeen(data)
   local d = jsonDecode(data) or {}
+  if not active or role ~= "cop" then return end
   local m = manager()
   local apps = m and m.apps
   local never, always = prefs.route == "never", prefs.route == "always"
   infoTag = d.live and "LIVE" or nil
-  infoSeenAt = nil
+  lastSighting = nil
   if never and routeDrawn then
     if apps then apps.clearRoute() end
     routeDrawn = false
@@ -550,19 +566,18 @@ local function onLastSeen(data)
       if apps then apps.clearRoute() end
       routeDrawn = false
     end
-    infoTag, infoParts, infoSeenAt = "IN SIGHT", nil, nil
+    infoTag, infoParts = "IN SIGHT", nil
     return
   end
   if inSight then infoTag = "IN SIGHT" end
+  infoParts = nil
   if not d.pos then return end
   local target = vec3(d.pos.x, d.pos.y, d.pos.z)
   if not never and apps and apps.setRoute(target) then routeDrawn = true end
-  local veh = ownVehicle()
-  if veh then
-    local here = veh:getPosition()
-    local meters = math.floor(here:distance(target) + 0.5)
-    infoParts = { before = d.live and "Runner" or "Runner seen", meters = meters, after = game.compass(here, target) }
-    infoSeenAt = not d.live and clock or nil
+  if d.live then
+    infoParts = game.directionTo(target, "Runner")
+  else
+    lastSighting = { pos = target, at = clock }
   end
 end
 
@@ -687,7 +702,7 @@ local function endRound(leaving, managerWillCleanUp)
   end
   infoParts = nil
   infoTag = nil
-  infoSeenAt = nil
+  lastSighting = nil
   spotted, nearestParts = nil, nil
   runnerId = nil
   if m and m.apps then m.apps.clearRoute() end
@@ -791,7 +806,7 @@ local function onStationList(data)
   local result = {}
   for i, n in ipairs(near) do result[i] = { meters = n.meters } end
   guihooks.trigger("CnRStations", {
-    map = d.map, count = #list, nearest = result, canRemove = result[1] ~= nil and result[1].meters <= 50,
+    map = d.map, count = #list, nearest = result, canRemove = near[1] ~= nil and near[1].distanceSquared <= 50 * 50,
   })
 end
 
@@ -966,6 +981,7 @@ local coverFailed = false
 
 local function updateHeli(target)
   if not heliState then return end
+  checkHeliWorld()
   if runnerOut and castRayStatic then
     local car = role == "runner" and ownVehicle() or ai.runnerObject()
     if car then
@@ -999,12 +1015,12 @@ local function updateHeli(target)
 end
 
 local function onUpdate(dtReal, dtSim)
-  if not conditions then return end
+  local m = manager()
+  if not m then return end
   local spectate = spectateService()
   if spectate then spectate.hitchStep(dtSim or dtReal or 0) end
   clock = clock + (dtReal or 0)
-  local m = manager()
-  if m and m.game then m.game.setClock(clock) end
+  m.game.setClock(clock)
   local change = conditions.update(dtReal or 0)
   local traffic = m and m.traffic
   if traffic and (active or spectating) then traffic.setWeather(conditions.weather()) end
@@ -1039,7 +1055,7 @@ local function onUpdate(dtReal, dtSim)
   if locks and (active or spectating) then locks.enforceEditLock() end
   hudfeed.update(clock, {
     active = active, role = role, chaseStart = statusActive and chaseStart or nil,
-    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, infoSeenAt = infoSeenAt, infoTag = infoTag,
+    resetAllowed = resetAllowed, resetHint = lastHint, penalty = penaltyActive, infoParts = infoParts, lastSighting = lastSighting, infoTag = infoTag,
     timer = timerEnd and { label = timerLabel, endsAt = timerEnd } or nil,
     spectate = spectating and { name = spectate and spectate.watchedName() } or nil,
     heliOn = heliOn,
@@ -1122,7 +1138,9 @@ local registeredEvents = {}
 local unloaded = false
 
 local function registerEvent(name, handler)
-  AddEventHandler(name, handler, "copsAndRobbers")
+  AddEventHandler(name, function(...)
+    if manager() then return handler(...) end
+  end, "copsAndRobbers")
   registeredEvents[#registeredEvents + 1] = name
 end
 
@@ -1141,7 +1159,10 @@ local function ui(msg, changed)
   if action == "setting" then
     if changed then
       hudfeed.settings(prefs)
-      if msg.key == "model" and prefs.model and heliState and heliState.phase then heliVan.prepare(vanState) end
+      if msg.key == "model" and prefs.model and heliState and heliState.phase then
+        checkHeliWorld()
+        heliVan.prepare(vanState)
+      end
     end
   elseif action == "help" then
     hudfeed.help(msg.open == true)
@@ -1186,7 +1207,8 @@ end
 
 local function onExtensionLoaded()
   unloaded = false
-  local arcade = manager()
+  local arcade = rawget(_G, "arcade")
+  owner = arcade
   conditions = arcade.conditions
   initHeli(arcade and arcade.world)
   arcade.prefs.declare({
@@ -1276,10 +1298,12 @@ function M.applyChange()
 end
 
 function M.configs(opts)
+  if not manager() then return end
   guihooks.trigger("CnRConfigs", vehicles.configList(opts), opts)
 end
 
 function M.newBuild(choice)
+  if not manager() then return end
   choice = type(choice) == "table" and choice or {}
   local path = choice.config
   local b
@@ -1298,11 +1322,11 @@ function M.newBuild(choice)
 end
 
 function M.board(msg)
-  if TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_board", jsonEncode(msg)) end
+  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_board", jsonEncode(msg)) end
 end
 
 function M.panel(msg)
-  if TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
+  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
 end
 
 local function clearGameModules()
@@ -1323,8 +1347,12 @@ M.onExtensionUnloaded = function()
   if m and m.tags then protectedCleanup(m.tags.unload) end
   protectedCleanup(leaveServer)
   protectedCleanup(clearGameModules)
-  local m = manager()
-  if m and m.game then pcall(m.game.unloaded) end
+  if m and m.game then
+    pcall(m.game.unloaded)
+  elseif conditions then
+    protectedCleanup(conditions.retryRestore)
+  end
+  owner = nil
 end
 M.onUpdate = onUpdate
 

@@ -160,13 +160,16 @@ function M.open(name)
   if placed then tickApp(name) end
 end
 
-function M.close(name)
+function M.close(name, dismissed)
   local def = APPS[name]
   if not def or def.sticky then return end
   local state = states[name]
   local env = placementEnv(name)
-  local ok, layout, filename = pcall(currentAppLayout, env, def.app)
-  local target = ok and layout and placement.closeTarget(state, layout, filename) or nil
+  local target
+  if not dismissed then
+    local ok, layout, filename = pcall(currentAppLayout, env, def.app)
+    if ok and layout then target = placement.closeTarget(state, layout, filename) end
+  end
   if not state.active and not target then return end
   if not (env and env.api.getAvailableLayouts and pcall(leaveApp, state, env, nil, nil, target)) then
     pending[#pending + 1] = { kind = "scan", layout = "list", data = state, closeTarget = target }
@@ -219,6 +222,10 @@ end
 function M.markHelpSeen()
   helpSeen = true
   pcall(jsonWriteFile, HELP_FILE, { seen = true }, true)
+end
+
+function M.restoreHelpSeen(seen)
+  helpSeen = seen == true
 end
 
 function M.setRoute(target)

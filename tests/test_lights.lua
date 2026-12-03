@@ -66,6 +66,23 @@ test("lights reset clears the sync timestamps", function()
   assertEq(env.veh.commands[before + 1], first)
 end)
 
+test("light sync skips a captured AI car after in-place replacement", function()
+  local env = bootClient()
+  attach(env, true, false)
+  local ai = require("copsAndRobbers/ai")
+  ai.setup({ model = "pickup", ai = { { id = -1, role = "cop" } } })
+  local snapshot = ai.objects()
+  local car = assert(snapshot[1]).obj
+  env.manager.game.setClock(5)
+  env.manager.lights.syncStep(snapshot)
+  assert(syncCommand(car.commands[#car.commands]))
+  env.engineHook("onBeforeVehicleReplaced", car.id)
+  local before = #car.commands
+  env.manager.game.setClock(10)
+  env.manager.lights.syncStep(snapshot)
+  assertEq(#car.commands, before)
+end)
+
 test("lights forgets the round on leave and clears the headlight timestamp on attach", function()
   local env = bootClient()
   local manager = env.manager

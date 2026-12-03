@@ -527,11 +527,23 @@ local function assertStaleUnloadRefused(refuse)
   assertEq(#env.manualExtensions, 0)
   assertEq(require("arcade/game").attached(), false)
   for _, name in ipairs(managerEvents) do assertEq(env.handlerCount(name), 0, name) end
-  return errors[1]
+  extensions.unload = unload
+  return errors[1], env
 end
 
 test("reload leaves a stale game in auto mode when the engine refuses to unload it", function()
   assertEq(assertStaleUnloadRefused(function() end), "game extension is still loaded after unload")
+end)
+
+test("an ordinary manager load after refused startup receives sky updates exactly once", function()
+  local _, env = assertStaleUnloadRefused(function() end)
+  extensions.load("arcade")
+  assert(_G.copsAndRobbers ~= env.M)
+  assertEq(table.concat(env.manualExtensions, ","), "copsAndRobbers")
+  assertHandlers(env, 1, true)
+  setupRound(env)
+  env.fire("cnr_sky", { weather = "rain" })
+  assertEq(arcade.conditions.weather(), "rain")
 end)
 
 local function surviveManagerUnload(env)
@@ -545,7 +557,195 @@ local function surviveManagerUnload(env)
   assertEq(_G.copsAndRobbers, env.M)
 end
 
-test("an active game keeps updating after the manager unloads", function()
+test("round setup after a refused unload leaves the environment available through reload", function()
+  local env = bootClient()
+  local rain = { weather = "rain", time = "night" }
+  setupRound(env, rain)
+  env.tick(8, 1)
+  assertEq(core_environment.canChange(), false)
+  surviveManagerUnload(env)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+  local writes = #env.sky.setStates
+  setupRound(env, rain)
+  env.tick(8, 1)
+  extensions.unload("copsAndRobbers")
+  assertEq(#env.sky.setStates, writes)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  setupRound(env, rain)
+  env.tick(8, 1)
+  assertEq(arcade.conditions.weather(), "rain")
+  assertEq(core_environment.canChange(), false)
+  unloadManager()
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+end)
+
+test("an orphaned game ignores AI setup and resumes it on a fresh manager", function()
+  local env = bootClient()
+  local setup = { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } }
+  surviveManagerUnload(env)
+  env.fire("cnr_setupAI", setup)
+  assertEq(#env.spawned, 0)
+  extensions.load("arcade")
+  env.fire("cnr_setupAI", setup)
+  local car = assert(env.spawned[1]).veh
+  env.tick(1)
+  assert(#car.commands > 0)
+  unloadManager()
+  assertEq(getObjectByID(car.id), nil)
+end)
+
+local function surviveWithPendingSkyRestore(env)
+  setupRound(env, { weather = "rain", time = "night" })
+  env.tick(8, 1)
+  local setState = core_environment.setState
+  core_environment.setState = failCleanup
+  surviveManagerUnload(env)
+  assertEq(env.sky.state.time, 0.5)
+  core_environment.setState = setState
+end
+
+test("reloading the manager retries its orphaned game's pending sky restore", function()
+  local env = bootClient()
+  surviveWithPendingSkyRestore(env)
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  assertEq(env.sky.state.time, 0.1)
+  assertEq(core_environment.canChange(), true)
+end)
+
+test("an orphaned game's pending sky restore leaves a new mission alone", function()
+  local env = bootClient()
+  surviveWithPendingSkyRestore(env)
+  local expired = { __eq = function() error("expired mission group") end }
+  setmetatable(scenetree.MissionGroup, expired)
+  scenetree.MissionGroup = setmetatable({}, expired)
+  core_environment.setState({ time = 0.9 })
+  extensions.load("arcade")
+  assertHandlers(env, 1, true)
+  assertEq(env.sky.state.time, 0.9)
+end)
+
+test("an orphaned game leaves an AI car that survived deletion idle", function()
+  local env = bootClient()
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  local car = assert(env.spawned[1]).veh
+  car.delete = function() end
+  surviveManagerUnload(env)
+  assertEq(getObjectByID(car.id), car)
+  local before, sent = #car.commands, #env.sent
+  env.tick(3)
+  assertEq(#car.commands, before)
+  assertEq(#env.sent, sent)
+end)
+
+local function surviveWithPendingAIDeletion(env, delayedSpawn, duringDelete)
+  core_vehicles.vehsCouplerCache = {}
+  local function spawned(car)
+    core_vehicles.vehsCouplerCache[car.id] = {}
+    env.engineHook("onVehicleSpawned", car.id)
+  end
+  if not delayedSpawn then env.onVehicle = spawned end
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  env.onVehicle = nil
+  local car = assert(env.spawned[1]).veh
+  if delayedSpawn then spawned(car) end
+  local delete, attempts = car.delete, 0
+  function car:delete()
+    attempts = attempts + 1
+    if duringDelete then duringDelete(car) end
+  end
+  surviveManagerUnload(env)
+  assertEq(attempts, 1)
+  assertEq(getObjectByID(car.id), car)
+  return car, function(self)
+    delete(self)
+    env.engineHook("onVehicleDestroyed", self.id)
+  end
+end
+
+for _, recoverAt in ipairs({ "reload", "reload after the orphan unloads", "next unload" }) do
+  test("a surviving disposable AI car is deleted at " .. recoverAt, function()
+    local env = bootClient()
+    local car, delete = surviveWithPendingAIDeletion(env, recoverAt == "next unload")
+    if recoverAt == "reload after the orphan unloads" then extensions.unload("copsAndRobbers") end
+    if recoverAt ~= "next unload" then car.delete = delete end
+    extensions.load("arcade")
+    assertHandlers(env, 1, true)
+    if recoverAt == "next unload" then
+      assertEq(getObjectByID(car.id), car)
+      car.delete = delete
+      unloadManager()
+    end
+    assertEq(getObjectByID(car.id), nil)
+  end)
+end
+
+test("a respawn during failed disposable deletion cannot give ownership of the new spawn to the next manager", function()
+  local env = bootClient()
+  local car, delete = surviveWithPendingAIDeletion(env, false, function(car)
+    core_vehicles.vehsCouplerCache[car.id] = {}
+    env.engineHook("onVehicleSpawned", car.id)
+  end)
+  car.delete = delete
+  extensions.load("arcade")
+  unloadManager()
+  assertEq(getObjectByID(car.id), car)
+end)
+
+for _, change in ipairs({ "reused ID", "in-place replacement", "new mission", "missing spawn identity" }) do
+  test("pending disposable AI deletion is discarded after " .. change, function()
+    local env = bootClient()
+    local car, delete = surviveWithPendingAIDeletion(env)
+    car.delete = delete
+    local keep = car
+    if change == "reused ID" then
+      env.engineHook("onVehicleDestroyed", car.id)
+      keep = env.addObject(car.id)
+      local expired = { __eq = function() error("expired vehicle") end }
+      setmetatable(car, expired)
+      setmetatable(keep, expired)
+      env.engineHook("onVehicleSpawned", car.id)
+    elseif change == "in-place replacement" then
+      env.engineHook("onBeforeVehicleReplaced", car.id)
+      core_vehicles.vehsCouplerCache[car.id] = {}
+      env.engineHook("onVehicleSpawned", car.id)
+    elseif change == "new mission" then
+      env.engineHook("onClientEndMission")
+      local expired = { __eq = function() error("expired mission group") end }
+      setmetatable(scenetree.MissionGroup, expired)
+      scenetree.MissionGroup = setmetatable({}, expired)
+    else
+      core_vehicles.vehsCouplerCache[car.id] = nil
+    end
+    local commands = #keep.commands
+    extensions.load("arcade")
+    assertHandlers(env, 1, true)
+    unloadManager()
+    assertEq(getObjectByID(car.id), keep)
+    assertEq(#keep.commands, commands)
+  end)
+end
+
+test("manager reload leaves a replacement at a stale AI car's ID untouched", function()
+  local env = bootClient()
+  env.fire("cnr_setupAI", { model = "pickup", ai = { { id = -1, role = "cop", name = "AI cop" } } })
+  local car = assert(require("copsAndRobbers/ai").objects()[1]).obj
+  local id = car:getID()
+  surviveManagerUnload(env)
+  assertEq(getObjectByID(id), nil)
+  local replacement = env.addObject(id)
+  extensions.load("arcade")
+  assertEq(#replacement.commands, 0)
+  assertEq(getObjectByID(id), replacement)
+  assertHandlers(env, 1, true)
+end)
+
+test("engine updates are harmless after the manager unloads during an active round", function()
   local env = bootClient()
   local other = env.addObject(201, vec3(0, 40, 0))
   env.mpVehicles["2-201"] = { gameVehicleID = other:getID(), isSpawned = true }
@@ -560,6 +760,108 @@ test("an active game keeps updating after the manager unloads", function()
   local errors = recordErrors("cnr")
   env.tick(3)
   assertEq(#errors, 0)
+end)
+
+local PIGEON = { ["/vehicles/pigeon/pigeon.dae"] = '<COLLADA><node id="pigeon_bed" name="pigeon_bed"></node></COLLADA>' }
+
+local function heliObjects(env)
+  local names = {}
+  for name in pairs(env.sky.objects) do
+    if name:find("^cnr_heli_") then names[#names + 1] = name end
+  end
+  table.sort(names)
+  return table.concat(names, ",")
+end
+
+local function trackingRound(env)
+  env.fire("cnr_roundSetup", {
+    role = "runner", runnerId = 1, model = "pickup", config = "vehicles/pickup/base.pc",
+    phase = "running", sky = { time = "night" }, heli = { phase = "arriving", seconds = 60, seed = 17 },
+  })
+  env.tick(2, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(0.25, 0.25)
+end
+
+local function recordStaleEffects(env)
+  local seen = { errors = {}, made = {}, files = {} }
+  _G.log = function(level, source, message)
+    if level == "E" then seen.errors[#seen.errors + 1] = source .. ": " .. tostring(message) end
+  end
+  local create, write = createObject, writeFile
+  _G.createObject = function(class)
+    local obj = create(class)
+    seen.made[#seen.made + 1] = obj
+    return obj
+  end
+  _G.writeFile = function(path, data)
+    seen.files[#seen.files + 1] = path
+    return write(path, data)
+  end
+  function seen.helicopter()
+    local names = {}
+    for _, obj in ipairs(seen.made) do
+      local name = env.sky.peekName(obj)
+      if name and name:find("^cnr_heli_") then names[#names + 1] = name end
+    end
+    for _, path in ipairs(seen.files) do
+      if path:find("pigeon_heli_", 1, true) then names[#names + 1] = path end
+    end
+    return table.concat(names, ",")
+  end
+  return seen
+end
+
+test("a game surviving the manager unload during a tracking round recreates no helicopter effect", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  trackingRound(env)
+  assertEq(heliObjects(env), "cnr_heli_light,cnr_heli_sound,cnr_heli_van")
+  surviveManagerUnload(env)
+  assertEq(heliObjects(env), "")
+  local seen = recordStaleEffects(env)
+  env.tick(3, 0.25)
+  env.fire("cnr_heli", { phase = "searching", seconds = 100, seed = 17 })
+  env.tick(3, 0.25)
+  env.fire("cnr_heli", { phase = "tracking", seconds = 100, seed = 17 })
+  env.tick(3, 0.25)
+  assertEq(seen.helicopter(), "")
+  assertEq(heliObjects(env), "")
+  assertEq(table.concat(seen.errors, "\n"), "")
+end)
+
+test("a game surviving the manager unload in the lobby starts no helicopter effect in a later round", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  surviveManagerUnload(env)
+  local seen = recordStaleEffects(env)
+  trackingRound(env)
+  env.tick(3, 0.25)
+  assertEq(seen.helicopter(), "")
+  assertEq(heliObjects(env), "")
+  assertEq(table.concat(seen.errors, "\n"), "")
+end)
+
+test("the world service of an unloaded manager makes nothing new and still removes what it holds", function()
+  local env = bootClient({ gameFiles = PIGEON })
+  local world = env.manager.world
+  local kept = assert(world.createObject("TSStatic", "cnr_probe_kept", function() end))
+  local remove = kept.delete
+  kept.delete = function() end
+  surviveManagerUnload(env)
+  assertEq(scenetree.findObject("cnr_probe_kept"), kept)
+  local seen = recordStaleEffects(env)
+  local obj, err = world.createObject("TSStatic", "cnr_probe", function() end)
+  assertEq(obj, nil)
+  assertEq(err, "world service is unloaded")
+  assertEq(world.warmObject("TSStatic", "cnr_probe_warm", function() end), nil)
+  assertEq(world.writeFile("/temp/cnr/probe.txt", "x", { mkdir = "/temp/cnr" }), false)
+  local car = env.addObject(410)
+  world.setVehicle(car, "probe", "probe.on()", "probe.off()")
+  assertEq(#car.commands, 0)
+  assertEq(#seen.made, 0)
+  assertEq(#seen.files, 0)
+  kept.delete = remove
+  assertEq(world.removeObject(kept), true)
+  assertEq(scenetree.findObject("cnr_probe_kept"), nil)
 end)
 
 test("a surviving game unlocks inputs and resets the board when it unloads", function()

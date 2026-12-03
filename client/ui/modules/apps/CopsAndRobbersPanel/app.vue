@@ -96,7 +96,7 @@ const barRunner = computed(() => {
 const mapLabel = computed(() => {
   const m = state.value.mapName
   const info = m && typeof m === "object" ? m : { id: state.value.map, pretty: state.value.map }
-  return mapName(info, t => $translate.instant(t)) || ""
+  return mapName(info, t => $translate?.instant?.(t)) || ""
 })
 
 const { armed, confirm } = useConfirm()

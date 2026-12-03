@@ -119,8 +119,9 @@ local function saveLayout(env, name, layout)
   local ok, result = pcall(env.api.saveLayout, update)
   local written = env.readLayout(name)
   if not ok then return nil end
-  if not written then return nil, result ~= false end
-  if matchesWrite(layout, name, written) then return written end
+  update.resettable, update.userFileExists = nil, nil
+  if not written and result ~= false then return nil, update end
+  if written and matchesWrite(update, name, written) then return written end
 end
 
 local function ownedCopy(group, name, persisted)
@@ -169,8 +170,8 @@ local function removeApp(state, env, name, manualEntries)
     end
   end
   if removed then
-    local written, readbackMissing = saveLayout(env, name, fresh)
-    if copy and readbackMissing then copy.expected = fresh end
+    local written, expected = saveLayout(env, name, fresh)
+    if copy and expected then copy.expected = expected end
     if not written then return false, nil, changed end
     fresh = written
   end
@@ -261,16 +262,21 @@ function M.tick(state, env)
   updated.apps = updated.apps or {}
   local remembered = env.savedPlacements and usablePlacement(env.savedPlacements[name], state.placement)
   updated.apps[#updated.apps + 1] = { appName = state.appName, placement = remembered or deepCopy(state.placement), settings = { cnrAutoPlaced = true } }
-  local written, readbackMissing = saveLayout(env, name, updated)
-  if copyKind and (written or readbackMissing) then
-    copy = { kind = copyKind, layout = name, baseApps = deepCopy(fresh.apps or {}) }
+  local written, expected = saveLayout(env, name, updated)
+  local normalized = written or expected
+  local index = appIndex(normalized, state.appName)
+  if not index or not autoPlaced(normalized.apps[index]) then return false end
+  if copyKind then
+    local baseApps = deepCopy(normalized.apps)
+    table.remove(baseApps, index)
+    copy = { kind = copyKind, layout = name, baseApps = baseApps }
     state.group.copies[name] = copy
   end
   if copy then
     if written then
       copy.data = deepCopy(written)
-    elseif readbackMissing then
-      copy.expected = updated
+    else
+      copy.expected = expected
     end
   end
   if not written then return false end

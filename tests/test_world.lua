@@ -125,6 +125,22 @@ test("a warm-up whose delete silently fails stays pending", function()
   assertEq(world.pending()[1], "example")
 end)
 
+test("a warm-up hands back its object only while the delete is pending, for a retry by that handle", function()
+  local world = boot()
+  assertEq(world.warmObject("TSStatic", "example", setup), nil)
+  local restore = preventDelete(true)
+  local warm = world.warmObject("TSStatic", "example", setup)
+  assertEq(warm, scenetree.findObject("example"))
+  assertEq(world.removeObject(warm), false)
+  restore()
+  local replacement = createObject("TSStatic")
+  replacement:registerObject("example")
+  assertEq(world.removeObject(warm), true)
+  assertEq(scenetree.findObjectById(warm:getID()), nil)
+  assertEq(scenetree.findObject("example"), replacement)
+  assertEq(#world.pending(), 0)
+end)
+
 test("a failed create before registration is deleted by its handle", function()
   local world, env = boot()
   local create, allocated, deleted = createObject
@@ -264,6 +280,111 @@ test("removeObject by name also removes a leftover replacing a stale record", fu
   replacement:registerObject("example")
   assertEq(world.removeObject("example"), true)
   assertEq(scenetree.findObject("example"), nil)
+end)
+
+test("an equivalent engine handle retries the existing pending removal", function()
+  local world = boot()
+  local original = assert(world.createObject("TSStatic", "example", setup))
+  local id = original:getID()
+  local mt = getmetatable(original)
+  local alias = setmetatable({}, mt)
+  mt.__eq = function(a, b)
+    return (rawequal(a, original) and rawequal(b, alias)) or (rawequal(a, alias) and rawequal(b, original))
+  end
+  local find = scenetree.findObjectById
+  scenetree.findObjectById = fail
+  assertEq(world.removeObject(original), false)
+  scenetree.findObjectById = find
+  assertEq(world.removeObject(alias), true)
+  assertEq(find(id), nil)
+  assertEq(#world.pending(), 0)
+end)
+
+for _, survivor in ipairs({ "original", "replacement", "unrelated" }) do
+  test("a failed lookup retains removals across id reuse when the survivor is " .. survivor, function()
+    local world, env = boot()
+    local original = assert(world.createObject("TSStatic", "original", setup))
+    local id = original:getID()
+    local find = scenetree.findObjectById
+    scenetree.findObjectById = fail
+    assertEq(world.removeObject(original), false)
+    if survivor ~= "original" then original:delete() end
+    local replacement = createObject("TSStatic")
+    if survivor == "original" then
+      replacement.getID = function() return id end
+    else
+      env.sky.nextObjectId = id
+      replacement:registerObject("replacement")
+    end
+    local gone, err = world.removeObject(replacement)
+    assertEq(gone, false)
+    assertEq(err, "injected failure")
+    assertEq(#world.pending(), 2)
+    local unrelated
+    if survivor == "unrelated" then
+      replacement:delete()
+      env.sky.nextObjectId = id
+      unrelated = createObject("TSStatic")
+      unrelated:registerObject("unrelated")
+    end
+    scenetree.findObjectById = find
+    world.reset()
+    assertEq(find(id), unrelated)
+    assertEq(env.sky.deadTouches, 0)
+    assertEq(#world.pending(), 0)
+  end)
+end
+
+for _, operation in ipairs({ "warm-up", "failed create", "named leftover" }) do
+  test("cleanup retries the renamed " .. operation .. " by identity after a silent refusal", function()
+    local world, env = boot()
+    local create = createObject
+    local restore = preventDelete(false)
+    if operation == "warm-up" then
+      world.warmObject("TSStatic", "example", setup)
+    elseif operation == "failed create" then
+      scenetree.MissionGroup.addObject = fail
+      assertEq(world.createObject("TSStatic", "example", setup), nil)
+    else
+      local leftover = createObject("TSStatic")
+      leftover:registerObject("example")
+      assertEq(world.removeObject("example"), false)
+    end
+    local original = restore()
+    local id = original:getID()
+    original:registerObject("renamed")
+    local unrelated = create("TSStatic")
+    unrelated:registerObject("example")
+    local find = scenetree.findObjectById
+    scenetree.findObjectById = fail
+    world.reset()
+    assertEq(world.pending()[1], "example")
+    assertEq(find(id), original)
+    scenetree.findObjectById = find
+    world.reset()
+    assertEq(find(id), nil)
+    assertEq(scenetree.findObject("example"), unrelated)
+    assertEq(env.sky.deadTouches, 0)
+    assertEq(#world.pending(), 0)
+  end)
+end
+
+test("a failed upcast registration retains the original id when the upcast id is unavailable", function()
+  local world = boot()
+  local restore = preventDelete(false)
+  Sim.upcast = function(original)
+    return {
+      registerObject = function(_, name) original:registerObject(name) end,
+      getID = fail,
+    }
+  end
+  scenetree.MissionGroup.addObject = fail
+  assertEq(world.createObject("TSStatic", "example", function() end, { upcast = true }), nil)
+  local original = restore()
+  original:registerObject("renamed")
+  world.reset()
+  assertEq(scenetree.findObject("renamed"), nil)
+  assertEq(#world.pending(), 0)
 end)
 
 test("a throwing name lookup stays pending until reset can remove the object", function()
@@ -474,6 +595,22 @@ test("sweep entries preserve both globs for the same folder and Lua pattern", fu
   world.reset()
   assertEq(env.files[model], nil)
   assertEq(env.files[cache], nil)
+end)
+
+test("overlapping Lua patterns supersede only the keep in the swept glob", function()
+  local world, env = boot()
+  local dir, pattern = "/temp/example", "^model_%d+%."
+  for _, name in ipairs({ "model_1.cdae", "model_1.dae", "model_2.dae" }) do
+    assert(world.writeFile(dir .. "/" .. name, name, { keep = true }))
+  end
+  world.sweepFiles(dir, "*.dae", pattern, "model_2.dae")
+  world.reset()
+  assertEq(env.files[dir .. "/model_1.cdae"], "model_1.cdae")
+  assertEq(env.files[dir .. "/model_1.dae"], nil)
+  world.sweepFiles(dir, "*.cdae", pattern, "model_1.cdae")
+  world.reset()
+  assertEq(env.files[dir .. "/model_2.dae"], "model_2.dae")
+  assertEq(env.files[dir .. "/model_1.cdae"], "model_1.cdae")
 end)
 
 test("sweep removes only files in the requested parent folder", function()

@@ -265,6 +265,79 @@ test("unlock keeps replacement handlers installed during the round", function()
   assertEq(locks.held(), false)
 end)
 
+test("a later reset wrapper forwards to the original after unlock", function()
+  local env = bootClient()
+  local resets, requests = 0, 0
+  resetGameplay = function(...)
+    resets = resets + 1
+    return ...
+  end
+  env.manager.game.attach({ requestReset = function() requests = requests + 1 end })
+  local locks = locksService(env)
+  locks.lock(true)
+  local previous = resetGameplay
+  local function later(...) return previous(...) end
+  resetGameplay = later
+  resetGameplay()
+  assertEq(requests, 1)
+  assertEq(resets, 0)
+  locks.unlockAll()
+  assertEq(resetGameplay, later)
+  local first, second = resetGameplay("place", 17)
+  assertEq(resets, 1)
+  assertEq(requests, 1)
+  assertEq(first, "place")
+  assertEq(second, 17)
+end)
+
+test("re-enforcing the edit lock retires the captured blocker on unlock", function()
+  local env = bootClient()
+  local locks = locksService(env)
+  locks.lockEditing("all")
+  local previous = core_vehicle_partmgmt.setNewParts
+  local function later(...) return previous(...) end
+  core_vehicle_partmgmt.setNewParts = later
+  locks.enforceEditLock()
+  core_vehicle_partmgmt.setNewParts({})
+  assertEq(#env.edits, 0)
+  locks.leave()
+  assertEq(core_vehicle_partmgmt.setNewParts, later)
+  core_vehicle_partmgmt.setNewParts({})
+  assertEq(table.concat(env.edits, ","), "setNewParts")
+end)
+
+test("manager reload retries a failed filter release until the group is unblocked", function()
+  local env = bootClient()
+  locksService(env).lock(true)
+  local addAction = core_input_actionFilter.addAction
+  local attempts = 0
+  core_input_actionFilter.addAction = function(player, group, blocked)
+    if group == "cnr_locked" and not blocked then
+      attempts = attempts + 1
+      error("filter unavailable")
+    end
+    addAction(player, group, blocked)
+  end
+  env.unload("arcade")
+  assert(attempts > 0)
+  assertEq(env.actionFilter.cnr_locked, true)
+  local before = attempts
+  extensions.load("arcade")
+  assertEq(arcade.locks.held(), true)
+  assert(attempts > before, "the fresh manager must retry the release")
+  env.unload("arcade")
+  assertEq(env.actionFilter.cnr_locked, true)
+  extensions.load("arcade")
+  assertEq(arcade.locks.held(), true)
+  arcade.locks.setPartsMenu(false)
+  core_input_actionFilter.addAction = addAction
+  env.tick(3)
+  assertEq(env.actionFilter.cnr_locked, false)
+  assertEq(env.actionFilter.cnr_parts, true)
+  arcade.locks.setPartsMenu(true)
+  assertEq(arcade.locks.held(), false)
+end)
+
 for _, case in ipairs({
   { role = "runner", lightbar = "electrics.set_lightbar_signal(0)" },
   { role = "cop", lightbar = "electrics.set_lightbar_signal(1)" },
