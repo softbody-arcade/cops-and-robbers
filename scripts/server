@@ -1,9 +1,41 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd -P)
 local_dir="$root/.localserver"
 test_dir="$root/.testserver"
 active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
+server_busy() {
+  case $1 in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
+}
+unit_state() {
+  systemctl --user show --property=ActiveState --value -- "$1" || {
+    echo "Cannot check systemd state of $1." >&2
+    return 1
+  }
+}
+check_managed_directory() {
+  local directory=$1 units candidate properties key value state working
+  units=$(systemctl --user list-units --type=service --state=active,activating,reloading,deactivating \
+    --no-legend --no-pager --plain -- 'arcade-*-server.service') || {
+    echo 'Cannot list running Arcade server units in systemd.' >&2
+    return 1
+  }
+  while read -r candidate _; do
+    [[ $candidate == arcade-*-server.service ]] || continue
+    properties=$(systemctl --user show --property=ActiveState --property=WorkingDirectory -- "$candidate") || {
+      echo "Cannot inspect systemd unit $candidate." >&2
+      return 1
+    }
+    state= working=
+    while IFS='=' read -r key value; do
+      case $key in ActiveState) state=$value ;; WorkingDirectory) working=$value ;; esac
+    done <<< "$properties"
+    if server_busy "$state" && [[ $working == "$directory" || $working -ef $directory ]]; then
+      echo "Managed server $candidate is $state in $directory. End its playtest before staging here." >&2
+      return 1
+    fi
+  done <<< "$units"
+}
 snapshot_make() {
   env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u GNUMAKEFLAGS -u MAKEFILES \
     -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER \
@@ -37,9 +69,25 @@ case ${1:-} in
       fi
       managed=true
     fi
-    if active "$other_unit"; then echo "$other_unit is running; run make stop first." >&2; exit 1; fi
+    exec {checkout_lock}<"$root"
+    if ! flock -n "$checkout_lock"; then
+      echo "Another run is already staging a server in $root." >&2; exit 1
+    fi
+    directory_lock=
+    if [[ -d $dir && ! $dir -ef $root ]]; then
+      exec {directory_lock}<"$dir"
+      if ! flock -n "$directory_lock"; then
+        echo "Another run is already staging a server in $dir." >&2; exit 1
+      fi
+    fi
+    check_managed_directory "$dir"
+    other_state=$(unit_state "$other_unit")
+    if server_busy "$other_state"; then echo "$other_unit is $other_state; run make stop first." >&2; exit 1; fi
+    caller_state=$(unit_state "$unit")
+    if server_busy "$caller_state" && { $managed || [[ $caller_state != active ]]; }; then
+      echo "$unit is $caller_state; wait for its current operation or run make stop." >&2; exit 1
+    fi
     if $managed; then
-      if active "$unit"; then echo "$unit is running; run make stop first." >&2; exit 1; fi
       unit=$PLAYTEST_SERVER_UNIT
       if [[ ! -f $dir/.arcade-playtest-server ]]; then
         echo 'Managed staging requires a provisioned managed test server.' >&2; exit 1
@@ -70,9 +118,11 @@ case ${1:-} in
       keep_parent=${keep_path%/*}
       keep_parent=${keep_parent:-/}
       mkdir -p -- "$keep_parent"
-      exec {keep_lock}<"$keep_parent"
-      if ! flock -n "$keep_lock"; then
-        echo "Another run is already staging suites in $keep_parent." >&2; exit 1
+      if [[ ! $keep_parent -ef $root && ( -z $directory_lock || ! $keep_parent -ef $dir ) ]]; then
+        exec {keep_lock}<"$keep_parent"
+        if ! flock -n "$keep_lock"; then
+          echo "Another run is already staging suites in $keep_parent." >&2; exit 1
+        fi
       fi
       if [[ -e $PLAYTEST_KEEP || -L $PLAYTEST_KEEP ]] &&
         { [[ -L $PLAYTEST_KEEP || ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; }; then

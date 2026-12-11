@@ -164,6 +164,13 @@ if [[ ! -v ARCADE_BASE ]]; then \
     [[ $$(git -C base rev-parse --verify HEAD) == "$$pin" ]] || refuse 'base must match the pinned commit in HEAD'; \
   changes=$$(git -C base status --porcelain --untracked-files=all --ignore-submodules=none) && [[ -z $$changes ]] || \
     refuse 'base submodule must be clean'; \
+  for entry in probes/playtest/run probes/playtest/provision-server; do \
+    tree_entry=$$(git -C base ls-tree "$$pin" -- "$$entry") || refuse "cannot inspect pinned $$entry"; \
+    read -r mode type object path <<< "$$tree_entry"; \
+    [[ $$mode == 100755 && $$type == blob && $$path == "$$entry" && ! -L base/$$entry && -f base/$$entry && -x base/$$entry ]] && \
+      [[ $$(git -C base hash-object --no-filters -- "$$entry") == "$$object" ]] || \
+      refuse "base needs the pinned executable $$entry. Update the pin or select a trusted ARCADE_BASE"; \
+  done; \
   export ARCADE_BASE="$$checkout/base"; \
 else \
   [[ -n $$ARCADE_BASE ]] && ARCADE_BASE=$$(cd -- "$$ARCADE_BASE" >/dev/null && pwd -P) || \

@@ -162,6 +162,38 @@ git -C base remote set-url origin https://example.invalid/arcade-base
 refuse_pinned 'wrong runner checkout URL' 'URL'
 git -C base remote set-url origin "$canonical"
 
+for tool in run provision-server; do
+  script="probes/playtest/$tool"
+  git -C base update-index --assume-unchanged "$script"
+  printf '\n# concealed change\n' >> "base/$script"
+  [[ -z $(git -C base status --porcelain) ]]
+  refuse_pinned "a changed $tool concealed by the index" 'pinned'
+  git -C base update-index --no-assume-unchanged "$script"
+  git -C base restore "$script"
+
+  printf '/%s\n' "$script" > base/.gitignore
+  git -C base rm --cached -q "$script"
+  git -C base add .gitignore
+  git -C base commit -qm "pin without $tool"
+  git add base
+  git commit -qm "pin base without $tool"
+  [[ -x base/$script && -z $(git -C base status --porcelain) ]]
+  refuse_pinned "an ignored executable $tool missing from the pin" 'pinned'
+  git reset -q --hard "$reviewed"
+  git -C base checkout -q -f "$pin"
+done
+
+git -C base update-index --chmod=-x probes/playtest/run
+git -C base -c core.filemode=false commit -qm 'pin with nonexecutable runner'
+git add base
+git commit -qm 'pin nonexecutable runner'
+git -C base config core.filemode false
+[[ -x base/probes/playtest/run && -z $(git -C base status --porcelain) ]]
+refuse_pinned 'a runner executable locally but not in the pin' 'pinned'
+git reset -q --hard "$reviewed"
+git -C base checkout -q -f "$pin"
+git -C base config core.filemode true
+
 mv "$tmp/fixture" .testserver
 fresh
 ARCADE_BASE="$base" mk playtest SUITE=smoke
@@ -292,4 +324,6 @@ if [[ -z ${ISOLATION_CHILD:-} ]]; then
   env ISOLATION_CHILD=1 make -s -f "$tmp/outer.mk" outer ARCADE_BASE="$tmp/decoy" > "$tmp/outer.log" 2>&1
   if [[ -e $tmp/decoy-called ]]; then exit 1; fi
 fi
+git -C "$root" check-ignore -q -- ..testserver.arcade-provision.lock
+if git -C "$root" check-ignore -q -- ..localserver.arcade-provision.lock; then exit 1; fi
 printf 'playtest target checks passed\n'
