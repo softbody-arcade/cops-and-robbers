@@ -534,8 +534,13 @@ return function(h, checkPaging)
 
   local cardMountRead
   check("you", "Your settings row timing", "Open Your settings and measure the time until its first rows appear.", function(ctx)
-    cardMountRead = readDom(ctx.state, watchMount([[(all(".hud-settings").length ||
-      (button(".hud-lobby", "Settings")?.click(), false))]], prefsRoot, ".row"))
+    cardMountRead = readDom(ctx.state, [[
+      const settings = button(".hud-lobby", "Settings")
+      if (settings && !all(".hud-settings").length && window.cnr74CardRequest !== token) {
+        window.cnr74CardRequest = token
+        settings.click()
+      }
+    ]] .. watchMount([[all(".hud-settings").length]], prefsRoot, ".row"))
   end, function(ctx)
     local result = cardMountRead(ctx.t)
     if result and result.ms then
@@ -548,10 +553,11 @@ return function(h, checkPaging)
     check("you", name, "Compare rendered labels and descriptions and read the actual Siren switch.", function(ctx)
       read = readDom(ctx.state, [[
         const rows = all(".hud-settings .row")
-        if (!rows.length) return
         const siren = cardRow("Siren")
         const control = siren?.querySelector(".bng-switch-control")
         return {
+          card: !!all(".hud-settings").length,
+          lobby: !!all(".hud-lobby").length,
           rows: rows.map(el => [text(el.querySelector(".name")), text(el.querySelector(".desc"))]),
           present: !!control,
           off: !!control && !control.classList.contains("is-checked"),
@@ -560,10 +566,13 @@ return function(h, checkPaging)
       ]])
     end, function(ctx)
       local result = read(ctx.t)
-      if not result then return end
       local problem
-      if not result.present then problem = "no siren switch"
+      if not result then
+        if ctx.elapsed() < 1 then return end
+        problem = "no DOM reading"
+      elseif not result.card then problem = result.lobby and "card closed with lobby visible" or "card and lobby hidden"
       elseif #result.rows ~= #prefsRows then problem = #result.rows .. " rows"
+      elseif not result.present then problem = "no siren switch"
       elseif result.disabled ~= blocked then problem = "disabled=" .. tostring(result.disabled)
       elseif result.off ~= blocked then problem = "off=" .. tostring(result.off) end
       for i, row in ipairs(prefsRows) do
@@ -575,7 +584,7 @@ return function(h, checkPaging)
       if problem then
         if ctx.state.lastCardProblem ~= problem then
           ctx.state.lastCardProblem = problem
-          log("W", "cnr74", name .. ": " .. problem)
+          ctx.note(name .. ": " .. problem)
         end
         return
       end
@@ -905,7 +914,13 @@ return function(h, checkPaging)
     local s = ctx.state
     if not s.callback then return end
     if _G.cnrSettingsReading == s.callback then _G.cnrSettingsReading = nil end
-    be:queueJS("window.cnr74Mount?.observer.disconnect(); delete window.cnr74Mount; delete window.cnr74Action; delete window.cnr74TryFilter")
+    be:queueJS([[
+      window.cnr74Mount?.observer.disconnect()
+      delete window.cnr74Mount
+      delete window.cnr74Action
+      delete window.cnr74CardRequest
+      delete window.cnr74TryFilter
+    ]])
     if ctx.role == "you" then
       if s.started and not s.ended then command(ctx, "stop") end
       if s.hostDirty and s.original then save(ctx, "74-cleanup", s.original) end
