@@ -88,7 +88,7 @@ version: export VERSION_LUA := $(LUA)
 version:
 	./scripts/version.sh "$$RELEASE_VERSION"
 
-.PHONY: start start-test stop server-log game game-stop playtest clients-stop
+.PHONY: start start-test stop server-log game game-stop playtest playtest-sign-in clients-stop
 start start-test stop:
 	./scripts/server $@
 
@@ -138,6 +138,42 @@ port=$$(awk '\
 }
 endef
 
+define PLAYTEST_BASE
+refuse() { printf '%s: %s\n' '$@' "$$*" >&2; exit 1; }; \
+checkout=$$(pwd -P); \
+if [[ ! -v ARCADE_BASE ]]; then \
+  allowed_url() { \
+    case "$$1" in \
+      https://github.com/softbody-arcade/arcade-base|git@github.com:softbody-arcade/arcade-base.git) return 0 ;; \
+      *) return 1 ;; \
+    esac; \
+  }; \
+  manifest=$$(git config --file .gitmodules --get-regexp '^submodule\..*\.path$$') && \
+    [[ $$manifest == 'submodule.base.path base' ]] || refuse 'expected base as the only submodule'; \
+  url=$$(git config --file .gitmodules --get-all submodule.base.url) && allowed_url "$$url" || \
+    refuse 'unexpected base submodule URL in .gitmodules'; \
+  cmp -s .gitmodules <(git show HEAD:.gitmodules) || refuse 'the base submodule declaration must match HEAD'; \
+  url=$$(git config --local --get-all submodule.base.url) && allowed_url "$$url" || \
+    refuse 'unexpected configured base submodule URL'; \
+  [[ ! -L base ]] && [[ $$(git -C base rev-parse --show-toplevel 2>/dev/null) == "$$checkout/base" ]] || \
+    refuse 'initialize the base submodule with git submodule update --init -- base'; \
+  url=$$(git -C base config --local --get-all remote.origin.url) && allowed_url "$$url" || \
+    refuse 'unexpected base checkout URL'; \
+  pin=$$(git rev-parse --verify HEAD:base) && status=$$(git submodule status -- base) && \
+    [[ $$status == " $$pin base" || $$status == " $$pin base ("* ]] && \
+    [[ $$(git -C base rev-parse --verify HEAD) == "$$pin" ]] || refuse 'base must match the pinned commit in HEAD'; \
+  changes=$$(git -C base status --porcelain --untracked-files=all --ignore-submodules=none) && [[ -z $$changes ]] || \
+    refuse 'base submodule must be clean'; \
+  export ARCADE_BASE="$$checkout/base"; \
+else \
+  [[ -n $$ARCADE_BASE ]] && ARCADE_BASE=$$(cd -- "$$ARCADE_BASE" >/dev/null && pwd -P) || \
+    refuse 'ARCADE_BASE must point to a trusted arcade-base checkout'; \
+fi; \
+runner="$$ARCADE_BASE/probes/playtest/run"; \
+[[ -x $$runner ]] || refuse 'the selected Arcade Base needs an executable probes/playtest/run'
+endef
+
+playtest playtest-sign-in: SHELL := /bin/bash
 playtest: override export SUITE := $(value SUITE)
 
 game:
@@ -154,13 +190,25 @@ clients-stop:
 	"$$ARCADE_BASE/probes/playtest/clients" stop-all
 
 playtest:
-	@$(NEED_BASE); \
-	[ -n "$$SUITE" ] || { echo 'playtest requires SUITE=<suite name>.' >&2; exit 1; }; \
+	@[ -n "$$SUITE" ] || { echo 'playtest requires SUITE=<suite name>.' >&2; exit 1; }; \
 	if [ "$${SHA+x}" = x ] && [ -z "$$SHA" ]; then echo 'SHA is empty' >&2; exit 1; fi; \
-	$(SERVER_PORT); \
+	$(PLAYTEST_BASE); \
+	provisioner="$$ARCADE_BASE/probes/playtest/provision-server"; \
+	[[ -x $$provisioner ]] || refuse 'the selected Arcade Base needs probes/playtest/provision-server'; \
+	server=$$("$$provisioner" .testserver) || exit 1; \
+	if [[ $$server =~ ^port=([1-9][0-9]{0,4})$$'\n'managed=(yes|no)$$ ]]; then \
+	  port=$${BASH_REMATCH[1]}; managed=$${BASH_REMATCH[2]}; \
+	else refuse 'unexpected server provisioner output'; fi; \
+	[[ $$port -le 65535 ]] || refuse 'invalid provisioned server port'; \
 	stamp=$$(date +%Y%m%d-%H%M%S); \
 	salt=$$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n'); \
 	run_dir=".playtest/$$SUITE-$$stamp-$$salt"; \
-	set -- --suite "$$SUITE" --checkout "$$(pwd)" --keep "$$run_dir/suites" --report "$$run_dir" --server-port "$$port" --server-unit cnr-testserver --server-log .testserver/server-run.out --stage ./scripts/server --stage-arg start-test; \
-	if [ "$${SHA+x}" = x ]; then set -- "$$@" --sha "$$SHA"; fi; \
-	"$$ARCADE_BASE/probes/playtest/run" suite "$$@"
+	set -- --suite "$$SUITE" --checkout "$$checkout" --keep "$$run_dir/suites" --report "$$run_dir" --server-port "$$port"; \
+	if [[ $$managed == yes ]]; then set -- "$$@" --managed-server; else set -- "$$@" --server-unit cnr-testserver; fi; \
+	set -- "$$@" --server-log .testserver/server-run.out --stage ./scripts/server --stage-arg start-test; \
+	if [[ -v SHA ]]; then set -- "$$@" --sha "$$SHA"; fi; \
+	exec "$$runner" suite "$$@"
+
+playtest-sign-in:
+	@$(PLAYTEST_BASE); \
+	exec "$$runner" sign-in --checkout "$$checkout"

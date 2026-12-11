@@ -57,7 +57,9 @@ Set `PLAYTEST=1 ARCADE_BASE=<trusted-arcade-base-checkout>` on either start to i
 
 With `PLAYTEST=1`, set `PLAYTEST_KEEP` to save the staged suites and their commit ID in an empty or missing directory. Its parent must be writable. Staging takes an exclusive `flock` on that parent and publishes the directory after the server starts, so you can reuse the path after a packaging or startup failure.
 
-For `make game` and `make playtest`, write the test server port as a plain decimal integer such as `Port = 30814` under `[General]` in `.testserver/ServerConfig.toml`. A top-level `Port` also works if there is no `[General]` table. Use unquoted table names and single-line strings.
+`make playtest SUITE=cnr_playtest_smoke` uses the clean, pinned Arcade Base runner and provisions a private local server when `.testserver/` is absent. An existing `.testserver/` needs an executable `BeamMP-Server` and a `ServerConfig.toml` with `IP = "127.0.0.1"`, a valid decimal `Port` and a nonempty `AuthKey` in `[General]`. The run reuses that configuration and the standard `Resources` directory. The provisioner requires Python 3.11 or Python 3.9+ with `tomli`. See the [playtest guide](../probes/playtest/README.md) for managed BeamMP sign-in and the explicit trusted runner override.
+
+For `make game`, write the test server port as a plain decimal integer such as `Port = 30814` under `[General]` in `.testserver/ServerConfig.toml`. A top-level `Port` also works if there is no `[General]` table. Use unquoted table names and single-line strings.
 
 The version lives in four places (server `main.lua`, client `copsAndRobbers.lua`, `mod_info/.../info.json`, the
 `docs/FEATURES.md` heading); `tests/test_version.lua` checks they agree and the other tests read it from the server.

@@ -6,7 +6,8 @@ test_dir="$root/.testserver"
 active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
 snapshot_make() {
   env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u GNUMAKEFLAGS -u MAKEFILES \
-    -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER make -C "$snapshot" "$@"
+    -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER \
+    -u PLAYTEST_SERVER_UNIT -u PLAYTEST_SERVER_BIND_TO -u PLAYTEST_SERVER_OWNER make -C "$snapshot" "$@"
 }
 case ${1:-} in
   start|start-test)
@@ -26,11 +27,33 @@ case ${1:-} in
     else
       dir=$test_dir; other=$local_dir; unit=cnr-testserver; other_unit=cnr-localserver
     fi
+    managed=false
+    if [[ -v PLAYTEST_SERVER_UNIT || -v PLAYTEST_SERVER_BIND_TO || -v PLAYTEST_SERVER_OWNER ]]; then
+      if [[ $1 != start-test || ${PLAYTEST:-} != 1 || ! -v PLAYTEST_KEEP ||
+            ! ${PLAYTEST_SERVER_UNIT:-} =~ ^arcade-([A-Za-z0-9_][A-Za-z0-9_-]*)-server\.service$ ]] ||
+         [[ ${PLAYTEST_SERVER_BIND_TO:-} != "arcade-playtest-${BASH_REMATCH[1]}.service" ||
+            ! ${PLAYTEST_SERVER_OWNER:-} =~ ^[0-9a-f]{24}$ ]]; then
+        echo 'Invalid managed server handoff from the Arcade playtest conductor.' >&2; exit 1
+      fi
+      managed=true
+    fi
     if active "$other_unit"; then echo "$other_unit is running; run make stop first." >&2; exit 1; fi
-    mkdir -p "$dir"
-    for file in BeamMP-Server ServerConfig.toml; do
-      if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
-    done
+    if $managed; then
+      if active "$unit"; then echo "$unit is running; run make stop first." >&2; exit 1; fi
+      unit=$PLAYTEST_SERVER_UNIT
+      if [[ ! -f $dir/.arcade-playtest-server ]]; then
+        echo 'Managed staging requires a provisioned managed test server.' >&2; exit 1
+      fi
+      server=$("$ARCADE_BASE/probes/playtest/provision-server" "$dir")
+      if [[ $server != *$'\nmanaged=yes' ]]; then
+        echo 'Managed staging requires a verified managed test server.' >&2; exit 1
+      fi
+    else
+      mkdir -p "$dir"
+      for file in BeamMP-Server ServerConfig.toml; do
+        if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
+      done
+    fi
     if [[ ! -f $dir/BeamMP-Server || ! -f $dir/ServerConfig.toml ]]; then
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
@@ -116,15 +139,23 @@ case ${1:-} in
     if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
     fi
-    if active "$unit"; then systemctl --user stop "$unit"; fi
+    if ! $managed && active "$unit"; then systemctl --user stop "$unit"; fi
     start_command=$1
-    trap 'echo "Server is down; run make $start_command to restart it after resolving the error." >&2' ERR
+    if ! $managed; then
+      trap 'echo "Server is down; run make $start_command to restart it after resolving the error." >&2' ERR
+    fi
     snapshot_make -f "$root/Makefile" -o package install-server SERVER="$dir"
     if [[ ${PLAYTEST:-0} == 1 && -z ${PLAYTEST_KEEP+x} ]]; then
       "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
-    systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    if $managed; then
+      systemd-run --user "--unit=$unit" --remain-after-exit --description="Arcade playtest server $PLAYTEST_SERVER_OWNER" \
+        -p "BindsTo=$PLAYTEST_SERVER_BIND_TO" -p "After=$PLAYTEST_SERVER_BIND_TO" "--working-directory=$dir" \
+        /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -c 'exec ./BeamMP-Server <> console.in > server-run.out 2>&1'
+    else
+      systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    fi
     if [[ -n $keep_stage ]]; then
       trap - ERR
       if [[ -d $PLAYTEST_KEEP && ! -L $PLAYTEST_KEEP ]]; then

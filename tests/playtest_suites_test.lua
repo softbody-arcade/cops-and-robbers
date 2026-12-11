@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -316,12 +316,14 @@ local function validateClientDeclaration(spec, file)
     if type(value) == "string" then value = {kind = value} end
     assert(type(value) == "table", file .. ": role " .. role .. " must be a kind or an object")
     for key in pairs(value) do
-      assert(key == "kind" or key == "late" or key == "start", file .. ": role " .. role .. " has unknown field " .. key)
+      assert(key == "kind" or key == "late" or key == "start" or key == "auth", file .. ": role " .. role .. " has unknown field " .. key)
     end
     assert(value.kind == "own" or value.kind == "extra", file .. ": role " .. role .. " has invalid kind")
     assert(value.late == nil or type(value.late) == "boolean", file .. ": role " .. role .. " has invalid late")
     assert(value.start == nil or (type(value.start) == "string" and value.start:match("^[%a_][%w_]*$")),
       file .. ": role " .. role .. " has invalid start")
+    assert(value.auth == nil or value.auth == "guest" or value.kind == "own" and value.auth == "account",
+      file .. ": role " .. role .. " has invalid auth")
     if value.kind == "own" then own = own + 1 else extra = extra + 1 end
   end
   assert(own == 1, file .. " needs exactly one own role")
@@ -342,6 +344,50 @@ do
   end
 end
 
+do
+  local file = assert(io.open("probes/playtest/suites/cnr_playtest_smoke.clients.json"))
+  local roles = decodeJson(file:read("a"))
+  file:close()
+  assert(roles.you.kind == "own" and roles.you.auth == "guest" and roles.you.start == "synced")
+  roles.you = nil
+  assert(not next(roles), "smoke suite starts just the synced guest primary client")
+  local server, session, loaded, payload, hudPushFailed, calls = {}, false, false, nil, false, 0
+  local gui = {trigger = function() calls = calls + 1 end}
+  local trigger = gui.trigger
+  local env = setmetatable({
+    worldReadyState = 1,
+    MPCoreNetwork = {isMPSession = function() return session end, getCurrentServer = function() return server end},
+    extensions = {isExtensionLoaded = function(name) return name == "copsAndRobbers" and loaded end},
+    guihooks = gui,
+    require = function(name)
+      assert(name == "copsAndRobbers/hudfeed")
+      return {pushNow = function()
+        if hudPushFailed then error("HUD failure") end
+        gui.trigger("CnRHud", payload)
+      end}
+    end,
+  }, {__index = _G})
+  local steps = loadSuite("cnr_playtest_smoke", env)
+  local verdicts = {}
+  local ctx = {role = "you", pass = function(name) verdicts[name] = true end}
+  assert(not steps[1].poll(ctx), "smoke cannot pass before joining")
+  session, server.ip, server.port = true, "127.0.0.1", 30814
+  assert(not steps[1].poll(ctx), "smoke cannot pass before the world is ready")
+  env.worldReadyState, server.ip = 2, "192.0.2.1"
+  assert(not steps[1].poll(ctx), "smoke cannot pass on a nonlocal server")
+  server.ip = "127.0.0.1"
+  assert(steps[1].poll(ctx) and verdicts[steps[1].name], "smoke records the synced local session")
+  assert(not steps[2].poll(ctx) and calls == 0, "smoke waits for the Cops and Robbers extension")
+  loaded, payload = true, {visible = true, mode = "lobby", lobby = {}}
+  assert(not steps[2].poll(ctx), "smoke needs a lobby with server-supplied state")
+  payload.lobby.color = "#adc7e3"
+  assert(steps[2].poll(ctx) and verdicts[steps[2].name] and calls == 2 and gui.trigger == trigger,
+    "smoke observes and forwards the actual lobby payload")
+  hudPushFailed = true
+  local ok = pcall(steps[2].poll, ctx)
+  assert(not ok and gui.trigger == trigger, "smoke restores the hook if the HUD push fails")
+end
+
 local declarations = io.popen('ls probes/playtest/suites')
 local declared = 0
 for file in declarations:lines() do
@@ -360,7 +406,7 @@ end
 declarations:close()
 assert(declared > 0, "no client declarations found")
 for _, bad in ipairs({'{"a": "own", "b": "own"}', '{"A": "own"}', '{"a": {"kind": "own", "late": "yes"}}',
-  '{"a": "own", "b": "extra", "c": "extra", "d": "extra"}', '{"a": {"kind": "guest"}}'}) do
+  '{"a": "own", "b": "extra", "c": "extra", "d": "extra"}', '{"a": {"kind": "guest"}}', '{"a": "own", "b": {"kind": "extra", "auth": "account"}}'}) do
   local ok = pcall(function()
     validateClientDeclaration(decodeJson(bad), "fixture")
   end)

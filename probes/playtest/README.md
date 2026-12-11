@@ -1,6 +1,25 @@
 # Cops and Robbers playtests
 
-Use an arcade-base checkout containing the shared playtest runner from arcade-base#44. Install the runner, Arcade Playtest app and these suites into the BeamNG user folder with the following command. Replace the bracketed paths with your local directories.
+## First playtest
+
+On native Linux, install BeamNG.drive, BeamMP Launcher, and the [development prerequisites](../../docs/DEVELOPMENT.md). From a trusted checkout of `develop`, initialize the submodule and run the guest smoke suite.
+
+```sh
+git submodule update --init -- base
+make playtest SUITE=cnr_playtest_smoke
+```
+
+The command uses the clean Arcade Base release pinned to the checkout. During integration before the runner is released and pinned, set `ARCADE_BASE` to an explicit trusted Arcade Base checkout containing the runner and provisioner. The suite stages `origin/develop` by default. Use `SHA=<reviewed full commit ID>` to stage another reviewed maintainer commit containing the suite.
+
+On first use the runner can download the verified Linux BeamMP server. It starts a private loopback server and a guest client with a separate playtest profile. If `.testserver/` already contains a complete loopback fixture, the run uses its settings and existing server lifecycle. The run reports a partial fixture so you can finish its setup. See the [test server requirements](../../docs/DEVELOPMENT.md#development).
+
+The smoke suite checks the synced local BeamMP session and the Cops and Robbers lobby HUD. Find the results and staged commit under `.playtest/`. The managed game and server close when the run finishes or is cancelled. Respond in the playtest window if BeamNG asks you to complete its initial setup.
+
+Some suites use a persistent BeamMP account. Run `make playtest-sign-in`, sign in to BeamMP in that window, and close it once sign-in is ready. This opens the managed profile without staging or joining a server.
+
+## Manual suites
+
+Use a trusted Arcade Base checkout containing the shared playtest kit. Install the runner, Arcade Playtest app and these suites into the BeamNG user folder with the following command. Replace the bracketed paths with your local directories.
 
 ```sh
 "<arcade-base>/probes/playtest/install.sh" --suites "<cops-and-robbers>/probes/playtest/suites" "<BeamNG user folder>/current"
