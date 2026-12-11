@@ -691,23 +691,32 @@ return function(h)
   step("runner", "guest ready to rejoin", "Keep the observed Help marker until the managed guest returns.", function(ctx)
     assert(arcade.apps.helpSeen(), "first-join Help close did not persist")
     ctx.state.helpFile, ctx.state.helpOpen = nil, nil
+    ctx.state.beforeRejoin = true
     ctx.signal("guest-rejoin-ready")
   end)
   waitFor("you", "wait for guest readiness to rejoin", "runner", "guest-rejoin-ready", 180)
+  add("you", h.wait("wait for the guest to publish its completed outcome", 2))
   add("you", h.request("restart guest after closing help", "rejoin", "runner", {resumeAt = "guest rejoin listeners"}, 480))
-  waitFor("runner", "guest waits for restart", "you", "second-help-observed", 490)
   step("runner", "guest rejoin listeners", "Read the lobby after the managed restart.", function(ctx)
-    listenDom(ctx.state)
+    if not ctx.state.beforeRejoin then listenDom(ctx.state) end
   end)
-  dom("runner", "Help stays closed after rejoin", "Verify the real lobby and that How to play does not reopen after closing it.", [[
-    if (first(".hud-lobby") && !first(".how-to-play")) return true
-  ]], function(ctx)
-    return ctx.elapsed() >= 3 and arcade.apps.placed() and arcade.apps.isOpen("hud") and
-      arcade.apps.isOpen("announce") and arcade.apps.helpSeen() and not arcade.apps.isOpen("howto")
-  end, nil, 120)
-  step("runner", "guest rejoin observed", "Signal that the restarted profile retains the first-join preference.", function(ctx)
-    ctx.signal("second-help-observed")
-  end)
+  local rejoinRead
+  steps.required.runner[#steps.required.runner + 1] = "Help stays closed after rejoin"
+  step("runner", "Help stays closed after rejoin", "Verify the real lobby and that How to play does not reopen after closing it.", function(ctx)
+    if ctx.state.beforeRejoin then return end
+    rejoinRead = readDom(ctx.state, [[
+      if (first(".hud-lobby") && !first(".how-to-play")) return true
+    ]])
+  end, function(ctx)
+    if ctx.state.beforeRejoin then return true end
+    if ctx.elapsed() < 3 or not arcade.apps.placed() or not arcade.apps.isOpen("hud")
+      or not arcade.apps.isOpen("announce") or not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
+    if rejoinRead(ctx.t) then
+      ctx.pass("Help stays closed after rejoin", "lobby HUD visible and the persisted first-join preference retained")
+      ctx.signal("second-help-observed")
+      return true
+    end
+  end, 120)
   waitFor("you", "wait for guest rejoin observation", "runner", "second-help-observed", 120)
   step("you", "restore host settings", "Restore the confirmed host settings before the suite ends.", function(ctx)
     save(ctx, "restore", ctx.state.saved)
