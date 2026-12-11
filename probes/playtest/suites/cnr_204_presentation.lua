@@ -549,12 +549,13 @@ return function(h)
     function() return {role = clientRole == "you" and "Cop" or "Runner"} end, 70)
     look(clientRole, "HUD " .. clientRole .. " chase", "Compare the chase readouts, role indicator, placement and how the text fits.")
     step(clientRole, clientRole .. " chase captured", "Keep the chase active until both clients capture their chase HUD.", function(ctx)
+      ctx.state.capturedAt = ctx.t
       ctx.signal("chase-captured")
     end)
   end
   step("you", "end real round", "Use the normal End command after both clients capture the running HUD.", nil, function(ctx)
-    local p = ctx.state.panel
-    if p.phase == "running" and p.elapsed >= 3 and ctx.signaled("runner", "chase-captured") then
+    local s = ctx.state
+    if s.release and not s.roundEnd and ctx.t - s.capturedAt >= 3 and ctx.signaled("runner", "chase-captured") then
       command(ctx, "end")
       return true
     end
