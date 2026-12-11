@@ -1,0 +1,1 @@
+../../../../../server/CopsAndRobbers/cnr/settingsGame.lua

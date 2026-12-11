@@ -1,28 +1,29 @@
 local leaderboard = require("cnr.leaderboard")
+local leaderboardStore = require("arcade.leaderboard")
 
 local function run(player, s, model)
   return {player=player, survivedSeconds=s, map="west_coast_usa", model=model or "pickup", config="x", releasedAt=0, endedAt=s, endReason="caught"}
 end
 
-test("load handles nil and missing runs", function()
-  assertEq(leaderboard.load(nil).format, 2)
-  assertEq(#leaderboard.load(nil).runs, 0)
-  assertEq(#leaderboard.load({}).runs, 0)
-  assertEq(#leaderboard.load({runs={run("a", 1)}}).runs, 1)
+test("document handles nil and missing runs", function()
+  assertEq(leaderboardStore.document(nil).format, 2)
+  assertEq(#leaderboardStore.document(nil).runs, 0)
+  assertEq(#leaderboardStore.document({}).runs, 0)
+  assertEq(#leaderboardStore.document({runs={run("a", 1)}}).runs, 1)
 end)
 
-test("add appends", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, run("a", 1))
-  leaderboard.add(b, run("a", 2))
+test("append adds runs", function()
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, run("a", 1))
+  leaderboardStore.append(b, run("a", 2))
   assertEq(#b.runs, 2)
 end)
 
 test("best keeps max per player sorted descending", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, run("Reinder", 100))
-  leaderboard.add(b, run("Bob", 300, "etk800"))
-  leaderboard.add(b, run("Reinder", 200))
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, run("Reinder", 100))
+  leaderboardStore.append(b, run("Bob", 300, "etk800"))
+  leaderboardStore.append(b, run("Reinder", 200))
   local best = leaderboard.best(b)
   assertEq(#best, 2)
   assertEq(best[1].player, "Bob"); assertEq(best[1].survivedSeconds, 300); assertEq(best[1].model, "etk800")
@@ -30,8 +31,8 @@ test("best keeps max per player sorted descending", function()
 end)
 
 test("best respects limit, default 10", function()
-  local b = leaderboard.load(nil)
-  for i = 1, 12 do leaderboard.add(b, run("p" .. i, i)) end
+  local b = leaderboardStore.document(nil)
+  for i = 1, 12 do leaderboardStore.append(b, run("p" .. i, i)) end
   assertEq(#leaderboard.best(b), 10)
   assertEq(#leaderboard.best(b, 3), 3)
   assertEq(leaderboard.best(b, 3)[1].player, "p12")
@@ -45,9 +46,9 @@ test("formatTime", function()
 end)
 
 test("best filters by map", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, {player="A", survivedSeconds=100, map="italy"})
-  leaderboard.add(b, {player="B", survivedSeconds=50, map="west_coast_usa"})
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, {player="A", survivedSeconds=100, map="italy"})
+  leaderboardStore.append(b, {player="B", survivedSeconds=50, map="west_coast_usa"})
   assertEq(#leaderboard.best(b, 10, "italy"), 1)
   assertEq(leaderboard.best(b, 10, "italy")[1].player, "A")
   assertEq(#leaderboard.best(b, 10), 2)
@@ -55,10 +56,10 @@ end)
 
 
 test("best groups runs by account key and shows the latest name", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, {player="guest123", key="beammp:7", survivedSeconds=100, endedAt=1})
-  leaderboard.add(b, {player="Reinder", key="beammp:7", survivedSeconds=50, endedAt=2})
-  leaderboard.add(b, {player="Bob", survivedSeconds=80, endedAt=3})
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, {player="guest123", key="beammp:7", survivedSeconds=100, endedAt=1})
+  leaderboardStore.append(b, {player="Reinder", key="beammp:7", survivedSeconds=50, endedAt=2})
+  leaderboardStore.append(b, {player="Bob", survivedSeconds=80, endedAt=3})
   local best = leaderboard.best(b)
   assertEq(#best, 2)
   assertEq(best[1].player, "Reinder"); assertEq(best[1].survivedSeconds, 100)
@@ -66,12 +67,12 @@ end)
 
 
 test("validShape accepts a missing file or a current board with a runs table", function()
-  assertEq(leaderboard.validShape(nil), true)
-  assertEq(leaderboard.validShape({ format = 2, runs = {} }), true)
-  assertEq(leaderboard.validShape({ runs = {} }), false)
-  assertEq(leaderboard.validShape({ format = 1, runs = {} }), false)
-  assertEq(leaderboard.validShape({ format = 2, runs = 5 }), false)
-  assertEq(leaderboard.validShape({1, 2}), false)
+  assertEq(leaderboardStore.validShape(nil), true)
+  assertEq(leaderboardStore.validShape({ format = 2, runs = {} }), true)
+  assertEq(leaderboardStore.validShape({ runs = {} }), false)
+  assertEq(leaderboardStore.validShape({ format = 1, runs = {} }), false)
+  assertEq(leaderboardStore.validShape({ format = 2, runs = 5 }), false)
+  assertEq(leaderboardStore.validShape({1, 2}), false)
 end)
 
 local function fullRun(o)
@@ -84,12 +85,12 @@ local function fullRun(o)
 end
 
 local function statsBoard()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, fullRun({ player = "Bob", s = 100, at = 1, catchers = { "Ann" }, catcherKeys = { "k:Ann" },
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, fullRun({ player = "Bob", s = 100, at = 1, catchers = { "Ann" }, catcherKeys = { "k:Ann" },
     cops = { "k:Ann", "k:Cid" }, copNames = { "Ann", "Cid" }, copSight = { 50, 30 }, hidden = 40, lost = 2 }))
-  leaderboard.add(b, fullRun({ player = "Bob", s = 200, at = 2, map = "italy", reason = "escaped",
+  leaderboardStore.append(b, fullRun({ player = "Bob", s = 200, at = 2, map = "italy", reason = "escaped",
     cops = { "k:Ann" }, copNames = { "Ann" }, copSight = { 10 }, hidden = 100, lost = 1 }))
-  leaderboard.add(b, fullRun({ player = "Ann", s = 50, at = 3, catchers = { "Bob" }, catcherKeys = { "k:Bob" },
+  leaderboardStore.append(b, fullRun({ player = "Ann", s = 50, at = 3, catchers = { "Bob" }, catcherKeys = { "k:Bob" },
     cops = { "k:Bob", "k:Cid" }, copNames = { "Bob", "Cid" }, copSight = { 40, 5 } }))
   return b
 end
@@ -136,31 +137,31 @@ end)
 
 test("a renamed player shows the latest name everywhere", function()
   local b = statsBoard()
-  leaderboard.add(b, fullRun({ player = "Ann", s = 10, at = 9, cops = { "k:Bob" }, copNames = { "Bobby" }, copSight = { 1 } }))
+  leaderboardStore.append(b, fullRun({ player = "Ann", s = 10, at = 9, cops = { "k:Bob" }, copNames = { "Bobby" }, copSight = { 1 } }))
   local p = byName(leaderboard.players(b, nil, 20))
   assertEq(p.Bobby ~= nil, true); assertEq(p.Bob, nil)
 end)
 
 test("a renamed player shows the latest name in every tab and map filter", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, fullRun({ player = "Ann", s = 50, at = 1, map = "italy", catchers = { "Bob" }, catcherKeys = { "k:Bob" },
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, fullRun({ player = "Ann", s = 50, at = 1, map = "italy", catchers = { "Bob" }, catcherKeys = { "k:Bob" },
     cops = { "k:Bob" }, copNames = { "Bob" }, copSight = { 10 } }))
-  leaderboard.add(b, fullRun({ player = "Robert", key = "k:Bob", s = 80, at = 2 }))
+  leaderboardStore.append(b, fullRun({ player = "Robert", key = "k:Bob", s = 80, at = 2 }))
   assertEq(leaderboard.cops(b, nil, 10)[1].name, "Robert")
   assertEq(byName(leaderboard.players(b, "italy", 20)).Robert ~= nil, true)
   assertEq(byName(leaderboard.players(b, "italy", 20)).Bob, nil)
-  local early = leaderboard.load(nil)
-  leaderboard.add(early, fullRun({ player = "Bob", s = 90, at = 1 }))
-  leaderboard.add(early, fullRun({ player = "Ann", s = 10, at = 2, cops = { "k:Bob" }, copNames = { "Robert" }, copSight = { 1 } }))
+  local early = leaderboardStore.document(nil)
+  leaderboardStore.append(early, fullRun({ player = "Bob", s = 90, at = 1 }))
+  leaderboardStore.append(early, fullRun({ player = "Ann", s = 10, at = 2, cops = { "k:Bob" }, copNames = { "Robert" }, copSight = { 1 } }))
   assertEq(leaderboard.runners(early, nil, 10)[1].player, "Robert")
 end)
 
 test("the mode filter counts runs without a mode as random", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, fullRun({ player = "Ann", s = 50, at = 1 }))
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, fullRun({ player = "Ann", s = 50, at = 1 }))
   local evo = fullRun({ player = "Bob", s = 90, at = 2 })
   evo.mode = "evolving"
-  leaderboard.add(b, evo)
+  leaderboardStore.append(b, evo)
   assertEq(#leaderboard.runners(b, { mode = "evolving" }, 10), 1)
   assertEq(leaderboard.runners(b, { mode = "evolving" }, 10)[1].player, "Bob")
   assertEq(leaderboard.runners(b, { mode = "random" }, 10)[1].player, "Ann")
@@ -175,10 +176,10 @@ test("cops rows count assists by the same rule as players", function()
   local b = statsBoard()
   local c = byName(leaderboard.cops(b, nil, 10, 20))
   assertEq(c.Ann.assists, 0); assertEq(c.Bob.assists, 0)
-  b = leaderboard.load(nil)
-  leaderboard.add(b, fullRun({ player = "Bob", s = 100, at = 1, catchers = { "Ann" }, catcherKeys = { "k:Ann" },
+  b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, fullRun({ player = "Bob", s = 100, at = 1, catchers = { "Ann" }, catcherKeys = { "k:Ann" },
     cops = { "k:Ann", "k:Cid" }, copNames = { "Ann", "Cid" }, copSight = { 50, 30 } }))
-  leaderboard.add(b, fullRun({ player = "Bob", s = 100, at = 2, catchers = { "Cid" }, catcherKeys = { "k:Cid" },
+  leaderboardStore.append(b, fullRun({ player = "Bob", s = 100, at = 2, catchers = { "Cid" }, catcherKeys = { "k:Cid" },
     cops = { "k:Ann", "k:Cid" }, copNames = { "Ann", "Cid" }, copSight = { 10, 50 } }))
   local rows = byName(leaderboard.cops(b, nil, 10, 20))
   assertEq(rows.Cid.assists, 1); assertEq(rows.Ann.assists, 0)
@@ -187,7 +188,7 @@ end)
 
 test("cops rank catches first and assists second, including assists without catches", function()
   local b = statsBoard()
-  leaderboard.add(b, fullRun({ player = "Runner", s = 20, catchers = { "Kim" }, catcherKeys = { "k:Kim" },
+  leaderboardStore.append(b, fullRun({ player = "Runner", s = 20, catchers = { "Kim" }, catcherKeys = { "k:Kim" },
     cops = { "k:Ann", "k:Cid", "k:Pat" }, copNames = { "Ann", "Cid", "Pat" }, copSight = { 10, 10, 0 } }))
   local rows = leaderboard.cops(b)
   assertEq(#rows, 4)
@@ -216,12 +217,12 @@ test("rounds lists newest first with cops and sight share", function()
 end)
 
 test("an old run without a timeline or sight data", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, { player = "Old", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught" })
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, { player = "Old", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught" })
   local r = leaderboard.rounds(b, nil, 10)[1]
   assertEq(r.timeline, nil)
   assertEq(#r.cops, 0)
-  leaderboard.add(b, fullRun({ player = "Dim", s = 80, at = 6, cops = { "k:A" }, copNames = { "A" }, copSight = { 20 } }))
+  leaderboardStore.append(b, fullRun({ player = "Dim", s = 80, at = 6, cops = { "k:A" }, copNames = { "A" }, copSight = { 20 } }))
   local d = leaderboard.rounds(b, nil, 10)[1]
   assertEq(d.cops[1].sightPct, nil)
   assertEq(d.timeline, nil)
@@ -230,10 +231,10 @@ test("an old run without a timeline or sight data", function()
 end)
 
 test("a run saved with a timeline is tracked even when nothing happened", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, { player = "Old", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught" })
-  leaderboard.add(b, { player = "Clean", survivedSeconds = 30, map = "italy", endedAt = 6, endReason = "caught", timeline = {} })
-  leaderboard.add(b, { player = "Busy", survivedSeconds = 90, map = "italy", endedAt = 7, endReason = "escaped",
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, { player = "Old", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught" })
+  leaderboardStore.append(b, { player = "Clean", survivedSeconds = 30, map = "italy", endedAt = 6, endReason = "caught", timeline = {} })
+  leaderboardStore.append(b, { player = "Busy", survivedSeconds = 90, map = "italy", endedAt = 7, endReason = "escaped",
     timeline = { { t = 3, kind = "lost", name = "Busy" } } })
   local list = leaderboard.rounds(b, nil, 10)
   assertEq(list[1].player, "Busy"); assertEq(list[1].tracked, true); assertEq(#list[1].timeline, 1)
@@ -250,19 +251,19 @@ test("rounds also gives how many rounds match the filter", function()
 end)
 
 test("rounds pass the run's conditions on", function()
-  local b = leaderboard.load(nil)
-  leaderboard.add(b, { player = "A", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught", sky = { time = "night", weather = "snow" } })
-  leaderboard.add(b, { player = "B", survivedSeconds = 60, map = "italy", endedAt = 6, endReason = "caught" })
+  local b = leaderboardStore.document(nil)
+  leaderboardStore.append(b, { player = "A", survivedSeconds = 60, map = "italy", endedAt = 5, endReason = "caught", sky = { time = "night", weather = "snow" } })
+  leaderboardStore.append(b, { player = "B", survivedSeconds = 60, map = "italy", endedAt = 6, endReason = "caught" })
   local list = leaderboard.rounds(b, nil, 10)
   assertEq(list[2].sky.weather, "snow"); assertEq(list[1].sky, nil)
 end)
 
 test("the traffic filter splits runs with and without traffic", function()
-  local b = leaderboard.load(nil)
+  local b = leaderboardStore.document(nil)
   local a = run("A", 300); a.traffic = 5
   local plain = run("B", 200)
   local zero = run("C", 100); zero.traffic = 0
-  leaderboard.add(b, a); leaderboard.add(b, plain); leaderboard.add(b, zero)
+  leaderboardStore.append(b, a); leaderboardStore.append(b, plain); leaderboardStore.append(b, zero)
   local with = leaderboard.runners(b, { traffic = "with" }, 10)
   assertEq(#with, 1); assertEq(with[1].player, "A")
   local without = leaderboard.runners(b, { traffic = "without" }, 10)
@@ -273,12 +274,12 @@ test("the traffic filter splits runs with and without traffic", function()
 end)
 
 test("traffic for the runner only is its own kind in the filter and reaches the rounds list", function()
-  local b = leaderboard.load(nil)
+  local b = leaderboardStore.document(nil)
   local all = run("A", 300); all.traffic = 5
   local runnerOnly = run("B", 200); runnerOnly.traffic = 5; runnerOnly.trafficRunnerOnly = true
   all.catchers = { "Lee" }; runnerOnly.catchers = { "Kim" }
   local none = run("C", 100)
-  leaderboard.add(b, all); leaderboard.add(b, runnerOnly); leaderboard.add(b, none)
+  leaderboardStore.append(b, all); leaderboardStore.append(b, runnerOnly); leaderboardStore.append(b, none)
   local with = leaderboard.runners(b, { traffic = "with" }, 10)
   assertEq(#with, 1); assertEq(with[1].player, "A")
   local runner = leaderboard.runners(b, { traffic = "runner" }, 10)
@@ -294,9 +295,9 @@ test("traffic for the runner only is its own kind in the filter and reaches the 
 end)
 
 test("a timeline cause reaches the rounds list", function()
-  local b = leaderboard.load(nil)
+  local b = leaderboardStore.document(nil)
   local r = run("Bob", 60)
   r.timeline = { { t = 3, kind = "penalty", name = "Bob", seconds = 10, cause = "traffic" } }
-  leaderboard.add(b, r)
+  leaderboardStore.append(b, r)
   assertEq(leaderboard.rounds(b)[1].timeline[1].cause, "traffic")
 end)

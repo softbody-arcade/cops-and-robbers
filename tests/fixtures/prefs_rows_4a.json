@@ -1,0 +1,37 @@
+{
+  "rows": [
+    { "key": "headlights", "label": "Auto headlights", "desc": "On at night and in bad weather", "kind": "bool" },
+    { "key": "beam", "label": "Searchlight beam", "desc": "The helicopter's beam in the air; off helps the frame rate", "kind": "bool" },
+    { "key": "sound", "label": "Helicopter sound", "desc": "The police helicopter's rotor; heard from far off", "kind": "bool" },
+    { "key": "model", "label": "Helicopter model", "desc": "The police helicopter's body and lights, seen from far off", "kind": "bool" },
+    { "key": "lightning", "label": "Lightning flashes", "desc": "Show flashes and bolts during thunderstorms. Thunder still plays.", "kind": "bool" },
+    {
+      "key": "siren",
+      "label": "Siren",
+      "desc": "As a cop, once cops are released",
+      "kind": "bool",
+      "disabled": { "when": { "key": "sirensAllowed", "is": false }, "desc": "Turned off by the host" }
+    },
+    {
+      "key": "route",
+      "label": "Route to the runner",
+      "desc": "As a cop",
+      "kind": "choice",
+      "options": [
+        { "value": "always", "label": "Always" },
+        { "value": "sight", "label": "Out of sight" },
+        { "value": "never", "label": "Never" }
+      ]
+    },
+    {
+      "key": "sighting",
+      "label": "Runner's position",
+      "desc": "As a cop",
+      "kind": "choice",
+      "options": [
+        { "value": "place", "label": "Place name" },
+        { "value": "distance", "label": "Distance" }
+      ]
+    }
+  ]
+}

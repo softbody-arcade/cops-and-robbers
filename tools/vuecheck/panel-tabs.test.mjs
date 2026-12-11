@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
+import { readFileSync } from "node:fs"
 import { mock } from "node:test"
 import * as Vue from "vue"
 import { apps, buttonFor, controls, descendants, loadUi, node, renderer } from "./mount-ui.mjs"
 
 const events = new EventEmitter()
 const calls = []
+const settingsList = JSON.parse(readFileSync(new URL("../../tests/fixtures/settings_list_4a.json", import.meta.url)))
 const BngTabs = {
   props: ["modelValue"],
   emits: ["update:modelValue"],
@@ -74,6 +76,7 @@ const app = renderer.createApp(module.namespace.default)
 app.mount(root)
 try {
   await update()
+  events.emit("ArcadeSettingsList", settingsList)
   await click("Settings")
   descendants(root).find(n => n.text.startsWith("More settings (")).parent.props.onClick()
   await Vue.nextTick()
@@ -142,6 +145,9 @@ try {
   events.emit("CnRPanel", {})
   await Vue.nextTick()
   await update()
+  events.emit("ArcadeSettingsList", settingsList)
+  await Vue.nextTick()
+  assert.ok(findText("Head start"), "the reconnected panel shows the settings list")
   assert.equal(findText("Runner countdown"), undefined, "a disconnected panel drops its fold state")
   await click("Car")
   assert.equal(calls.some(c => c.includes(".newBuild(") || c.includes('"action":"settings"')), false)

@@ -4,6 +4,7 @@
       v-if="settingsShown"
       v-model:draft="colorDraft"
       :settings="settings"
+      :rows="prefsRows"
       @pick="hex => ui({ action: 'color', hex })"
       @clear="clearColor"
       @setting="(key, value) => ui({ action: 'setting', key, value })"
@@ -44,7 +45,7 @@ import HudSettings from "./HudSettings.vue"
 import HudSpectate from "./HudSpectate.vue"
 import HudTab from "./HudTab.vue"
 
-const { hud, ui } = useCnrHud("hud")
+const { hud, ui, prefsRows, requestPrefs } = useCnrHud("hud")
 const box = ref(null)
 const stack = ref(null)
 const fit = useFit(box, stack)
@@ -72,6 +73,10 @@ watch(settingsAllowed, allowed => {
   stopGapTimer()
   if (!allowed && settingsOpen.value) gapTimer = setTimeout(closeSettings, GAP_MS)
 })
+
+watch(settingsShown, shown => {
+  if (shown) requestPrefs()
+}, { flush: "sync" })
 
 onBeforeUnmount(stopGapTimer)
 
