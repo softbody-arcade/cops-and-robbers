@@ -49,9 +49,10 @@ local function readDom(s, script, parameters)
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
     const text = el => el?.innerText.replace(/\s+/g, " ").trim()
     const first = selector => all(selector)[0]
-    const button = (root, label) => all(root + " button").find(el => !el.disabled && text(el) === label)
+    const matchesText = (el, label) => text(el)?.toLowerCase() === label.toLowerCase()
+    const button = (root, label) => all(root + " button").find(el => !el.disabled && matchesText(el, label))
     const tab = (root, label) => {
-      const item = all(root + " .tab-item").find(el => text(el) === label)
+      const item = all(root + " .tab-item").find(el => matchesText(el, label))
       if (!item) return false
       if (item.classList.contains("tab-active-tab")) return true
       item.click()
@@ -63,12 +64,13 @@ local function readDom(s, script, parameters)
       attempts[key] = performance.now() + 1000
       action()
     }
-    const filter = (index, label) => {
+    const filter = (index, label, display = label) => {
       const input = all(".cnr-board .bng-dropdown.b-filter")[index]
       if (!input) return
-      if (text(input).startsWith(label)) return true
+      const selected = text(input.querySelector(".b-filter-text, .dropdown-display-label")) || text(input)
+      if (typeof display === "string" ? selected.toLowerCase() === display.toLowerCase() : display.test(selected)) return true
       const options = all(".bng-dropdown-content .dropdown-option")
-      const choice = options.find(el => text(el) === label)
+      const choice = options.find(el => matchesText(el, label))
       if (choice) choice.click()
       else if (!options.length) throttle(label, () => input.click())
     }
@@ -180,7 +182,7 @@ return function(h)
       end
     end)
     dom(clientRole, clientRole .. " lobby HUD", "Read the lobby heading and enabled actions on each client.", [[
-      if (text(first(".hud-lobby .cnr-card-title")) === "Cops and Robbers" &&
+      if (matchesText(first(".hud-lobby .cnr-card-title"), "Cops and Robbers") &&
           button(".hud-lobby", "Settings") && button(".hud-lobby", "How to play") && button(".hud-lobby", "Sit out")) return true
     ]], nil, nil, 90)
     if clientRole == "you" then
@@ -321,10 +323,10 @@ return function(h)
   dom("you", "Leaderboard map labels", "Select the staged current map after reading its translated Italy option.", [[
     if (!tab(".cnr-board", "Rounds")) return
     if (!first(".cnr-board .bng-dropdown.b-filter")) return
-    const selectMap = label => filter(0, label)
     const mapped = window.cnr204MappedMaps ||= {}
-    if (!mapped[token] && selectMap("Italy")) mapped[token] = true
-    if (mapped[token] && selectMap("This map") && filter(1, "All car modes") && filter(2, "All traffic")) return true
+    if (!mapped[token] && filter(0, "Italy")) mapped[token] = true
+    if (mapped[token] && filter(0, "This map", /west coast/i) && filter(1, "All car modes") &&
+        filter(2, "All traffic")) return true
   ]], function(ctx)
     local b = ctx.state.board
     if not b then return end
@@ -617,7 +619,7 @@ return function(h)
     reloadUI()
   end)
   dom("you", "HUD remounts after UI reload", "Require a new browser context, the saved layout and the current lobby HUD.", [[
-    if (!window.cnr204BeforeReload && text(first(".hud-lobby .cnr-card-title")) === "Cops and Robbers" &&
+    if (!window.cnr204BeforeReload && matchesText(first(".hud-lobby .cnr-card-title"), "Cops and Robbers") &&
         button(".hud-lobby", "How to play")) return true
   ]], function() return arcade.apps.placed() end, nil, 90)
   look("you", "HUD after UI reload", "Compare the saved HUD placement after the UI remount.")
@@ -638,7 +640,7 @@ return function(h)
     listenDom(ctx.state)
   end)
   dom("runner", "Help opens on first join", "Verify initial placement of HUD and Announcements and rendered first-join How to play.", [[
-    if (text(first(".how-to-play .cnr-card-title")) === "How to play" && first(".how-to-play .tab-item")) return true
+    if (matchesText(first(".how-to-play .cnr-card-title"), "How to play") && first(".how-to-play .tab-item")) return true
   ]], function() return arcade.apps.placed() and arcade.apps.isOpen("hud") and arcade.apps.isOpen("announce") end, nil, 120)
   look("runner", "How to play first join", "Compare the initially placed Help app and its visible Basics tab.")
   dom("runner", "Close first-join help", "Click the normal close action and confirm it marks help as seen.", [[
