@@ -2,7 +2,7 @@
 
 ## Why
 
-[Cops and Robbers #204](https://github.com/softbody-arcade/cops-and-robbers/issues/204) completes the four remaining screens named when step 4 was split. The [manager design](https://github.com/softbody-arcade/arcade-base/blob/df1f2f3/docs/superpowers/specs/2026-11-27-arcade-manager-design.md#apps) assigns the apps to the manager and gives a game control over their content through data. [Step 4a](2026-12-03-split-step-4a-design.md), shipped in 2.20.0, established the split for settings and the leaderboard store. This step applies the same ownership to the displays.
+[Cops and Robbers #204](https://github.com/softbody-arcade/cops-and-robbers/issues/204) completes the four remaining screens named when step 4 was split. The [manager design](https://github.com/softbody-arcade/arcade-base/blob/309d7ac1de0b4de078c68390378d684b8d35cad3/docs/superpowers/specs/2026-11-27-arcade-manager-design.md#apps) assigns the apps to the manager and gives a game control over their content through data. [Step 4a](2026-12-03-split-step-4a-design.md), shipped in 2.20.0, established the split for settings and the leaderboard store. This step applies the same ownership to the displays.
 
 ## Goals
 
