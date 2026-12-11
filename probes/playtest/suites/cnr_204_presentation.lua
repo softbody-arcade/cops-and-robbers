@@ -181,10 +181,32 @@ return function(h)
         ctx.store.set("presentation-runner", s.nick)
       end
     end)
-    dom(clientRole, clientRole .. " lobby HUD", "Read the lobby heading and enabled actions on each client.", [[
-      if (matchesText(first(".hud-lobby .cnr-card-title"), "Cops and Robbers") &&
-          button(".hud-lobby", "Settings") && button(".hud-lobby", "How to play") && button(".hud-lobby", "Sit out")) return true
-    ]], nil, nil, 90)
+    local lobbyReading
+    check(clientRole, clientRole .. " lobby HUD", "Read the lobby heading and enabled actions on each client.", function(ctx)
+      lobbyReading = readDom(ctx.state, [[
+        const expand = button(".hud-tab", "Cops and Robbers")
+        if (expand) throttle("expand-hud", () => expand.click())
+        return {
+          shown: !!first(".cnr-hud"),
+          heading: text(first(".hud-lobby .cnr-card-title")),
+          actions: all(".cnr-hud button").map(text),
+          ready: matchesText(first(".hud-lobby .cnr-card-title"), "Cops and Robbers") &&
+            !!button(".hud-lobby", "Settings") && !!button(".hud-lobby", "How to play") && !!button(".hud-lobby", "Sit out"),
+        }
+      ]])
+    end, function(ctx)
+      openApp(ctx.state, "hud")
+      openApp(ctx.state, "announce")
+      local reading = lobbyReading(ctx.t)
+      if not reading then return end
+      if reading.ready then return "heading and lobby actions visible" end
+      local sample = ("HUD shown=%s heading=%s actions=%s"):format(tostring(reading.shown), tostring(reading.heading),
+        table.concat(reading.actions or {}, ", "))
+      if sample ~= ctx.state.hudSample then
+        ctx.state.hudSample = sample
+        ctx.note(sample)
+      end
+    end, 90)
     if clientRole == "you" then
       look("you", "HUD lobby", "Compare the lobby heading, online count, action order, placement and contrast.")
     else
