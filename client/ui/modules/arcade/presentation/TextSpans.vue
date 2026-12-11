@@ -1,7 +1,7 @@
 <template>
   <template v-for="(span, index) in spans" :key="index">
     <component
-      v-if="span.tone || (span.style && span.style !== 'plain')"
+      v-if="wrapPlain || span.tone || (span.style && span.style !== 'plain')"
       :is="span.style === 'strong' ? 'b' : 'span'"
       :class="[
         span.tone && 'arcade-tone-' + span.tone,
@@ -17,5 +17,6 @@
 defineProps({
   spans: Array,
   strongClass: String,
+  wrapPlain: Boolean,
 })
 </script>

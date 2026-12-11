@@ -8,7 +8,11 @@
         <span v-else class="item" :class="[toneClass(reading.tone), { info: reading.variant === 'ellipsis' }]">
           <BngIcon v-if="reading.icon" :type="reading.icon" />
           <span :class="{ 'info-text': reading.variant === 'ellipsis' }">
-            <TextSpans :spans="reading.spans" strong-class="watched" />
+            <TextSpans
+              :spans="reading.spans"
+              :wrap-plain="reading.variant === 'ellipsis'"
+              strong-class="watched"
+            />
           </span>
           <span v-if="reading.trailing?.length" :class="{ limit: reading.variant === 'timer', 'info-age': reading.variant === 'ellipsis' }">
             <TextSpans :spans="reading.trailing" />
