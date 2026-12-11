@@ -378,11 +378,11 @@ do
   server.ip = "127.0.0.1"
   assert(steps[1].poll(ctx) and verdicts[steps[1].name], "smoke records the synced local session")
   assert(not steps[2].poll(ctx) and calls == 0, "smoke waits for the Cops and Robbers extension")
-  loaded, payload = true, {visible = true, mode = "lobby", lobby = {}}
-  assert(not steps[2].poll(ctx), "smoke needs a lobby with server-supplied state")
-  payload.lobby.color = "#adc7e3"
+  loaded, payload = true, {visible = false, mode = "lobby", lobby = {online = 1}}
+  assert(not steps[2].poll(ctx), "smoke waits for a connected lobby HUD")
+  payload.visible = true
   assert(steps[2].poll(ctx) and verdicts[steps[2].name] and calls == 2 and gui.trigger == trigger,
-    "smoke observes and forwards the actual lobby payload")
+    "smoke observes the connected lobby HUD for a guest without a saved color")
   hudPushFailed = true
   local ok = pcall(steps[2].poll, ctx)
   assert(not ok and gui.trigger == trigger, "smoke restores the hook if the HUD push fails")

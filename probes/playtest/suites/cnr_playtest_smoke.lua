@@ -13,8 +13,8 @@ local function lobbyReceived()
   local hud = require("copsAndRobbers/hudfeed")
   local trigger, observed = guihooks.trigger, false
   guihooks.trigger = function(event, payload, ...)
-    if event == "CnRHud" and type(payload) == "table" and payload.visible and payload.mode == "lobby"
-        and type(payload.lobby) == "table" and type(payload.lobby.color) == "string" and payload.lobby.color ~= "" then
+    if event == "CnRHud" and type(payload) == "table" and payload.visible == true and payload.mode == "lobby"
+        and type(payload.lobby) == "table" then
       observed = true
     end
     return trigger(event, payload, ...)
@@ -36,7 +36,7 @@ return function(helpers)
       end,
     }),
     helpers.on("you", {
-      name = LOBBY, description = "Observe the Cops and Robbers lobby HUD with a server-assigned player color.",
+      name = LOBBY, description = "Observe the Cops and Robbers lobby HUD after joining the server.",
       timeout = 30, fatal = true,
       poll = function(ctx)
         if not localSession() or not lobbyReceived() then return false end
