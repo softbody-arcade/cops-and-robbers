@@ -8,25 +8,34 @@ server_busy() {
   case $1 in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
 }
 unit_state() {
-  systemctl --user show "--property=${2:-ActiveState}" --value -- "$1" || {
+  systemctl --user show --property=ActiveState --value -- "$1" || {
     echo "Cannot check systemd state of $1." >&2
     return 1
   }
 }
 wait_managed_ready() {
-  local unit=$1 log=$2 state deadline=$((SECONDS + 60))
-  while ((SECONDS < deadline)); do
-    state=$(unit_state "$unit" SubState) || return 1
+  local unit=$1 log=$2 wait_seconds=60
+  local state status remaining deadline=$((SECONDS + wait_seconds))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    status=0
+    state=$(timeout --foreground "$remaining" systemctl --user show --property=SubState --value -- "$unit") || status=$?
+    if ((status == 124 || SECONDS >= deadline)); then
+      break
+    fi
+    if ((status != 0)); then
+      echo "Cannot check systemd state of $unit. See $log." >&2
+      return 1
+    fi
     if [[ $state != running ]]; then
       echo "Managed server $unit is $state before BeamMP finished starting. See $log." >&2
       return 1
     fi
-    if grep -Eq '^\[[^]]+\] \[INFO\] ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY$' "$log"; then
+    if grep -Eq '^\[[^]]+\] \[INFO\] ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY$' "$log" && ((SECONDS < deadline)); then
       return 0
     fi
     sleep .2
   done
-  echo "Managed server $unit did not finish starting within 60 seconds. See $log." >&2
+  echo "Managed server $unit did not finish starting within $wait_seconds seconds. See $log." >&2
   return 1
 }
 check_managed_directories() {

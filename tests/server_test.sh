@@ -51,6 +51,10 @@ case "$2" in
             fi
             ;;
           exited) printf 'exited\n'; exit 0 ;;
+          stalled)
+            sleep .4
+            printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > "$working_dir/server-run.out"
+            ;;
         esac
         printf 'running\n'
         ;;
@@ -82,6 +86,14 @@ STUB
 cat > "$tmp/bin/tail" <<'STUB'
 #!/bin/bash
 echo "$*" >> "$LOG"
+STUB
+cat > "$tmp/bin/timeout" <<'STUB'
+#!/bin/bash
+if [[ ${MANAGED_BOOT:-} == stalled && $1 == --foreground ]]; then
+  shift 2
+  exec /usr/bin/timeout --foreground .05 "$@"
+fi
+exec /usr/bin/timeout "$@"
 STUB
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" LOG="$tmp/log" STATE="$tmp/state"
@@ -325,6 +337,16 @@ if managed_stage MANAGED_BOOT=exited timeout 5 > "$tmp/out" 2>&1; then
   echo 'Managed staging accepted an exited BeamMP unit.' >&2
   exit 1
 fi
+grep -Fq "$unit" "$tmp/out"
+grep -Fq 'server-run.out' "$tmp/out"
+[[ ! -e $tmp/managed\ suites/COMMIT ]]
+rm "$STATE/$unit"
+
+if managed_stage MANAGED_BOOT=stalled timeout 5 > "$tmp/out" 2>&1; then
+  echo 'Managed staging accepted BeamMP readiness after the state check timed out.' >&2
+  exit 1
+fi
+grep -Fq 'did not finish starting within 60 seconds' "$tmp/out"
 grep -Fq "$unit" "$tmp/out"
 grep -Fq 'server-run.out' "$tmp/out"
 [[ ! -e $tmp/managed\ suites/COMMIT ]]
