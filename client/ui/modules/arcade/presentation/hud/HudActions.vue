@@ -11,7 +11,7 @@
     :disabled="button.disabled"
     @click="emit('action', button.id)"
   >
-    <template v-if="button.swatch !== undefined || button.active !== undefined">
+    <template v-if="button.swatch !== undefined || button.active !== undefined" #default>
       <span
         v-if="button.swatch !== undefined"
         class="cnr-swatch"
@@ -21,7 +21,7 @@
       <span>{{ button.label }}</span>
       <span v-if="button.active" class="open-mark"></span>
     </template>
-    <template v-else>{{ button.label }}</template>
+    <template v-else #default>{{ button.label }}</template>
   </BngButton>
 </template>
 

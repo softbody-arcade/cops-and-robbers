@@ -140,6 +140,10 @@ return function(h)
     add(role, h.waitFor(name, who, signal, timeout))
   end
   local function look(role, name, question)
+    local observedAt
+    step(role, "settle " .. name, "Let the observed browser state reach the game frame before capture.", function(ctx)
+      observedAt = ctx.t
+    end, function(ctx) return ctx.t - observedAt >= 1.25 end)
     add(role, h.look(name, question))
   end
   local function check(role, name, description, enter, poll, timeout)
@@ -193,12 +197,14 @@ return function(h)
       lobbyReading = readDom(ctx.state, [[
         const expand = button(".hud-tab", "Cops and Robbers")
         if (expand) throttle("expand-hud", () => expand.click())
+        const actions = all(".hud-lobby .cnr-card-actions button")
         return {
           shown: !!first(".cnr-hud"),
           heading: text(first(".hud-lobby .cnr-card-title")),
-          actions: all(".cnr-hud button").map(text),
+          actions: actions.map(text),
           ready: matchesText(first(".hud-lobby .cnr-card-title"), "Cops and Robbers") &&
             !!button(".hud-lobby", "Settings") && !!button(".hud-lobby", "How to play") && !!button(".hud-lobby", "Sit out"),
+          labelled: actions.every(el => !el.classList.contains("empty")),
         }
       ]])
     end, function(ctx)
@@ -208,7 +214,10 @@ return function(h)
         s.nextHello = ctx.t + 2
       end
       local reading = lobbyReading(ctx.t)
-      if reading and reading.ready then return "heading and lobby actions visible" end
+      if reading and reading.ready then
+        assert(reading.labelled, "BeamNG treats a labelled lobby button as icon-only")
+        return "heading and lobby actions visible"
+      end
       local placement = ("placed=%s hud=%s announce=%s"):format(
         tostring(arcade.apps.placed()), tostring(arcade.apps.isOpen("hud")), tostring(arcade.apps.isOpen("announce")))
       local sample = reading and ("%s shown=%s heading=%s actions=%s"):format(
