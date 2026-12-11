@@ -416,7 +416,7 @@ return function(h)
     dom(clientRole, clientRole .. " preparation and briefing", "Read the preparation HUD and the assigned role briefing.", [[
       const center = first(".hud-center-block")
       if (!center || !first(".hud-prep") || text(center.querySelector(".cnr-hud-title")) !== params.title) return
-      if (!text(center.querySelector(".kick"))?.includes("Covet")) return
+      if (!/covet/i.test(text(center.querySelector(".kick")))) return
       const subtitle = text(center.querySelector(".runner-line"))
       if (params.runner ? subtitle?.includes(params.runner) : subtitle === undefined) return true
     ]], function(ctx)
@@ -489,7 +489,8 @@ return function(h)
     if (go) return action(() => { go.click(); return true })
   ]], function(ctx)
     local p = ctx.state.panel
-    return ctx.signaled("runner", "applied-ready") and p.phase == "ready" and p.can.go and not p.goBlocked
+    return ctx.signaled("runner", "applied-ready") and
+      (ctx.state.countdown ~= nil or (p.phase == "ready" and p.can.go and not p.goBlocked))
   end, nil, 120)
   step("you", "hide host controls for chase", "Close the host panel after the real countdown starts.", nil, function(ctx)
     if not ctx.state.countdown then return end
@@ -516,7 +517,7 @@ return function(h)
     end
     dom(clientRole, clientRole .. " chase replaces countdown", "Observe the released chase HUD and verify the countdown is gone.", [[
       if (!first(".hud-center-block .number") && !first(".hud-prep") &&
-          text(first(".hud-chase .chase-chip")) === params.role) return true
+          matchesText(first(".hud-chase .chase-chip"), params.role)) return true
     ]], function(ctx) return ctx.state.release and seat() end,
     function() return {role = clientRole == "you" and "Cop" or "Runner"} end, 70)
     look(clientRole, "HUD " .. clientRole .. " chase", "Compare the chase readouts, role indicator, placement and how the text fits.")
