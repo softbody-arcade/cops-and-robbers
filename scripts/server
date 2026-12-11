@@ -106,7 +106,7 @@ case ${1:-} in
     else
       mkdir -p "$dir"
       source_marker=$other/.arcade-playtest-server
-      if [[ ! -e $source_marker && ! -L $source_marker ]]; then
+      if [[ -d $other && ! -e $source_marker && ! -L $source_marker ]]; then
         for file in BeamMP-Server ServerConfig.toml; do
           if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
         done
