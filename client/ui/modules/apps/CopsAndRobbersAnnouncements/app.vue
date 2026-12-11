@@ -1,28 +1,25 @@
 <template>
-  <CnrRoot ref="box" class="cnr-fit-box cnr-hud-text">
+  <AppRoot ref="box" class="cnr-fit-box cnr-hud-text">
     <div ref="content" class="cnr-fit-content announce" :style="fit">
-      <template v-if="hud.visible">
-        <HudResult v-if="mode === 'result'" :result="hud.result" />
-        <HudCenter v-else-if="mode === 'round'" :center="hud.center" />
-      </template>
+      <Announcements v-if="view" :view="view" />
     </div>
-  </CnrRoot>
+  </AppRoot>
 </template>
 
 <script setup>
 import { ref, computed } from "vue"
-import CnrRoot from "../../copsAndRobbers/CnrRoot.vue"
+import AppRoot from "../../arcade/presentation/AppRoot.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
-import { useFit } from "../../copsAndRobbers/fit.js"
-import HudCenter from "./HudCenter.vue"
-import HudResult from "./HudResult.vue"
+import { useFit } from "../../arcade/presentation/fit.js"
+import Announcements from "../../arcade/presentation/announcements/Announcements.vue"
+import { projectAnnouncements } from "../../copsAndRobbers/presentation/announcements.js"
 
 const { hud } = useCnrHud("announcements")
 const box = ref(null)
 const content = ref(null)
 const fit = useFit(box, content)
 
-const mode = computed(() => hud.value.mode)
+const view = computed(() => projectAnnouncements(hud.value))
 </script>
 
 <style scoped>

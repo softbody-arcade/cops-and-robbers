@@ -1,5 +1,5 @@
 <template>
-  <CnrCard class="hud-lobby" title="Cops and Robbers" :sub="`${lobby.online} online`">
+  <AppCard class="hud-lobby" title="Cops and Robbers" :sub="`${lobby.online} online`">
     <div class="status">{{ lobby.status }}</div>
     <HudWarnings class="warnings" :warnings="lobby.warnings" />
     <template #actions>
@@ -21,13 +21,13 @@
       </BngButton>
       <BngButton class="cnr-btn" :accent="ACCENTS.secondary" :icon="icons.arrowSmallDown" @click="emit('hide')">Hide</BngButton>
     </template>
-  </CnrCard>
+  </AppCard>
 </template>
 
 <script setup>
 import { computed } from "vue"
 import { BngButton, ACCENTS, icons } from "@/common/components/base"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 import HudWarnings from "./HudWarnings.vue"
 
 const props = defineProps({

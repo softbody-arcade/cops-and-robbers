@@ -36,7 +36,7 @@ async function mount(name, service = translate) {
     "@/services": { $translate: service },
     "@/services/events": { useEvents: () => events },
     "@/common/components/base": { ...controls, BngTabs, BngDropdown },
-    "../../copsAndRobbers/fit.js": { useFit: () => ({}) },
+    "../../arcade/presentation/fit.js": { useFit: () => ({}) },
   })
   await module.evaluate()
   const root = node("root")

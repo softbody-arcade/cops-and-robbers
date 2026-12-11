@@ -1,5 +1,5 @@
 <template>
-  <CnrCard class="hud-change" :title="change.title" :sub="sub">
+  <AppCard class="hud-change" :title="change.title" :sub="sub">
     <div v-if="lines.length || change.more" class="lines">
       <div v-for="(line, i) in lines" :key="i" class="line">
         <div class="line-main">
@@ -17,13 +17,13 @@
       <BngButton class="apply" :accent="ACCENTS.main" :icon="icons.checkmarkBold" @click="emit('apply')">Apply change</BngButton>
       <span class="hint">then the host presses GO</span>
     </template>
-  </CnrCard>
+  </AppCard>
 </template>
 
 <script setup>
 import { computed } from "vue"
 import { BngButton, BngIcon, ACCENTS, icons } from "@/common/components/base"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 
 const NONE = "(none)"
 

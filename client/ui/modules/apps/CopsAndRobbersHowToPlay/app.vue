@@ -1,16 +1,16 @@
 <template>
-  <CnrRoot ref="box" class="cnr-fit-box">
+  <AppRoot ref="box" class="cnr-fit-box">
     <div v-if="shown" ref="card" class="cnr-fit-content howto-card" :style="fit">
       <HowToPlay :rules="hud.help.rules" :units="hud.help.units" @close="ui({ action: 'help', open: false })" />
     </div>
-  </CnrRoot>
+  </AppRoot>
 </template>
 
 <script setup>
 import { ref, computed } from "vue"
-import CnrRoot from "../../copsAndRobbers/CnrRoot.vue"
+import AppRoot from "../../arcade/presentation/AppRoot.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
-import { useFit } from "../../copsAndRobbers/fit.js"
+import { useFit } from "../../arcade/presentation/fit.js"
 import HowToPlay from "./HowToPlay.vue"
 
 const { hud, ui } = useCnrHud("howtoplay")

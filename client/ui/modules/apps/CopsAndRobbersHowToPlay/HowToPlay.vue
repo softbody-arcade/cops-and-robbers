@@ -1,5 +1,5 @@
 <template>
-  <CnrCard class="how-to-play" title="How to play" closable @close="emit('close')">
+  <AppCard class="how-to-play" title="How to play" closable @close="emit('close')">
     <BngTabs v-model="tab" :show-arrows="false">
       <div tab-heading="Basics" class="htp-tab">
         <p>
@@ -244,13 +244,13 @@
     <template #actions>
       <BngButton class="got-it" :accent="ACCENTS.main" @click="emit('close')">Got it</BngButton>
     </template>
-  </CnrCard>
+  </AppCard>
 </template>
 
 <script setup>
 import { ref, computed } from "vue"
 import { BngButton, BngIcon, BngTabs, ACCENTS, icons } from "@/common/components/base"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 import { formatTime } from "../../copsAndRobbers/format.js"
 
 const props = defineProps({

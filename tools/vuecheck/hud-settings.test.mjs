@@ -12,7 +12,7 @@ const mocks = {
   "../../copsAndRobbers/hud.js": { useCnrHud: () => ({
     hud, prefsRows, requestPrefs: () => actions.push({ action: "prefsList" }), ui: action => actions.push(action),
   }) },
-  "../../copsAndRobbers/fit.js": { useFit: () => ({}) },
+  "../../arcade/presentation/fit.js": { useFit: () => ({}) },
   "@/common/components/base": { ...controls, ACCENTS: { main: "main", secondary: "secondary" } },
 }
 
@@ -178,7 +178,7 @@ for (const [weather, weatherChanges, visible] of [
 app.unmount()
 console.log("Host panel shows strike intervals under More settings when thunderstorms are possible")
 
-const fitModule = await loadUi(new URL("../copsAndRobbers/fit.js", apps))
+const fitModule = await loadUi(new URL("../arcade/presentation/fit.js", apps))
 await fitModule.evaluate()
 let resize
 globalThis.ResizeObserver = class {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { basename } from "node:path"
 import { SourceTextModule, SyntheticModule } from "node:vm"
-import { compileScript, parse } from "@vue/compiler-sfc"
+import { compileScript, compileTemplate, parse } from "@vue/compiler-sfc"
 import * as Vue from "vue"
 
 const controls = {
@@ -12,7 +12,6 @@ const defaults = {
   vue: Vue,
   "@/common/components/base": controls,
   "@/common/directives": { vBngTextInput: {}, vBngTooltip: {} },
-  "../../copsAndRobbers/CnrRoot.vue": { default: "cnr-root" },
 }
 
 async function loadUi(url, mocks = {}) {
@@ -20,7 +19,13 @@ async function loadUi(url, mocks = {}) {
   if (url.pathname.endsWith(".vue")) {
     const name = basename(url.pathname)
     const { descriptor } = parse(content, { filename: name })
-    content = compileScript(descriptor, { id: name, inlineTemplate: true }).content
+    if (descriptor.script || descriptor.scriptSetup) {
+      content = compileScript(descriptor, { id: name, inlineTemplate: true }).content
+    } else {
+      const { code, errors } = compileTemplate({ source: descriptor.template.content, filename: name, id: name })
+      if (errors.length) throw new Error(errors.join("\n"))
+      content = code + "\nexport default { render }"
+    }
   }
   const module = new SourceTextModule(content)
   await module.link(async path => {

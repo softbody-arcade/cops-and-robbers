@@ -1,5 +1,5 @@
 <template>
-  <CnrRoot ref="box" class="cnr-fit-box cnr-hud-text cnr-hud">
+  <AppRoot ref="box" class="cnr-fit-box cnr-hud-text cnr-hud">
     <HudSettings
       v-if="settingsShown"
       v-model:draft="colorDraft"
@@ -27,15 +27,15 @@
         </BngButton>
       </template>
     </div>
-  </CnrRoot>
+  </AppRoot>
 </template>
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from "vue"
 import { BngButton, ACCENTS } from "@/common/components/base"
-import CnrRoot from "../../copsAndRobbers/CnrRoot.vue"
+import AppRoot from "../../arcade/presentation/AppRoot.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
-import { useFit } from "../../copsAndRobbers/fit.js"
+import { useFit } from "../../arcade/presentation/fit.js"
 import HudChase from "./HudChase.vue"
 import HudNotices from "./HudNotices.vue"
 import HudChange from "./HudChange.vue"

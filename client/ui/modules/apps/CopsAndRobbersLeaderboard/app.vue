@@ -1,6 +1,6 @@
 <template>
-  <CnrRoot class="cnr-board">
-    <CnrCard v-if="!hidden" class="board-card" title="Leaderboard" closable @close="close">
+  <AppRoot class="cnr-board">
+    <AppCard v-if="!hidden" class="board-card" title="Leaderboard" closable @close="close">
       <div v-if="!connected" class="b-empty">Not on a Cops and Robbers server</div>
       <BngTabs v-else v-model="tab" class="board-tabs" :show-arrows="false" @change="onTab">
         <template #after-tab-list>
@@ -27,8 +27,8 @@
           @more="more"
         />
       </BngTabs>
-    </CnrCard>
-  </CnrRoot>
+    </AppCard>
+  </AppRoot>
 </template>
 
 <script setup>
@@ -37,8 +37,8 @@ import { useBridge } from "@/bridge"
 import { useEvents } from "@/services/events"
 import { $translate } from "@/services"
 import { BngDropdown, BngTabs } from "@/common/components/base"
-import CnrRoot from "../../copsAndRobbers/CnrRoot.vue"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppRoot from "../../arcade/presentation/AppRoot.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
 import { mapName } from "../../copsAndRobbers/format.js"
 import { list } from "./board.js"
