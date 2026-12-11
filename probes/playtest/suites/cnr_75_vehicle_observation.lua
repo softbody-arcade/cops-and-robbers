@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local CONFIG = "/vehicles/covet/DXi_M.pc"
 local ROLE = "you"
 local HOOK_PROBE = "onCnr75VehicleObserverCheck"
@@ -28,7 +30,7 @@ local SCENARIO = {
 }
 
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action="command", text=text})
+  cnr_lib.send(ctx, "cnr_panel", {action="command", text=text})
 end
 
 local function owned(id)
@@ -291,11 +293,11 @@ local function cleanup(ctx)
     end)
   end
   if s.round then attempt(function() command(ctx, "stop") end) end
-  if s.build then attempt(function() ctx.send("cnr_panel", {action="build", op="reset"}) end) end
+  if s.build then attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="build", op="reset"}) end) end
   if s.saved then
-    attempt(function() ctx.send("cnr_panel", {action="settings", id="cnr75-cleanup", values=s.saved}) end)
+    attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-cleanup", values=s.saved}) end)
   end
-  if s.panelOpened then attempt(function() ctx.send("cnr_panel", {action="close"}) end) end
+  if s.panelOpened then attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="close"}) end) end
   if s.autoSyncChanged then attempt(function() settings.setValue("autoSyncVehicles", s.autoSync) end) end
   if s.fixture and not s.round then
     attempt(function()
@@ -362,7 +364,7 @@ return function(h)
     ctx.listen("cnr_state", function(d) s.resetAllowed = d.resetAllowed == true end)
     ctx.listen("cnr_rebuild", function(d) s.rebuild = d end)
     s.panelOpened = true
-    ctx.send("cnr_panel", {action="open"})
+    cnr_lib.send(ctx, "cnr_panel", {action="open"})
   end, function(ctx)
     local s = ctx.state
     if not s.panel then return end
@@ -391,7 +393,7 @@ return function(h)
       s.saved[key] = s.panel.settings[key]
       assert(s.saved[key] ~= nil, "missing original setting: " .. key)
     end
-    ctx.send("cnr_panel", {action="settings", id="cnr75-random", values=SCENARIO})
+    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-random", values=SCENARIO})
     return true
   end)
 
@@ -553,7 +555,7 @@ return function(h)
     assert(panelIs(ctx, "idle") and not s.panel.build, "synthetic evolving fixture requires an empty build store")
     s.build = true
     copsAndRobbers.newBuild({config=CONFIG})
-    ctx.send("cnr_panel", {action="settings", id="cnr75-evolving", values={carMode="evolving"}})
+    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-evolving", values={carMode="evolving"}})
   end, function(ctx)
     local s, p = ctx.state, ctx.state.panel
     local reply = s.replies["cnr75-evolving"]
@@ -594,7 +596,7 @@ return function(h)
     s.round = nil
     if not s.resetBuild then
       s.resetBuild = true
-      ctx.send("cnr_panel", {action="build", op="reset"})
+      cnr_lib.send(ctx, "cnr_panel", {action="build", op="reset"})
       return
     end
     if s.panel.build then return end
@@ -615,7 +617,7 @@ return function(h)
   end)
 
   step("Restore host settings", 20, function(ctx)
-    ctx.send("cnr_panel", {action="settings", id="cnr75-restore", values=ctx.state.saved})
+    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-restore", values=ctx.state.saved})
   end, function(ctx)
     local s = ctx.state
     local reply = s.replies["cnr75-restore"]

@@ -173,8 +173,7 @@ function cars.new(roster, messages, traffic)
     publishing = on
   end
 
-  function c:publish(pid)
-    if not publishing then return end
+  function c:snapshot()
     local keys, instances = {}, {}
     for owner, entry in pairs(entries) do
       if entry.participant and entry.confirmed and entry.vid then
@@ -184,10 +183,16 @@ function cars.new(roster, messages, traffic)
       end
     end
     table.sort(keys)
-    local payload = { keys = keys, instances = next(instances) and instances }
+    return { keys = keys, instances = next(instances) and instances }
+  end
+
+  function c:publish(pid)
+    if not publishing then return end
+    local payload = self:snapshot()
     if pid then return messages.send(pid, "cnr_roundCars", payload) end
     local registrations = {}
-    for i, key in ipairs(keys) do
+    local instances = payload.instances or {}
+    for i, key in ipairs(payload.keys) do
       registrations[i] = instances[key] and key .. ":" .. instances[key] or key
     end
     local signature = table.concat(registrations, ",")

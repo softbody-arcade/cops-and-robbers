@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local CHECK = "spectates the running round"
 local ROUND_CHECK = "round goes on undisturbed"
 local JOIN_WINDOW = 240
@@ -5,7 +7,7 @@ local SPECTATE_WINDOW = 60
 local CHECK_TIMEOUT = 315
 
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function phase(ctx)
@@ -79,10 +81,10 @@ local function cleanup(ctx)
   end
   undo("round", function() command(ctx, "stop") end)
   if s.changed and next(s.changed) then
-    local ok, err = pcall(ctx.send, "cnr_panel", {action = "settings", id = "latejoin-cleanup", values = originals(s)})
+    local ok, err = pcall(cnr_lib.send, ctx, "cnr_panel", {action = "settings", id = "latejoin-cleanup", values = originals(s)})
     if ok then s.changed = {} else ctx.fail("cleanup settings", tostring(err)) end
   end
-  undo("panelOpen", function() ctx.send("cnr_panel", {action = "close"}) end)
+  undo("panelOpen", function() cnr_lib.send(ctx, "cnr_panel", {action = "close"}) end)
 end
 
 return function(helpers)
@@ -165,7 +167,7 @@ return function(helpers)
         if s.round and not s.endRequested then s.roundEnds[#s.roundEnds + 1] = tostring(type(data) == "table" and data.reason) end
       end)
       s.panelOpen = true
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     end,
     function(ctx) setupFail(ctx, "preflight", "the host panel did not answer") end)
 
@@ -182,7 +184,7 @@ return function(helpers)
           if s.saved[key] == nil then return setupFail(ctx, "round settings", "missing original " .. key) end
           s.changed[key] = true
         end
-        ctx.send("cnr_panel", {action = "settings", id = "latejoin-settings", values = values})
+        cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "latejoin-settings", values = values})
         settingsSent = true
       end
       local reply = s.replies["latejoin-settings"]
@@ -365,7 +367,7 @@ return function(helpers)
     end,
     function(ctx)
       refreshFrom = ctx.state.panelSerial
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     end,
     function(ctx) ctx.fail(ROUND_CHECK, "the panel sent no fresh state within 15 s") end)
   action("runner", "report setup failure", "Reporting the round check as failed when setup failed.",
@@ -394,7 +396,7 @@ return function(helpers)
       local s = ctx.state
       if not restoreSent then
         if not next(s.changed or {}) then return true end
-        ctx.send("cnr_panel", {action = "settings", id = "latejoin-restore", values = originals(s)})
+        cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "latejoin-restore", values = originals(s)})
         restoreSent = true
       end
       local reply = s.replies["latejoin-restore"]
@@ -413,7 +415,7 @@ return function(helpers)
     function(ctx)
       if not ctx.state.panelOpen then return end
       ctx.state.panelOpen = nil
-      ctx.send("cnr_panel", {action = "close"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "close"})
     end)
 
   steps.required = {you = {CHECK}, runner = {ROUND_CHECK}}

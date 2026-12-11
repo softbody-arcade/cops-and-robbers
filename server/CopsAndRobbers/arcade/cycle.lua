@@ -52,8 +52,8 @@ function M.new(services, manifest)
   local actions = declaredNames(manifest.actions)
   local clientEvents = declaredNames(manifest.clientEvents)
 
-  function y:onClientEvent(name, pid, data)
-    if clientEvents[name] then self:dispatch("clientEvent", name, pid, data) end
+  function y:onClientEvent(name, pid, bytes, scope, packet)
+    if clientEvents[name] then self:dispatch("clientEvent", name, pid, bytes, scope, packet) end
   end
 
   local function panelSettings(pid, values, id)
@@ -67,9 +67,8 @@ function M.new(services, manifest)
     y:dispatch("settingsChanged", keys)
   end
 
-  function y:onPanel(pid, data)
-    local ok, msg = pcall(Util.JsonDecode, data)
-    if not ok or type(msg) ~= "table" or type(msg.action) ~= "string" then return end
+  function y:onPanel(pid, msg, scope)
+    if type(msg) ~= "table" or type(msg.action) ~= "string" then return end
     if msg.action == "open" then
       ctx.panel:push(pid)
     elseif msg.action == "snapshot" then
@@ -87,12 +86,12 @@ function M.new(services, manifest)
       if panel.managerCommand(msg.text) then
         ran, err = ctx.messages.mirrored(pid, transport.run, transport, pid, msg.text)
       else
-        ran, err = ctx.messages.mirrored(pid, self.dispatch, self, "panelAction", pid, msg.action, msg)
+        ran, err = ctx.messages.mirrored(pid, self.dispatch, self, "panelAction", pid, msg.action, msg, scope)
       end
       ctx.panel:push()
       if not ran then error(err, 0) end
     elseif actions[msg.action] then
-      self:dispatch("panelAction", pid, msg.action, msg)
+      self:dispatch("panelAction", pid, msg.action, msg, scope)
     end
   end
 
@@ -154,6 +153,14 @@ function M.new(services, manifest)
     self:dispatch("onVehicle", "reset", pid, vid, nil, vehicleFacts(pid, vid), now())
   end
 
+  function ctx.round:phase(name)
+    local session = ctx.session
+    if session and session.phaseName ~= name then
+      session:phase(name)
+      ctx.messages.send(-1, "cnr_sessionChanged", { phase = name })
+    end
+  end
+
   function ctx.round:start(request)
     local prepared, reason = y:dispatch("canStart", request)
     if not prepared then return nil, reason end
@@ -168,17 +175,22 @@ function M.new(services, manifest)
     roundIssuer = request.issuer
     if not ctx.autoRounds:pending() then lastIssuer = roundIssuer end
     state = "round"
+    if ctx.beginSession then ctx.beginSession("picking") end
     ctx.cars:setPublishing(true)
     y:dispatch("start", prepared, snapshot, now())
     return true
   end
 
+  local lastResult, resultAudience
+
   function ctx.round:finish(result, audience, scheduleNext)
+    if ctx.beginSession then ctx.beginSession("results") end
     ctx.spectators:releaseAll()
     local delay = scheduleNext and ctx.settings:get("autoNextRound") and roundDelay
     local payload = {}
     for key, value in pairs(result) do payload[key] = value end
     if delay then payload.autoNextSeconds = delay end
+    lastResult, resultAudience = payload, audience
     ctx.messages.send(audience, "cnr_roundEnd", payload)
     ctx.cars:clearRound()
     ctx.traffic:clearRound()
@@ -207,6 +219,24 @@ function M.new(services, manifest)
 
   local function panelState() return y:dispatch("panelState") end
   local function lobbyState() return y:dispatch("lobbyFields") end
+
+  function y:snapshot(pid)
+    local view = self:dispatch("snapshot", pid, now())
+    view.lobby = lobbyState()
+    view.settings = ctx.settings:snapshot()
+    view.trafficCount = ctx.traffic:openCount(pid)
+    view.panel = transport:subscribed(pid) and panelState() or nil
+    view.board = ctx.leaderboard:snapshot(pid)
+    view.sitOut = ctx.roster:sittingOut(pid)
+    view.roundCars = ctx.cars:snapshot()
+    view.lightning = ctx.conditions:snapshot(pid)
+    if state == "results" and (resultAudience == -1 or resultAudience == pid) then
+      view.result = lastResult
+      local nextAt = ctx.autoRounds:pending()
+      view.autoNextSeconds = nextAt and math.max(0, nextAt - now())
+    end
+    return view
+  end
 
   function ctx.panel:push(pid) transport:push(panelState, pid) end
   function ctx.panel:pushLobby(pid) transport:pushLobby(lobbyState, pid) end

@@ -9,8 +9,24 @@ function messages.new(options)
     print(prefix .. text)
   end
 
+  local function validRecipient(pid)
+    return type(pid) == "number" and (pid >= 0 or pid == -1)
+  end
+
+  function m.sendControl(pid, event, payload)
+    if not validRecipient(pid) then return end
+    return MP.TriggerClientEvent(pid, event, Util.JsonEncode(payload or {}))
+  end
+
   function m.send(pid, event, payload)
-    if type(pid) ~= "number" or (pid < 0 and pid ~= -1) then return end
+    if not validRecipient(pid) then return end
+    if options.channel then
+      local session = options.channel()
+      if not session then return false, "session authority unavailable" end
+      local player = session.players[pid]
+      if pid ~= -1 and not (player and player.attachment) then return false, "client not attached" end
+      payload = session:tag(payload, { attachment = player and player.attachment })
+    end
     return MP.TriggerClientEvent(pid, event, Util.JsonEncode(payload or {}))
   end
 

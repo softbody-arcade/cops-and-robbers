@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local PRESS_SECONDS = 5
 local BASELINE_SECONDS = 5
 local PATCH_SECONDS = 25
@@ -67,7 +69,7 @@ local function say(ctx, text)
 end
 
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function signal(ctx, name)
@@ -294,12 +296,12 @@ local function cleanup(ctx)
     for key in pairs(g.changed) do values[key] = g.saved[key] end
     g.changed = {}
     undo("host settings", function()
-      ctx.send("cnr_panel", {action = "settings", id = "gaps-cleanup", values = values})
+      cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "gaps-cleanup", values = values})
     end)
   end
   if g.panelOpen then
     g.panelOpen = nil
-    undo("panel", function() ctx.send("cnr_panel", {action = "close"}) end)
+    undo("panel", function() cnr_lib.send(ctx, "cnr_panel", {action = "close"}) end)
   end
 end
 
@@ -620,7 +622,7 @@ return function(helpers, release, takeover)
           end
           g.changed[key] = true
         end
-        ctx.send("cnr_panel", {action = "settings", id = id, values = values})
+        cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = id, values = values})
         sent = true
       end
       local r = ctx.state.replies[id]
@@ -956,7 +958,7 @@ return function(helpers, release, takeover)
     if not guestPanelAt and (not nextPanelOpen or ctx.t >= nextPanelOpen) then
       nextPanelOpen = ctx.t + 5
       gap(ctx).panelOpen = true
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     end
     if phase(ctx) ~= nil and ctx.t - worldReadyAt >= 3 and (seatedId() or guestPanelAt and ctx.t - guestPanelAt >= 3) then
       signal(ctx, "in-game")
@@ -989,7 +991,7 @@ return function(helpers, release, takeover)
     ctx.listen("cnr_panelState", function(data) s.panel = data end)
     ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
     g.panelOpen = true
-    ctx.send("cnr_panel", {action = "open"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "open"})
   end)
 
   settingsStep("setup / settings", "Saving host settings for the gap checks and waiting up to 30 seconds for confirmation.", function(saved)

@@ -615,14 +615,23 @@ local function onSpotted(data)
   infoParts = runnerInfo()
 end
 
+local function onVersion(version)
+  local outdated = version and version ~= CLIENT_VERSION
+  hudfeed.warning("version", outdated and string.format("Your copy is %s, the server runs %s: rejoin to update", CLIENT_VERSION, version) or nil)
+end
+
+local function onVersionDiagnostic(version)
+  onVersion(version)
+  hudfeed.connect(true)
+end
+
 local function onMode(data)
   local d = jsonDecode(data) or {}
   if d.startGrid then sendServer("cnr_startGridReady", {}) end
   hudfeed.sitOut(false)
   guihooks.trigger("CnRPanel", {})
   guihooks.trigger("CnRBoard", {})
-  local outdated = d.version and d.version ~= CLIENT_VERSION
-  hudfeed.warning("version", outdated and string.format("Your copy is %s, the server runs %s: rejoin to update", CLIENT_VERSION, d.version) or nil)
+  onVersion(d.version)
   hudfeed.connect(true)
   local m = manager()
   local apps = m and m.apps
@@ -1156,7 +1165,7 @@ local registeredEvents = {}
 local unloaded = false
 
 local function registerEvent(name, handler)
-  AddEventHandler(name, function(...)
+  owner.net.on(name, function(...)
     if manager() then return handler(...) end
   end, "copsAndRobbers")
   registeredEvents[#registeredEvents + 1] = name
@@ -1204,6 +1213,108 @@ local function onRoundCars(previous)
   hidingBuiltAt = -math.huge
 end
 
+local function applyRules(r)
+  hudfeed.rules(r)
+  sirensAllowed = not (type(r) == "table" and r.sirensAllowed == false)
+  heliOn = type(r) == "table" and r.helicopter == true
+end
+
+local function onQueued(data)
+  local d = jsonDecode(data) or {}
+  local mine = role == "runner" and evolving and (buildBaseline ~= nil or buildBaselineAt ~= nil)
+  local changes = {}
+  for i, c in ipairs(type(d.changes) == "table" and d.changes or {}) do
+    local missing
+    for _, id in ipairs(type(c.parts) == "table" and c.parts or {}) do
+      if not vehicles.hasPart(roundModel, id) then missing = true end
+    end
+    changes[i] = { label = c.label, from = c.from, to = c.to, extra = c.extra, missing = missing }
+  end
+  hudfeed.queued(d.runner, changes, mine)
+end
+
+local function restoreRoundView(view)
+  local round, phase = view.round, view.round.phase
+  if view.role == "spectator" and not spectating then
+    if active then endRound() end
+    return onSpectate(jsonEncode(round))
+  elseif view.role ~= "spectator" and not active then
+    if spectating then endRound() end
+    active, role = true, view.role
+    drivingPractice = round.practice == true
+    sightMax = tonumber(round.sightMaxMeters) or 0
+    groundSight.configure(sightMax, role == "cop")
+    local m = manager()
+    if m then m.lights.startRound() end
+  end
+
+  runnerOut = phase == "headstart" or phase == "running"
+  runnerShown = round.runnerShown ~= false
+  runnerId, runnerName = round.runnerId, runnerNameOf(round)
+  if round.sky then applySetupSky(round.sky, phase) end
+  setHeli(round.heli)
+  timerEnd = nil
+  hudfeed.headStart(nil)
+  if phase == "countdown" then
+    startTimer(round.countdownRemaining, "Runner starts in")
+  elseif phase == "headstart" and role == "runner" then
+    hudfeed.headStart(clock + (round.headStartRemaining or 0))
+  elseif phase == "headstart" then
+    startTimer(round.headStartRemaining, "Cops released in")
+  elseif phase == "running" then
+    if not statusActive then startStatus() end
+    chaseStart = clock - (round.chaseElapsed or 0)
+  end
+  if not active then return end
+
+  evolving, rebuildId = round.evolving == true, tonumber(round.rebuild)
+  roundModel = round.model
+  roundConfig = role == "cop" and vehicles.copConfig(round.model, round.config) or round.config
+  local preparing = phase == "prep" or phase == "applying" or phase == "ready"
+  local mayChange = phase == "prep" and evolving and role == "runner"
+  local locks = locksService()
+  if locks then
+    locks.lock(true, drivingPractice)
+    locks.setPartsMenu(mayChange)
+    locks.setLightbarKeys(role == "runner")
+    locks.lockEditing(mayChange and "paint" or "all")
+  end
+  hudfeed.prep(preparing and role, game.carName(round.model), mayChange and "change" or "go",
+    runnerName, conditions.prepLabel(round.sky))
+  hudfeed.applying(phase == "applying")
+  if round.queued then onQueued(jsonEncode(round.queued)) end
+  penaltyActive = (round.penaltyRemaining or 0) > 0
+  setFreeze(penaltyActive or preparing or phase == "countdown" or (phase == "headstart" and role == "cop"))
+  if penaltyActive then startTimer(round.penaltyRemaining, "Crash penalty") end
+  if round.status then onState(jsonEncode(round.status)) end
+end
+
+local function applySnapshot(view, _, announce)
+  local wasRound = active or spectating
+  if view.version then
+    onVersion(view.version)
+    hudfeed.connect(true)
+    if announce then sendServer("cnr_startGridReady", {}) end
+  end
+  if view.rules then applyRules(view.rules) end
+  hudfeed.color(view.color)
+  if view.lobby then hudfeed.lobby(view.lobby) end
+  if view.sitOut ~= nil then hudfeed.sitOut(view.sitOut) end
+  if view.panel then onPanelState(jsonEncode(view.panel)) end
+  if view.board then onBoardState(jsonEncode(view.board)) end
+
+  if view.round then
+    restoreRoundView(view)
+  elseif wasRound then
+    endRound()
+  end
+  if view.result and hudfeed.isResultReason(view.result.reason) then
+    view.result.autoNextSeconds = view.autoNextSeconds
+    hudfeed.showResult(view.result, clock)
+  end
+  checkBinding()
+end
+
 local function attachGame(arcade)
   arcade.game.attach({
     active = function() return active end,
@@ -1221,6 +1332,7 @@ local function attachGame(arcade)
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
     carName = ai.nameOf,
+    snapshot = applySnapshot,
   })
 end
 
@@ -1272,6 +1384,8 @@ local function onExtensionLoaded()
   hudfeed.onLobbyRefresh(checkBinding)
   attachGame(arcade)
   if not AddEventHandler then return end
+  if not arcade.net then return end
+  arcade.net.version(CLIENT_VERSION, onVersionDiagnostic)
   registerEvent("cnr_planStart", onPlanStart)
   registerEvent("cnr_pickVehicle", onPickVehicle)
   registerEvent("cnr_roundSetup", onRoundSetup)
@@ -1290,12 +1404,7 @@ local function onExtensionLoaded()
   registerEvent("cnr_top", onTop)
   registerEvent("cnr_autoNext", onAutoNext)
   registerEvent("cnr_mode", onMode)
-  registerEvent("cnr_rules", function(data)
-    local r = jsonDecode(data)
-    hudfeed.rules(r)
-    sirensAllowed = not (type(r) == "table" and r.sirensAllowed == false)
-    heliOn = type(r) == "table" and r.helicopter == true
-  end)
+  registerEvent("cnr_rules", function(data) applyRules(jsonDecode(data)) end)
   registerEvent("cnr_lobby", function(data)
     hudfeed.lobby(jsonDecode(data))
     checkBinding()
@@ -1318,19 +1427,7 @@ local function onExtensionLoaded()
       locks.lockEditing("all")
     end
   end)
-  registerEvent("cnr_queued", function(data)
-    local d = jsonDecode(data) or {}
-    local mine = role == "runner" and evolving and (buildBaseline ~= nil or buildBaselineAt ~= nil)
-    local changes = {}
-    for i, c in ipairs(type(d.changes) == "table" and d.changes or {}) do
-      local missing
-      for _, id in ipairs(type(c.parts) == "table" and c.parts or {}) do
-        if not vehicles.hasPart(roundModel, id) then missing = true end
-      end
-      changes[i] = { label = c.label, from = c.from, to = c.to, extra = c.extra, missing = missing }
-    end
-    hudfeed.queued(d.runner, changes, mine)
-  end)
+  registerEvent("cnr_queued", onQueued)
   registerEvent("cnr_penaltyEnd", onPenaltyEnd)
   registerEvent("cnr_state", onState)
   registerEvent("cnr_roundEnd", onRoundEnd)
@@ -1370,11 +1467,11 @@ function M.newBuild(choice)
 end
 
 function M.board(msg)
-  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_board", jsonEncode(msg)) end
+  if manager() and type(msg) == "table" then return sendServer("cnr_board", msg) end
 end
 
 function M.panel(msg)
-  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
+  if manager() and type(msg) == "table" then return sendServer("cnr_panel", msg) end
 end
 
 local function clearGameModules()

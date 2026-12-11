@@ -381,11 +381,7 @@ test("leave runs between the early and late cleanups, then publishes the remaini
 end)
 
 local function panelRequest(f, data)
-  local previous = Util
-  Util = { JsonDecode = decodeJson }
-  local ok, err = pcall(f.cycle.onPanel, f.cycle, 7, data)
-  Util = previous
-  assert(ok, err)
+  f.cycle:onPanel(7, decodeJson(data))
 end
 
 test("panel routes only declared game commands and actions with their payload", function()

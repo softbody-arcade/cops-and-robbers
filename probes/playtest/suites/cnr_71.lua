@@ -1,5 +1,7 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function originalSettings(s)
@@ -17,15 +19,15 @@ local function cleanup(ctx, continuing)
   undo("round", function() command(ctx, "stop") end)
   if continuing then return end
   undo("changedSettings", function()
-    ctx.send("cnr_panel", {action = "settings", values = originalSettings(s), id = "pt-cleanup"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", values = originalSettings(s), id = "pt-cleanup"})
     ctx.note("Requested original autoNextDelaySeconds " .. s.origDelay .. (s.originalCarMode and ", carMode evolving" or ""))
   end)
   undo("restoreAuto", function()
     command(ctx, "auto on")
     ctx.note("Restored automatic next round to on")
   end)
-  undo("boardOpen", function() ctx.send("cnr_board", {action = "close"}) end)
-  undo("panelOpen", function() ctx.send("cnr_panel", {action = "close"}) end)
+  undo("boardOpen", function() cnr_lib.send(ctx, "cnr_board", {action = "close"}) end)
+  undo("panelOpen", function() cnr_lib.send(ctx, "cnr_panel", {action = "close"}) end)
 end
 
 local function phase(ctx)
@@ -97,7 +99,7 @@ return function(helpers)
     listenMessage("cnr_notice", "msg")
     ctx.listen("cnr_roundEnd", function() end)
     s.panelOpen = true
-    ctx.send("cnr_panel", {action = "open"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "open"})
   end, function(ctx)
     local p = ctx.state.panel
     if not p then return end
@@ -113,7 +115,7 @@ return function(helpers)
     if p.settings.carMode == "evolving" and not ctx.state.originalCarMode then
       ctx.state.originalCarMode = "evolving"
       ctx.state.changedSettings = true
-      ctx.send("cnr_panel", {action = "settings", id = "pt-mode", values = {carMode = "random"}})
+      cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "pt-mode", values = {carMode = "random"}})
     end
     if ctx.state.originalCarMode then
       local r = settingsReply(ctx, "pt-mode")
@@ -127,7 +129,7 @@ return function(helpers)
 
   add("check 4: save a setting", 10, "Saving the automatic-round delay and waiting up to ten seconds for confirmation.", function(ctx)
     ctx.state.changedSettings = true
-    ctx.send("cnr_panel", {action = "settings", values = {autoNextDelaySeconds = 10}, id = "pt1"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", values = {autoNextDelaySeconds = 10}, id = "pt1"})
   end, function(ctx)
     local r = settingsReply(ctx, "pt1")
     if not r then return end
@@ -140,7 +142,7 @@ return function(helpers)
   end)
   add("check 5: leaderboard opens", 10, "Opening the leaderboard and waiting up to ten seconds for its rounds.", function(ctx)
     ctx.state.boardOpen = true
-    ctx.send("cnr_board", {action = "open"})
+    cnr_lib.send(ctx, "cnr_board", {action = "open"})
   end, function(ctx)
     local b = ctx.state.board
     if b then
@@ -263,7 +265,7 @@ return function(helpers)
     return phase(ctx) == "idle"
   end)
   add("restore the setting", 10, "Restoring the original host settings and waiting up to ten seconds for confirmation.", function(ctx)
-    ctx.send("cnr_panel", {action = "settings", values = originalSettings(ctx.state), id = "pt2"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", values = originalSettings(ctx.state), id = "pt2"})
   end, function(ctx)
     local r = settingsReply(ctx, "pt2")
     if not r then return end

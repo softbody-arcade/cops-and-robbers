@@ -239,8 +239,16 @@ local function observed(ctx, name, ok, detail)
   if ok == nil then ctx.skip(name, detail) else ctx.check(name, ok, detail) end
 end
 
+local cnr_lib = {}
+
+function cnr_lib.send(ctx, event, payload, scope)
+  local net = arcade and arcade.net
+  if net then return net.send(event, payload, scope or net.scope()) end
+  return ctx.send(event, payload)
+end
+
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function flashes(on)
@@ -412,11 +420,11 @@ local function cleanup(ctx, continuing)
     local values, detail = originals(ctx)
     ctx.note("Original settings for the host to verify: " .. detail)
     if not s.leftServer then
-      local ok, err = pcall(ctx.send, "cnr_panel", {action = "settings", id = "step3-cleanup", values = values})
+      local ok, err = pcall(cnr_lib.send, ctx, "cnr_panel", {action = "settings", id = "step3-cleanup", values = values})
       if ok then s.changed = {} else ctx.fail("restore settings", tostring(err)) end
     end
   end
-  undo("panelOpen", function() ctx.send("cnr_panel", {action = "close"}) end)
+  undo("panelOpen", function() cnr_lib.send(ctx, "cnr_panel", {action = "close"}) end)
 end
 
 local function loaded(name)
@@ -440,18 +448,46 @@ local function checkEnvironment(ctx, name)
   ctx.check(name, allowed, "canChange=" .. tostring(allowed))
 end
 
-local function checkHandlers(ctx, active)
-  local targets
+local function upvalue(fn, name)
   local i = 1
-  while true do
-    local key, value = debug.getupvalue(AddEventHandler, i)
-    if key == "eventTriggers" then targets = value break end
-    if not key then break end
+  while type(fn) == "function" do
+    local key, value = debug.getupvalue(fn, i)
+    if not key then return end
+    if key == name then return value end
     i = i + 1
   end
-  assert(targets, "AddEventHandler has no eventTriggers table")
+end
+
+local function eventTriggers()
+  return assert(upvalue(AddEventHandler, "eventTriggers"), "AddEventHandler has no eventTriggers table")
+end
+
+local localFixtures = {
+  cnr_lastSeen = true, cnr_boardState = true, cnr_panelState = true, cnr_stationList = true,
+}
+
+function cnr_lib.deliverFixture(event, payload)
+  assert(localFixtures[event], "no local fixture for " .. event)
+  local bytes = jsonEncode(payload)
+  if not (arcade and arcade.net) then return TriggerClientEvent(event, bytes) end
+  assert(arcade.net.scope(), "the local fixture needs an attached client")
+  for _, callback in ipairs(eventTriggers()[event] or {}) do
+    if callback.source == "copsAndRobbers" then
+      local handler = assert(upvalue(callback.func, "handler"), "missing business handler for " .. event)
+      return handler(bytes)
+    end
+  end
+  error("missing " .. event .. " client handler")
+end
+
+local function checkHandlers(ctx, active)
+  local targets = eventTriggers()
   local owners = {cnr_sky = "arcade", cnr_lightningPositions = "arcade", cnr_lightningClock = "arcade",
     cnr_trafficStart = "arcade", cnr_roundCars = "arcade", cnr_parkBystanderCars = "arcade"}
+  if arcade and arcade.net then
+    for _, event in ipairs({ "cnr_sessionChallenge", "cnr_sessionOffer", "cnr_sessionRestart",
+      "cnr_sessionSnapshot", "cnr_sessionChanged" }) do owners[event] = "arcade" end
+  end
   local gameEvents = [[planStart pickVehicle roundSetup spectate release heli countdown runnerGo
     paint penalty setupAI runnerShown notice top autoNext mode rules lobby myColor sitOut
     lastSeen nearestCop spotted requestSetup rebuild applied queued penaltyEnd state roundEnd requestStations
@@ -752,6 +788,7 @@ local function alignRig(truck, trailer)
 end
 
 return function(helpers, areas, options)
+  if helpers == nil then return cnr_lib end
   if type(areas) ~= "table" then
     error("cnr_lib is a library, not a suite; run cnr_all or one of the area suites (cnr_weather, cnr_reload, cnr_rig, cnr_throttle, cnr_helicopter, cnr_howtoplay, cnr_sight, cnr_night, cnr_traffic, cnr_locks, cnr_cars, cnr_mapchange) or cnr_vehicle_modes", 0)
   end
@@ -952,7 +989,7 @@ return function(helpers, areas, options)
           assert(s.saved[key] ~= nil, "missing original " .. key)
           s.changed[key] = true
         end
-        ctx.send("cnr_panel", {action = "settings", id = id, values = values})
+        cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = id, values = values})
         sent = true
       end
       local r = s.replies[id]
@@ -1046,7 +1083,7 @@ return function(helpers, areas, options)
       if s.round and not s.expectedRoundEnd then s.unexpectedRoundEnd = tostring(data and data.reason) end
     end)
     s.panelOpen = true
-    ctx.send("cnr_panel", {action = "open"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "open"})
   end, true)
 
   settings(function(s)
@@ -1822,7 +1859,7 @@ return function(helpers, areas, options)
     run("restore help flag", "Restoring the original How to play flag.", function(ctx)
       restoreHelp()
       ctx.state.helpBackup = nil
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     end)
     poll("host panel ready", 12, "Opening the Host Panel and waiting up to ten seconds for its layout entry.", function(ctx)
       if arcade.apps.isOpen("panel") then
@@ -1841,7 +1878,7 @@ return function(helpers, areas, options)
     run("restore panel and subscription", "Returning the Host Panel to its earlier state and reopening the suite's host subscription.", function(ctx)
       restorePanel(ctx.state.panelLayout)
       ctx.state.panelLayout = nil
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     end)
     ask("saved layout", "In the BeamNG layout editor, enlarge the HUD and move and resize How to play. Save, close and reopen How to play: does it return to the saved rectangle?", "Resize and save the HUD layout, reopen How to play, and answer within ten minutes.", 600)
   end
@@ -2751,7 +2788,7 @@ return function(helpers, areas, options)
       ctx.note("After leaving, check catchHoldSeconds is " .. tostring(s.saved.catchHoldSeconds) .. " and restore these original host settings: " .. detail)
       sitOut(false)
       s.sittingOut = nil
-      ctx.send("cnr_panel", {action = "close"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "close"})
       s.panelOpen = nil
       freeroam_freeroam.startFreeroam("/levels/gridmap_v2/info.json")
       s.leftServer = true

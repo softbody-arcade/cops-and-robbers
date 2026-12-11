@@ -1,9 +1,7 @@
-local function deliver(name, data)
-  TriggerClientEvent("cnr_" .. name, jsonEncode(data))
-end
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
 
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function car()
@@ -133,7 +131,7 @@ return function(h)
         ctx.listen("cnr_lastSeen")
         ctx.listen("cnr_panelState", function(d) if not s.fixture then s.panel = d end end)
         ctx.listen("cnr_panelReply", function(d) if d.id == "177-settings" then s.settingsReply = d end end)
-        ctx.send("cnr_panel", {action = "open"})
+        cnr_lib.send(ctx, "cnr_panel", {action = "open"})
       end
     end)
   end
@@ -161,7 +159,7 @@ return function(h)
       assert(s.panel.settings[key] ~= nil, "missing original " .. key)
       s.saved[key] = s.panel.settings[key]
     end
-    ctx.send("cnr_panel", {action = "settings", id = "177-settings", values = values})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "177-settings", values = values})
   end, function(ctx)
     if not ctx.state.settingsReply then return end
     assert(ctx.state.settingsReply.ok, ctx.state.settingsReply.text)
@@ -309,8 +307,8 @@ return function(h)
     if (tab(".cnr-panel", "Map") && all(".cnr-board .b-filter").length && all(".how-to-play .tab-item").length) return 1
   ]])
   step("you", "isolate panel fixtures", "Close live subscriptions before delivering disposable map and station responses.", function(ctx)
-    ctx.send("cnr_panel", {action = "close"})
-    ctx.send("cnr_board", {action = "close"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "close"})
+    cnr_lib.send(ctx, "cnr_board", {action = "close"})
     local s = ctx.state
     suspend(s, car())
     move(car(), vec3(0, 0, 1200))
@@ -322,7 +320,7 @@ return function(h)
       if not s.station then s.station = pos + vec3(50, 0, 0) end
       local distance = pos:distance(s.station)
       if math.abs(distance - s.distance) > 0.001 or (distance <= 50) ~= (s.distance == 50) then return end
-      deliver("stationList", {map = s.stationMap, stations = {{x = s.station.x, y = s.station.y, z = s.station.z}}})
+      cnr_lib.deliverFixture("cnr_stationList", {map = s.stationMap, stations = {{x = s.station.x, y = s.station.y, z = s.station.z}}})
       s.sampledMap, s.sampledDistance = s.stationMap, distance
     end
   end, function() return near(car():getPosition(), vec3(0, 0, 1200)) end)
@@ -335,7 +333,7 @@ return function(h)
       local s = ctx.state
       if s.station then move(car(), s.station - vec3(distance, 0, 0)) end
       s.distance, s.stationMap, s.sampledMap = distance, "fixture_" .. (distance == 50 and "inside" or "outside"), nil
-      deliver("panelState", {phase = "idle", map = s.stationMap, stationCount = 1, can = {settings = true}})
+      cnr_lib.deliverFixture("cnr_panelState", {phase = "idle", map = s.stationMap, stationCount = 1, can = {settings = true}})
       read = readDom(s, [[
         const button = all(".cnr-panel button").find(el => text(el) === "Remove nearest")
         const labels = all(".cnr-panel .p-row .p-mono")
@@ -355,10 +353,10 @@ return function(h)
     local id, title = map[1], map[2]
     uiCheck("panel " .. title, "Read the stock title in the current-map display.", function(ctx)
       ctx.state.stationMap = nil
-      deliver("panelState", {phase = "idle", map = id, stationCount = 0})
+      cnr_lib.deliverFixture("cnr_panelState", {phase = "idle", map = id, stationCount = 0})
     end, [[if (all(".cnr-panel .p-state .p-grow").some(el => text(el).startsWith("]] .. title .. [[ ·"))) return 1]])
     uiCheck("leaderboard " .. title, "Open the map filter and read the non-current map option.", function()
-      deliver("boardState", {map = "west_coast_usa", filter = "west_coast_usa", maps = {id}})
+      cnr_lib.deliverFixture("cnr_boardState", {map = "west_coast_usa", filter = "west_coast_usa", maps = {id}})
     end, [[
       const options = all(".bng-dropdown-content .dropdown-option").map(text)
       if (options.includes("This map") && options.includes("]] .. title .. [[")) return 1
@@ -382,7 +380,7 @@ return function(h)
     if ctx.role ~= "you" then return end
     if s.panelHandler then copsAndRobbers.panel = s.panelHandler end
     if s.round then command(ctx, "stop") end
-    if s.saved then ctx.send("cnr_panel", {action = "settings", id = "177-restore", values = s.saved}) end
+    if s.saved then cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "177-restore", values = s.saved}) end
     if s.restoreAuto then command(ctx, "auto on") end
     if s.units then settings.setValue("uiUnitLength", s.units) end
     if s.sighting then arcade.ui({action = "setting", key = "sighting", value = s.sighting}) end
@@ -390,8 +388,8 @@ return function(h)
     for name in pairs(s.opened or {}) do arcade.apps.close(name) end
     if s.opened then
       local apps = arcade.apps
-      ctx.send("cnr_panel", {action = apps.isOpen("panel") and "open" or "close"})
-      ctx.send("cnr_board", {action = apps.isOpen("board") and "open" or "close"})
+      cnr_lib.send(ctx, "cnr_panel", {action = apps.isOpen("panel") and "open" or "close"})
+      cnr_lib.send(ctx, "cnr_board", {action = apps.isOpen("board") and "open" or "close"})
     end
     if _G.cnrDisplayReading == s.callback then _G.cnrDisplayReading = nil end
   end

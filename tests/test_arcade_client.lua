@@ -393,8 +393,8 @@ test("a throwing onSky still leaves the sky applied and its error is logged", fu
     end,
   })
   _G.jsonDecode = function(data)
-    assertEq(data, "encoded snow")
-    return { weather = "snow" }
+    if data == "encoded snow" then return { weather = "snow" } end
+    return data
   end
   local errors = recordErrors()
   env.fire("cnr_sky", "encoded snow")

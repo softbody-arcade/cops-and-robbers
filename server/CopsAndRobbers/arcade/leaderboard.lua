@@ -70,9 +70,19 @@ function M.new(opts)
     return doc
   end
 
-  local function sendBoard(pid)
+  local function boardState(pid)
     local ok, state = pcall(hooks.boardView, hooks, subs[pid], roster:key(pid), doc)
-    if ok then send(pid, "cnr_boardState", state) else log("board update failed: " .. tostring(state)) end
+    if ok then return state end
+    log("board update failed: " .. tostring(state))
+  end
+
+  function service:snapshot(pid)
+    if hooks and subs[pid] then return boardState(pid) end
+  end
+
+  local function sendBoard(pid)
+    local state = boardState(pid)
+    if state then send(pid, "cnr_boardState", state) end
   end
 
   function service:push()
@@ -80,10 +90,8 @@ function M.new(opts)
     for pid in pairs(subs) do sendBoard(pid) end
   end
 
-  function service:onBoard(pid, data)
-    if not hooks then return end
-    local ok, msg = pcall(Util.JsonDecode, data)
-    if not ok or type(msg) ~= "table" then return end
+  function service:onBoard(pid, msg)
+    if not hooks or type(msg) ~= "table" then return end
     if msg.action == "close" then
       subs[pid] = nil
     elseif msg.action == "open" or msg.action == "filter" or (msg.action == "more" and subs[pid]) then

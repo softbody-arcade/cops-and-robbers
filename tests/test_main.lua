@@ -584,7 +584,8 @@ test("the mode event advertises the version and shared starting grid at load and
     local payload = decodeJson(event.data)
     assertEq(payload.version, CNR_VERSION)
     assertEq(payload.startGrid, true)
-    payload.version, payload.startGrid = nil, nil
+    assertEq(payload._cnr.protocol, 1)
+    payload.version, payload.startGrid, payload._cnr = nil, nil, nil
     assertEq(next(payload), nil)
   end
   env.cleanup()
@@ -2726,8 +2727,8 @@ test("a parts change is noted and saved", function()
   env.cleanup()
 end)
 
-local function panelOf(env)
-  env.call("cnr_panel", 1, '{"action":"open"}')
+local function panelOf(env, pid)
+  env.call("cnr_panel", pid or 1, '{"action":"open"}')
   return decodeJson(env.lastSent("cnr_panelState").data)
 end
 
@@ -3128,9 +3129,10 @@ for _, outcome in ipairs({ "changed bytes", "changed ACL", "competing primary", 
 end
 
 test("Windows discovery sends no request when PowerShell cannot supply an epoch", function()
-  local nativeEpoch = require("arcade.stationHost").requestEpoch
+  local host = require("arcade.stationHost")
+  local nativeEpoch, nativeUUID = host.requestEpoch, host.newUUID
   local env = boot()
-  env.stationHost.requestEpoch = nativeEpoch
+  env.stationHost.requestEpoch, env.stationHost.newUUID = nativeEpoch, nativeUUID
   local config, popen = package.config, io.popen
   package.config = "\\" .. config:sub(2)
   io.popen = function() return nil, "PowerShell unavailable" end
@@ -4320,6 +4322,7 @@ test("round-car announcements wait for each driver's confirmed vehicle", functio
   env.call("cnr_vehiclePicked", 2, '{"model":"pickup","config":"vehicles/pickup/base.pc"}')
   env.call("cnr_myVehicle", 2, '{"vid":0}')
   assertEq(table.concat(decodeJson(sentTo(env, "cnr_roundCars", -1)).keys, ","), "2-0")
+  env.names = { "Reinder", "Bob", "Kim" }
   env.call("onPlayerJoin", 3)
   assertEq(table.concat(decodeJson(sentTo(env, "cnr_roundCars", 3)).keys, ","), "2-0")
   env.sent = {}
@@ -4339,6 +4342,7 @@ test("a failed reroll setup removes the cop's old car for current and joining cl
   env.loading = { [2] = true }
   env.call("cnr_vehiclePicked", 1, '{"model":"etk800","config":"vehicles/etk800/base.pc"}')
   assertEq(table.concat(decodeJson(sentTo(env, "cnr_roundCars", -1)).keys, ","), "1-0")
+  env.names = { "Reinder", "Bob", "Kim" }
   env.call("onPlayerJoin", 3)
   assertEq(table.concat(decodeJson(sentTo(env, "cnr_roundCars", 3)).keys, ","), "1-0")
   env.cleanup()
@@ -5173,7 +5177,7 @@ test("the planned next runner holds when someone joins and changes when it leave
   for pid, n in pairs(env.names) do if n == after then pid2 = pid end end
   env.names[pid2] = nil
   env.call("onPlayerDisconnect", pid2)
-  local third = panelOf(env).nextRunner
+  local third = panelOf(env, next(env.names)).nextRunner
   assertEq(third ~= after and third ~= planned, true)
   env.cleanup()
 end)
@@ -5378,70 +5382,82 @@ test("the runner and both cop slots use identical West Coast poses across normal
   dofile("tests/client_stubs.lua")
   local reference
   for _, mode in ipairs({ "normal", "runner", "cop", "watch" }) do
-    local env = boot()
+    local env = boot({ rawTransport = true })
     env.names = { "Reinder", "Bob", "Alice" }
     env.vidPositions["1-0"] = { pos = { -360.06, 619.75, 75.05 }, vel = { 0, 0, 0 } }
-    local planner = bootClient()
-    westCoastStart(planner)
-    planner.fire("cnr_mode", { startGrid = true })
-    assertEq(planner.lastSent("cnr_startGridReady") ~= nil, true, "planner announces support")
-    env.call("cnr_startGridReady", 1, "{}")
-    if mode == "watch" then sitOut(env, 1, true) end
+    local clients, wires = {}, {}
+    for pid = 1, mode == "normal" and 3 or 1 do
+      local client = bootWireClient({ pid = pid })
+      local wire = env.connectClient(client, pid)
+      wire:exchange()
+      clients[pid], wires[pid] = client, wire
+      if pid == 1 then
+        client.run(westCoastStart, client)
+      else
+        client.run(function() client.veh.pos = vec3(999, -800, 500) end)
+      end
+    end
+    if mode == "watch" then wires[1]:send("cnr_sitOut", { on = true }) end
     local picker = mode == "normal" and 2 or 1
-    env.panel(picker, mode == "normal" and "start rein" or "test " .. (mode == "watch" and "cop" or mode))
-    env.call("cnr_vehiclePicked", picker, PICK)
-    local request = env.lastSent("cnr_planStart")
-    assertEq(request and request.pid, 1)
-    planner.fire("cnr_planStart", decodeJson(request.data))
-    local reply = planner.lastSent("cnr_startGrid")
-    env.call("cnr_startGrid", 1, encode(reply))
+    local function phaseChanged(ev) return ev.ev == "cnr_sessionChanged" end
+    local function pick(command)
+      wires[picker]:send("cnr_panel", { action = "command", text = command })
+      wires[picker]:down(phaseChanged)
+      wires[picker]:send("cnr_vehiclePicked", decodeJson(PICK))
+    end
+    pick(mode == "normal" and "start rein" or "test " .. (mode == "watch" and "cop" or mode))
+    assertEq(env.lastSent("cnr_planStart").pid, 1)
+    wires[1]:down(function(ev) return phaseChanged(ev) or ev.ev == "cnr_planStart" end)
+    wires[1]:up()
 
-    local function drive(client, pid, poses)
+    local function drive(client, wire, pid, poses)
       local function store(slot, pos, rot)
         assertEq(pos ~= nil and rot ~= nil, true, mode .. " has a pose for slot " .. slot)
         poses[slot] = { pos.x, pos.y, pos.z, rot.dir.x, rot.dir.y, rot.dir.z }
       end
-      for _, ev in ipairs(env.sent) do
-        if ev.pid == pid then
+      local aiSlots
+      wire:down(function(ev)
+        if phaseChanged(ev) then return true end
+        if ev.pid ~= pid then return false end
+        if ev.ev == "cnr_roundSetup" then
           local d = decodeJson(ev.data)
-          if ev.ev == "cnr_roundSetup" then
-            local slot = d.role == "runner" and 1 or d.copIndex + 1
+          local slot = d.role == "runner" and 1 or d.copIndex + 1
+          client.run(function()
             spawn.safeTeleport = function(veh, pos, rot) veh.pos = pos; store(slot, pos, rot) end
-            client.fire(ev.ev, d)
-            client.tick(1)
-            local registration = client.lastSent("cnr_myVehicle")
-            env.vehicles[pid] = {[registration.vid]="round car"}
-            env.call("cnr_myVehicle", pid, encode(registration))
-          elseif ev.ev == "cnr_spectate" or ev.ev == "cnr_setupAI" then
-            client.fire(ev.ev, d)
-            if ev.ev == "cnr_setupAI" then
-              client.tick(1)
-              for i, a in ipairs(d.ai) do
-                local spawned = client.spawned[#client.spawned - #d.ai + i].opt
-                store(a.role == "runner" and 1 or a.index + 1, spawned.pos, spawned.rot)
-              end
-            end
-          end
+          end)
+        elseif ev.ev == "cnr_setupAI" then
+          aiSlots = decodeJson(ev.data).ai
         end
+        return ev.ev == "cnr_roundSetup" or ev.ev == "cnr_spectate" or ev.ev == "cnr_setupAI"
+      end)
+      client.run(client.tick, 1)
+      local placement = client.lastSent("cnr_myVehicle")
+      if placement then
+        local vid = decodeJson(placement).vid
+        env.vehicles[pid] = { [vid] = "round car" }
       end
-      client.tick(1)
+      wire:up()
+      if not aiSlots then
+        wire:down(function(ev)
+          if ev.ev ~= "cnr_setupAI" then return false end
+          aiSlots = decodeJson(ev.data).ai
+          return true
+        end)
+        if aiSlots then client.run(client.tick, 1) end
+      end
+      for i, a in ipairs(aiSlots or {}) do
+        local spawned = client.spawned[#client.spawned - #aiSlots + i].opt
+        store(a.role == "runner" and 1 or a.index + 1, spawned.pos, spawned.rot)
+      end
     end
-    for pick = 1, 2 do
-      if pick == 2 then
+    for attempt = 1, 2 do
+      if attempt == 2 then
         env.sent = {}
-        env.panel(picker, "reroll")
-        env.call("cnr_vehiclePicked", picker, PICK)
+        pick("reroll")
         assertEq(env.lastSent("cnr_planStart"), nil, "New car retains its original grid")
       end
       local poses = {}
-      drive(mode == "normal" and bootClient() or planner, 1, poses)
-      if mode == "normal" then
-        for pid = 2, 3 do
-          local cop = bootClient()
-          cop.veh.pos = vec3(999, -800, 500)
-          drive(cop, pid, poses)
-        end
-      end
+      for pid, client in ipairs(clients) do drive(client, wires[pid], pid, poses) end
       assertEq(#poses, 3, mode)
       assertNear(poses[1][1], -364.93, 0.001)
       assertEq(poses[1][4] > 0.99, true, "runner faces the legal exit")
@@ -5983,47 +5999,62 @@ end)
 test("Practice AI sight survives a fresh client Lua state on the same connection", function()
   dofile("tests/client_stubs.lua")
   local env = boot({config='{"helicopter":false}'})
-  local function freshClientReports()
+  local function freshClientReports(previousClient, previousWire)
     env.sent = {}
-    env.panel(1, "test runner")
-    env.call("cnr_vehiclePicked", 1, PICK)
+    if previousWire then
+      previousWire:send("cnr_panel", { action = "command", text = "test runner" })
+    else
+      env.panel(1, "test runner")
+    end
+    local hello = previousClient and previousClient.run(function() return arcadeNetHello end) or 1
+    local client = bootWireClient({ previousHello = hello })
+    local wire = env.connectClient(client, 1)
+    wire:exchange()
+    wire:send("cnr_vehiclePicked", decodeJson(PICK))
+    wire:down(function(message) return message.ev ~= "cnr_planStart" end)
+    if env.lastSent("cnr_planStart") then
+      local plan = decodeJson(env.lastSent("cnr_planStart").data)
+      local pose = { pos = { x = 0, y = 0, z = 0 }, dir = { x = 1, y = 0, z = 0 } }
+      wire:send("cnr_startGrid", { id = plan.id, slots = { pose, pose, pose } })
+      wire:down()
+    end
     assertEq(sentTo(env, "cnr_setupAI", 1), nil)
-    local serverFS = FS
-    local client = bootClient()
-    client.fire("cnr_roundSetup", decodeJson(sentTo(env, "cnr_roundSetup", 1)))
-    client.tick(1)
-    local placed = assert(client.lastSent("cnr_myVehicle"))
+    client.run(client.tick, 1)
+    local placed = decodeJson(assert(client.lastSent("cnr_myVehicle")))
     placeAI(env, placed.vid, 0)
     env.positions[1] = 0
-    env.call("cnr_myVehicle", 1, encode(placed))
-    client.fire("cnr_setupAI", decodeJson(sentTo(env, "cnr_setupAI", 1)))
-    client.tick(1)
-    env.go()
-    client.veh.pos = vec3(0, 30, 0)
-    for _, car in ipairs(client.spawned) do car.veh.pos = vec3(0, 0, 0) end
-    client.fire("cnr_release", {})
-    client.tick(0.25)
-    FS = serverFS
+    wire:up()
+    wire:down()
+    client.run(client.tick, 1)
     local registration = assert(client.lastSent("cnr_aiVehicles"))
-    local observation = assert(client.lastSent("cnr_sight"))
-    assertEq(observation.seen, true)
-    for _, car in ipairs(registration.ai) do placeAI(env, car.vid, 300) end
+    for _, car in ipairs(decodeJson(registration).ai) do placeAI(env, car.vid, 300) end
+    wire:up()
+    wire:send("cnr_panel", { action = "command", text = "go" })
     advanceSight(env, 41)
+    wire:down()
+    client.run(function()
+      client.veh.pos = vec3(0, 30, 0)
+      for _, car in ipairs(client.spawned) do car.veh.pos = vec3(0, 0, 0) end
+      client.tick(0.25)
+    end)
+    local observation = assert(client.lastSent("cnr_sight"))
+    assertEq(decodeJson(observation).seen, true)
     env.sent = {}
-    return registration, observation
+    return client, wire, registration, observation
   end
-  local function sendReports(registration, observation)
-    env.call("cnr_aiVehicles", 1, encode(registration))
-    env.call("cnr_sight", 1, encode(observation))
+  local function sendReport(observation)
+    env.rawCall("cnr_sight", 1, observation)
     advanceSight(env)
     return runnerSpotted(env)
   end
-  local oldCars, oldSight = freshClientReports()
-  assertEq(sendReports(oldCars, oldSight), true, "first Practice")
-  env.panel(1, "end")
-  local newCars, newSight = freshClientReports()
-  assertEq(sendReports(oldCars, oldSight), nil, "delayed previous Practice")
-  assertEq(sendReports(newCars, newSight), true, "Practice after Lua reload")
+  local oldClient, oldWire, oldCars, oldSight = freshClientReports()
+  assertEq(sendReport(oldSight), true, "first Practice")
+  oldWire:send("cnr_panel", { action = "command", text = "end" })
+  oldWire:down()
+  local _, _, _, newSight = freshClientReports(oldClient, oldWire)
+  env.rawCall("cnr_aiVehicles", 1, oldCars)
+  assertEq(sendReport(oldSight), nil, "delayed previous Practice")
+  assertEq(sendReport(newSight), true, "Practice after Lua reload")
   env.cleanup()
 end)
 

@@ -66,6 +66,8 @@ function M.new(m, r)
     end
   end
 
+  function p:subscribed(pid) return subs[pid] == true end
+
   function p:close(pid)
     subs[pid] = nil
   end

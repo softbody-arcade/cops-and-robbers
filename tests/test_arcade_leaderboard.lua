@@ -46,7 +46,7 @@ local function write(path, bytes)
 end
 
 local function request(service, pid, action)
-  service:onBoard(pid, serverBoot.encode({ action = action }))
+  service:onBoard(pid, { action = action })
 end
 
 local function viewHooks()

@@ -3,6 +3,7 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
+local net = require("arcade/net")
 local clock = require("arcade/clock")
 local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
@@ -45,7 +46,7 @@ local conditions = {
   roof = { new = roof.new, step = roof.step },
 }
 local M = {
-  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
+  net = net, conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
   lights = {
     startRound = lights.startRound, stop = lights.stop,
     headlightStep = lights.headlightStep, syncStep = lights.syncStep,
@@ -179,7 +180,7 @@ local function onParkBystanderCars(data)
 end
 
 local function registerEvent(name, handler)
-  AddEventHandler(name, handler, "arcade")
+  net.on(name, handler, "arcade")
   registeredEvents[#registeredEvents + 1] = name
 end
 
@@ -232,6 +233,24 @@ function M.onExtensionLoaded()
   cars.load()
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
+  net.start(function(snapshot, scope, _, announce)
+    if snapshot.initial or type(snapshot.view) ~= "table" then return end
+    local view = snapshot.view
+    game.call("snapshot", view, scope, announce)
+    if view.roundCars then onRoundCars(jsonEncode(view.roundCars)) end
+    if view.lightning then sky.setLightningPositions(view.lightning) end
+    if view.role == "bystander" or spectate.bystanderParking() then
+      onParkBystanderCars(jsonEncode({ on = view.role == "bystander" }))
+    end
+  end, function()
+    game.call("serverLeave")
+    resets.leave()
+    protectedCleanup(conditions.reset)
+  end)
+end
+
+function M.onUpdate(dtReal)
+  net.update(dtReal)
 end
 
 function M.onClientEndMission()
@@ -246,6 +265,7 @@ function M.onClientEndMission()
 end
 
 function M.onBeamMPServerLeave()
+  net.leave()
   local _, _, failure = game.call("serverLeave")
   if failure == "error" then game.call("leaveAfterFailure") end
   resets.leave()
@@ -351,6 +371,7 @@ function M.vehicleModes(data, id, placement)
 end
 
 function M.onExtensionUnloaded()
+  protectedCleanup(net.stop)
   if not startupRefused then unloadGame() end
   if sky.busy() then pendingSkyMission = scenetree and scenetree.MissionGroup end
   for _, name in ipairs(world.pending()) do

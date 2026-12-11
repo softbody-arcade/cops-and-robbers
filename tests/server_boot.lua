@@ -87,9 +87,26 @@ function decodeJson(str, kinds, beammpKeys)
   return v
 end
 
+local controls = {
+  cnr_sessionChallenge = true, cnr_sessionOffer = true, cnr_sessionSnapshot = true,
+  cnr_sessionChanged = true, cnr_sessionRestart = true,
+}
+
+local function compatibility(event, packet)
+  return event == "cnr_mode" and type(packet) == "table" and packet._cnr == nil
+    and packet.startGrid == nil and type(packet.version) == "string"
+end
+
+local function tagBytes(bytes, scope)
+  if type(bytes) ~= "string" then return bytes end
+  local body = bytes:match("^%s*{%s*(.-)%s*}%s*$")
+  if not body then return bytes end
+  return '{"_cnr":' .. encode(scope) .. (body:match("%S") and "," .. body or "") .. "}"
+end
+
 local function fakes(env, opts)
   opts = opts or {}
-  env.sent, env.chats, env.events, env.timers = {}, {}, {}, {}
+  env.sent, env.wire, env.chats, env.events, env.timers = {}, {}, {}, {}, {}
   env.removed, env.logs, env.stream, env.timerOps = {}, {}, {}, {}
   env.clock, env.positions, env.vidPositions = 0, {}, {}
   env.vehicles = opts.vehicles or { [1] = { [0] = "x" }, [2] = { [0] = "x" } }
@@ -119,7 +136,12 @@ local function fakes(env, opts)
     TriggerClientEvent = function(pid, ev, data)
       env.stream[#env.stream + 1] = { kind = "send", t = env.clock, to = pid, ev = ev, data = data }
       if env.loading and env.loading[pid] then return false, "Player hasn't joined yet" end
-      env.sent[#env.sent + 1] = { pid = pid, ev = ev, data = data }
+      local sent = { pid = pid, ev = ev, data = data }
+      env.wire[#env.wire + 1] = sent
+      if ev == "cnr_sessionChanged" then env.boundary = decodeJson(data)._cnr end
+      if opts.rawTransport or (not controls[ev] and not compatibility(ev, ev == "cnr_mode" and decodeJson(data))) then
+        env.sent[#env.sent + 1] = sent
+      end
       return true, ""
     end,
     GetPlayers = function()
@@ -286,15 +308,25 @@ local function initialize(env, opts)
 
   local src = assert(io.open("server/CopsAndRobbers/main.lua")):read("*a")
   local chunk = assert(load(src, env.dir .. "main.lua"))
+  local scopes, hellos = {}, {}
+  local process
   function env.reload()
     local outer = print
     print = capture
+    local previous = rawget(_G, "cnrManagerProcess")
+    _G.cnrManagerProcess = process
     local ok, err = pcall(chunk)
+    process = _G.cnrManagerProcess
+    _G.cnrManagerProcess = previous
     print = outer
     assert(ok, err)
+    scopes = {}
+    if not opts.rawTransport then
+      for pid in pairs(MP.GetPlayers()) do env.attach(pid) end
+    end
   end
 
-  function env.call(ev, ...)
+  function env.rawCall(ev, ...)
     local outer = print
     print = function(...)
       capture(...)
@@ -304,6 +336,99 @@ local function initialize(env, opts)
     print = outer
     if not results[1] then error(results[2], 0) end
     return table.unpack(results, 2, results.n)
+  end
+  local function wireSince(after, event, pid)
+    for i = #env.wire, after + 1, -1 do
+      local entry = env.wire[i]
+      if entry.ev == event and entry.pid == pid then return decodeJson(entry.data) end
+    end
+  end
+  function env.attach(pid)
+    local hello = (hellos[pid] or 0) + 1
+    hellos[pid] = hello
+    local offset = #env.wire
+    local function control(event, packet)
+      packet.version = CNR_VERSION
+      return env.rawCall(event, pid, encode(packet))
+    end
+    control("cnr_sessionHello", { protocol = 1, request = hello })
+    local challenge = wireSince(offset, "cnr_sessionChallenge", pid)
+    if not challenge then return end
+    control("cnr_sessionHello", { protocol = 1, challenge = challenge.challenge, hello = hello })
+    local offer = wireSince(offset, "cnr_sessionOffer", pid)
+    if not offer then return end
+    control("cnr_sessionAck", offer)
+    local snapshot = wireSince(offset, "cnr_sessionSnapshot", pid)
+    if not snapshot then return end
+    scopes[pid] = snapshot._cnr
+    scopes[pid].seq = 0
+    return scopes[pid]
+  end
+  function env.packet(pid, bytes)
+    local scope = scopes[pid] or env.attach(pid)
+    if not scope then return bytes end
+    scope.seq = scope.seq + 1
+    scope.session = env.boundary.session
+    scope.phaseRev = env.boundary.phaseRev
+    return tagBytes(bytes, scope)
+  end
+  function env.call(event, ...)
+    if not opts.rawTransport and (event == "cnr_tick" or (event:sub(1, 4) == "cnr_")) then
+      for livePid in pairs(env.names or { "Reinder", "Bob" }) do
+        if not scopes[livePid] then env.attach(livePid) end
+      end
+    end
+    if opts.rawTransport or event:sub(1, 4) ~= "cnr_" or event == "cnr_tick" then
+      local result = table.pack(env.rawCall(event, ...))
+      local pid = ...
+      if not opts.rawTransport and event == "onPlayerJoin" then
+        scopes[pid] = nil
+        env.attach(pid)
+      elseif event == "onPlayerDisconnect" then
+        scopes[pid] = nil
+      end
+      return table.unpack(result, 1, result.n)
+    end
+    local pid, bytes = ...
+    return env.rawCall(event, pid, env.packet(pid, bytes))
+  end
+  function env.connectClient(client, pid)
+    local fromServer, fromClient = #env.wire, 0
+    local wire = {}
+
+    function wire:up(accept)
+      local total = #client.wire
+      for i = fromClient + 1, total do
+        local entry = client.wire[i]
+        if not accept or accept(entry) then env.rawCall(entry.ev, pid, entry.data) end
+      end
+      fromClient = total
+    end
+
+    function wire:down(accept)
+      local total = #env.wire
+      for i = fromServer + 1, total do
+        local entry = env.wire[i]
+        if (entry.pid == -1 or entry.pid == pid) and (not accept or accept(entry)) then
+          client.run(client.rawFire, entry.ev, entry.data)
+        end
+      end
+      fromServer = total
+    end
+
+    function wire:exchange()
+      for _ = 1, 4 do self:up(); self:down() end
+    end
+
+    function wire:send(event, payload)
+      local net = client.manager.net
+      assert(client.run(function()
+        return net.send(event, payload, net.scope())
+      end), event .. " was not sent by the attached client")
+      self:up()
+    end
+
+    return wire
   end
   function env.noticeHas(text, tone)
     for _, m in ipairs(env.sent) do
@@ -351,7 +476,8 @@ local epoch = 0
 
 local function stationFixtures(env)
   local host = require("arcade.stationHost")
-  local copy = host.copyExclusive
+  local copy, newUUID = host.copyExclusive, host.newUUID
+  host.newUUID = function() return env.authoritySource() end
   local requestEpoch, checkAccess, move, claim = host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory
   env.stationHost = host
   host.requestEpoch = function()
@@ -371,13 +497,17 @@ local function stationFixtures(env)
   end
   return function()
     host.requestEpoch, host.checkAccess, host.moveExclusive, host.claimDirectory = requestEpoch, checkAccess, move, claim
-    host.copyExclusive = copy
+    host.copyExclusive, host.newUUID = copy, newUUID
   end
 end
 
+local authorityCounter = 0
+
 local function boot(opts)
   opts = opts or {}
-  local env = {}
+  authorityCounter = authorityCounter + 1
+  local authority = ("test-manager-%d"):format(authorityCounter)
+  local env = { authoritySource = opts.authoritySource or function() return authority end }
   local tmp = os.tmpname(); os.remove(tmp)
   env.dir = tmp .. "_cnr/"
   local restore = stationFixtures(env)
@@ -390,4 +520,7 @@ local function boot(opts)
   return env
 end
 
-serverBoot = { isLinux = isLinux, boot = boot, fakes = fakes, encode = encode }
+serverBoot = {
+  isLinux = isLinux, boot = boot, fakes = fakes, encode = encode, tagBytes = tagBytes,
+  controls = controls, compatibility = compatibility,
+}

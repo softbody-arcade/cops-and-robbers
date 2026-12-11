@@ -135,11 +135,15 @@ function M.new(ctx)
     return sub
   end
 
-  function game:pushRules(pid, onlyChanged)
-    local current = self.current
+  local function rulesFor(pid)
+    local current = game.current
     local cfg = current.cfg
     if current.test and current.practiceRequest and pid ~= current.issuerId then cfg = ctx.settings:effective() end
-    local payload = rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
+    return rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
+  end
+
+  function game:pushRules(pid, onlyChanged)
+    local payload = rulesFor(pid)
     local signature = panel.signature(payload)
     if onlyChanged and signature == sharedRulesSignature then return end
     send(pid or -1, "cnr_rules", payload)
@@ -222,9 +226,17 @@ function M.new(ctx)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
   end
 
+  local effectPhases = {
+    pickVehicle = "picking", planStart = "picking", requestSetup = "applying",
+    applied = "ready", countdown = "countdown", runnerGo = "headstart", release = "running",
+  }
+
   function game:applyEffects(effects)
     local current = self.current
     for _, e in ipairs(effects) do
+      local phase = effectPhases[e.kind]
+      if e.kind == "setup" or e.kind == "spectate" then phase = e.phase end
+      if phase then ctx.round:phase(phase) end
       if e.kind == "reply" then
         ctx.messages.reply(e.pid, e.msg, e.tone)
       elseif e.kind == "broadcast" then
@@ -691,6 +703,35 @@ function M.new(ctx)
     cars:publish(pid)
   end
 
+  function game:snapshot(pid, at)
+    local current = self.current
+    local color = ctx.playerColors:get(pid)
+    local view = {
+      version = ctx.version, color = color and color.hex, rules = rulesFor(pid),
+      role = "lobby",
+    }
+    if not current:isActive() or not current.vehicle then return view end
+    if current.players[pid] then
+      view.role = pid == current.runnerId and "runner" or "cop"
+    elseif not current.test or (current.aiOnly and pid == current.issuerId) then
+      view.role = "spectator"
+    elseif pid ~= current.issuerId then
+      view.role = "bystander"
+    end
+    if view.role == "bystander" then return view end
+    view.round = current:timing(at, {
+      runnerId = current.runnerId, runnerName = current:runnerName(), runnerShown = current.shown,
+      model = current.vehicle.model, config = current.vehicle.config, evolving = current.evolving,
+      practice = current.test, rebuild = current.rebuildId, sightMaxMeters = current.cfg.sightMaxMeters,
+      sky = ctx.conditions:payload(current.sky, current.cfg, current:clockSeconds(at)),
+      queued = current.players[pid] and current.queued or nil,
+      status = current.lastState[pid],
+      penaltyRemaining = current.penalties[pid] and math.max(0, current.penalties[pid] - at),
+    })
+    if current.test and pid == current.issuerId then view.ai = self.aiCars end
+    return view
+  end
+
   function game:leave(pid, at)
     game:applyEffects(game.current:playerLeft(at, pid))
   end
@@ -1036,8 +1077,12 @@ function M.new(ctx)
   local clientEvents = {}
 
   local function decodePacket(data)
+    if type(data) == "table" then return data end
     local ok, packet = pcall(Util.JsonDecode, data)
-    if ok and type(packet) == "table" then return packet end
+    if ok and type(packet) == "table" then
+      packet._cnr = nil
+      return packet
+    end
   end
 
   local MAX_CHANGES, MAX_TEXT, MAX_PARTS, MAX_PART_ID = 30, 80, 20, 120
@@ -1283,18 +1328,18 @@ function M.new(ctx)
     return decodePacket(data)
   end
 
-  function clientEvents.cnr_aiVehicles(pid, data)
+  function clientEvents.cnr_aiVehicles(pid, _, bytes)
     local current = game.current
     if not current.test or pid ~= current.issuerId then return end
-    local decoded = decodeObservationPacket(data)
+    local decoded = decodeObservationPacket(bytes)
     if not decoded or type(decoded.ai) ~= "table" then return end
     local owned = cars:vehicles(pid)
     for _, a in ipairs(decoded.ai) do registerAICar(pid, a, owned) end
   end
 
-  function clientEvents.cnr_sight(pid, data)
+  function clientEvents.cnr_sight(pid, _, bytes)
     local current = game.current
-    local d = decodeObservationPacket(data)
+    local d = decodeObservationPacket(bytes)
     if not d or type(d.seen) ~= "boolean" then return end
     if not cars:confirmedVid(current.runnerId) and not game.aiCars[current.runnerId] then return end
     if d.aiId ~= nil or d.instance ~= nil then
@@ -1329,8 +1374,8 @@ function M.new(ctx)
     log(string.format("%d gas stations detected for %s", #detected, game.mapName))
   end
 
-  function game:clientEvent(name, pid, data)
-    clientEvents[name](pid, data)
+  function game:clientEvent(name, pid, bytes, scope, packet)
+    clientEvents[name](pid, packet or bytes, bytes, scope)
   end
 
   function game:tick(tickAt)

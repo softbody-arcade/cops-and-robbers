@@ -208,7 +208,18 @@ function clientTraceRun(scenario)
     for _, key in ipairs({ "drawTriSolid", "drawSphere" }) do
       wrap(debugDrawer, key, "debugDrawer:" .. key, 2)
     end
-    wrap(_G, "TriggerServerEvent", "TriggerServerEvent", 1)
+    local send = TriggerServerEvent
+    _G.TriggerServerEvent = function(event, packet)
+      if not clientFixtureControls[event] then
+        local business = packet
+        if type(packet) == "table" then
+          business = {}
+          for key, value in pairs(packet) do if key ~= "_cnr" then business[key] = value end end
+        end
+        record("TriggerServerEvent", event, business)
+      end
+      return send(event, packet)
+    end
     wrap(guihooks, "trigger", "guihooks.trigger", 1)
     wrap(_G, "ui_message", "ui_message", 1)
 

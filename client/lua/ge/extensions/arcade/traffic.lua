@@ -1,3 +1,4 @@
+local net = require("arcade/net")
 local carUtil = require("arcade/carUtil")
 local clock = require("arcade/clock")
 local game = require("arcade/game")
@@ -282,8 +283,8 @@ end
 
 function M.step()
   local vids = tick(clock.now())
-  if vids and TriggerServerEvent then
-    TriggerServerEvent("cnr_trafficCars", jsonEncode({ vids = vids }))
+  if vids then
+    net.send("cnr_trafficCars", { vids = vids }, net.scope())
   end
 end
 

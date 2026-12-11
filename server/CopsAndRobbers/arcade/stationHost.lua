@@ -4,7 +4,7 @@ local function shellPath(path)
   return "'" .. path:gsub("'", "'\\''") .. "'"
 end
 
-function host.requestEpoch()
+function host.newUUID()
   local stream, err
   if package.config:sub(1, 1) == "\\" then
     stream, err = io.popen('powershell.exe -NoProfile -NonInteractive -Command "[guid]::NewGuid().ToString()"')
@@ -15,8 +15,12 @@ function host.requestEpoch()
   local id = stream:read("*l")
   local closed, closeErr = stream:close()
   if not closed then return nil, closeErr end
-  if not id or #id ~= 36 or not id:match("^[%x%-]+$") then return nil, "invalid discovery UUID" end
+  if not id or #id ~= 36 or not id:match("^[%x%-]+$") then return nil, "invalid host UUID" end
   return id
+end
+
+function host.requestEpoch()
+  return host.newUUID()
 end
 
 local function accessReport(path, regularFile)
