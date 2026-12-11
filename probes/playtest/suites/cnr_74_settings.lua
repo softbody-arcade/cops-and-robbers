@@ -153,6 +153,15 @@ local function readDom(s, script, parameters, once)
     const setting = label => all(".cnr-panel .p-tab .set").find(el => eq(text(el.querySelector(".set-name")), label))
     const cardRow = label => all(".hud-settings .row").find(el => eq(text(el.querySelector(".name")), label))
     const rowTexts = (root, selector) => all(selector, root).map(text)
+    const openSettingsCard = () => {
+      if (all(".hud-settings").length) return true
+      const settings = button(".hud-lobby", "Settings")
+      if (settings && performance.now() >= (window.cnr74TryCard || 0)) {
+        window.cnr74TryCard = performance.now() + 1500
+        settings.click()
+      }
+      return false
+    }
     const selectFilter = (index, label) => {
       const filter = all(".cnr-board .bng-dropdown.b-filter")[index]
       if (!filter) return
@@ -534,29 +543,31 @@ return function(h, checkPaging)
 
   local cardMountRead
   check("you", "Your settings row timing", "Open Your settings and measure the time until its first rows appear.", function(ctx)
-    cardMountRead = readDom(ctx.state, [[
-      const settings = button(".hud-lobby", "Settings")
-      if (settings && !all(".hud-settings").length && window.cnr74CardRequest !== token) {
-        window.cnr74CardRequest = token
-        settings.click()
-      }
-    ]] .. watchMount([[all(".hud-settings").length]], prefsRoot, ".row"))
+    cardMountRead = readDom(ctx.state, "openSettingsCard()\n" .. watchMount([[all(".hud-settings").length]], prefsRoot, ".row") .. [[
+      return {lobby: !!button(".hud-lobby", "Settings"), card: !!all(".hud-settings").length}
+    ]])
   end, function(ctx)
     local result = cardMountRead(ctx.t)
     if result and result.ms then
       reportMount(ctx, "Your settings", result)
       return "sampled first card and first rows"
     end
+    if ctx.elapsed() >= 2 and not ctx.state.reportedCardWait then
+      ctx.state.reportedCardWait = true
+      ctx.note(result and ("Waiting for Your settings rows; lobby=" .. tostring(result.lobby) .. "; card=" .. tostring(result.card))
+        or "Waiting for the Your settings DOM reading")
+    end
   end)
   local function card(name, blocked)
     local read
     check("you", name, "Compare rendered labels and descriptions and read the actual Siren switch.", function(ctx)
       read = readDom(ctx.state, [[
+        const shown = openSettingsCard()
         const rows = all(".hud-settings .row")
         const siren = cardRow("Siren")
         const control = siren?.querySelector(".bng-switch-control")
         return {
-          card: !!all(".hud-settings").length,
+          card: shown,
           lobby: !!all(".hud-lobby").length,
           rows: rows.map(el => [text(el.querySelector(".name")), text(el.querySelector(".desc"))]),
           present: !!control,
@@ -610,6 +621,7 @@ return function(h, checkPaging)
         expected = {beam = not s.prefs.beam, sound = not s.prefs.sound, route = s.prefs.route == "always" and "never" or "always"}
       end
       read = readDom(s, [[
+        if (!openSettingsCard()) return
         const beam = cardRow("Searchlight beam")?.querySelector(".bng-switch")
         const sound = cardRow("Helicopter sound")?.querySelector(".bng-switch")
         const route = button(".hud-settings .choices", params.route)
@@ -918,7 +930,7 @@ return function(h, checkPaging)
       window.cnr74Mount?.observer.disconnect()
       delete window.cnr74Mount
       delete window.cnr74Action
-      delete window.cnr74CardRequest
+      delete window.cnr74TryCard
       delete window.cnr74TryFilter
     ]])
     if ctx.role == "you" then
