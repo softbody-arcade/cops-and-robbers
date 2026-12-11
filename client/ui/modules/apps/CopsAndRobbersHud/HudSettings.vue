@@ -22,80 +22,26 @@
       <div v-if="draft && !valid" class="hint">Use six hex digits, like #2FB36B</div>
     </div>
     <div>
-      <div class="row">
+      <div v-for="row in displayRows" :key="row.key" class="row" :class="{ off: row.disabled, stack: row.kind === 'choice' }">
         <div class="label">
-          <div class="name">Auto headlights</div>
-          <div class="desc">On at night and in bad weather</div>
-        </div>
-        <BngSwitch :model-value="settings.headlights === true" @update:modelValue="v => emit('setting', 'headlights', v)" />
-      </div>
-      <div class="row">
-        <div class="label">
-          <div class="name">Searchlight beam</div>
-          <div class="desc">The helicopter's beam in the air; off helps the frame rate</div>
-        </div>
-        <BngSwitch :model-value="settings.beam !== false" @update:modelValue="v => emit('setting', 'beam', v)" />
-      </div>
-      <div class="row">
-        <div class="label">
-          <div class="name">Helicopter sound</div>
-          <div class="desc">The police helicopter's rotor; heard from far off</div>
-        </div>
-        <BngSwitch :model-value="settings.sound !== false" @update:modelValue="v => emit('setting', 'sound', v)" />
-      </div>
-      <div class="row">
-        <div class="label">
-          <div class="name">Helicopter model</div>
-          <div class="desc">The police helicopter's body and lights, seen from far off</div>
-        </div>
-        <BngSwitch :model-value="settings.model !== false" @update:modelValue="v => emit('setting', 'model', v)" />
-      </div>
-      <div class="row">
-        <div class="label">
-          <div class="name">Lightning flashes</div>
-          <div class="desc">Show flashes and bolts during thunderstorms. Thunder still plays.</div>
-        </div>
-        <BngSwitch :model-value="settings.lightning !== false" @update:modelValue="v => emit('setting', 'lightning', v)" />
-      </div>
-      <div class="row" :class="{ off: !settings.sirensAllowed }">
-        <div class="label">
-          <div class="name">Siren</div>
-          <div class="desc">{{ settings.sirensAllowed ? "As a cop, once cops are released" : "Turned off by the host" }}</div>
+          <div class="name">{{ row.label }}</div>
+          <div class="desc">{{ row.desc }}</div>
         </div>
         <BngSwitch
-          :model-value="settings.sirensAllowed === true && settings.siren === true"
-          :disabled="!settings.sirensAllowed"
-          @update:modelValue="v => emit('setting', 'siren', v)"
+          v-if="row.kind === 'bool'"
+          :model-value="row.value === true"
+          :disabled="row.disabled"
+          @update:modelValue="v => emit('setting', row.key, v)"
         />
-      </div>
-      <div class="row stack">
-        <div class="label">
-          <div class="name">Route to the runner</div>
-          <div class="desc">As a cop</div>
-        </div>
-        <div class="choices">
+        <div v-else-if="row.kind === 'choice'" class="choices">
           <BngButton
-            v-for="c in ROUTES"
-            :key="c.value"
+            v-for="option in row.options"
+            :key="option.value"
             class="cnr-btn"
-            :accent="(settings.route || 'sight') === c.value ? ACCENTS.main : ACCENTS.secondary"
-            @click="emit('setting', 'route', c.value)"
-          >{{ c.label }}</BngButton>
-        </div>
-      </div>
-      <div class="row stack">
-        <div class="label">
-          <div class="name">Runner's position</div>
-          <div class="desc">As a cop</div>
-        </div>
-        <div class="choices">
-          <BngButton
-            v-for="c in SIGHTINGS"
-            :key="c.value"
-            class="cnr-btn"
-            :accent="(settings.sighting || 'place') === c.value ? ACCENTS.main : ACCENTS.secondary"
-            @click="emit('setting', 'sighting', c.value)"
-          >{{ c.label }}</BngButton>
+            :accent="row.value === option.value ? ACCENTS.main : ACCENTS.secondary"
+            :disabled="row.disabled"
+            @click="emit('setting', row.key, option.value)"
+          >{{ option.label }}</BngButton>
         </div>
       </div>
     </div>
@@ -111,25 +57,27 @@ import { BngButton, BngColorPicker, BngSwitch, ACCENTS } from "@/common/componen
 import { vBngTextInput } from "@/common/directives"
 import CnrCard from "../../copsAndRobbers/CnrCard.vue"
 import { hexToHsl, hslToHex } from "../../copsAndRobbers/format.js"
-
-const ROUTES = [
-  { value: "always", label: "Always" },
-  { value: "sight", label: "Out of sight" },
-  { value: "never", label: "Never" },
-]
-
-const SIGHTINGS = [
-  { value: "place", label: "Place name" },
-  { value: "distance", label: "Distance" },
-]
+import { holds } from "../../copsAndRobbers/conditions.js"
 
 const HEX = /^#?[0-9a-fA-F]{6}$/
 
 const props = defineProps({
   settings: { type: Object, required: true },
+  rows: { type: Array, required: true },
   draft: { type: String, default: "" },
 })
 const emit = defineEmits(["pick", "clear", "setting", "close", "update:draft"])
+
+const displayRows = computed(() => props.rows.map(row => {
+  const disabled = !!row.disabled && holds(row.disabled.when, key => props.settings[key])
+  return {
+    ...row,
+    disabled,
+    desc: disabled ? row.disabled.desc : row.desc,
+    value: disabled ? undefined : props.settings[row.key],
+    options: Array.isArray(row.options) ? row.options : [],
+  }
+}))
 
 const NEUTRAL = { hue: 0.5, saturation: 1, luminosity: 0.5 }
 const hsl = ref(HEX.test(props.draft) ? hexToHsl(props.draft.replace("#", "")) : { ...NEUTRAL })

@@ -131,6 +131,20 @@ Remove the installed runner, app and suites with the same arcade-base checkout.
 "<arcade-base>/probes/playtest/install.sh" --remove "<BeamNG user folder>/current"
 ```
 
+## Settings, preferences and round results (#74)
+
+Run `cnr_74_settings` from the maintainer's checkout of `develop` on an idle test server as host. Use the reviewed commit that contains the suite and a trusted arcade-base checkout.
+
+```sh
+ARCADE_BASE=<arcade-base checkout> make playtest SUITE=cnr_74_settings SHA=<sha>
+```
+
+The conductor adds one guest. Both clients need the Cops and Robbers HUD and Announcements apps. The host can watch during the settings checks and joins the guest as a cop for the short round. The result check needs three ranked runners on this map after that round. Seed two distinct previous runners other than the guest if the board is fresh. The scored playtest round stays on the staging leaderboard.
+
+The suite checks the compact and expanded Settings order, conditional weather, helicopter and traffic rows, saved values after reopening, both reset controls, the Your settings rows, the host-disabled siren and preference toggles. The report under `.playtest/` includes the first DOM observation and the time until rows were present. Capture screenshots separately when comparing the appearance with the previous version. The round checks the result on both clients and verifies that the guest's open leaderboard receives the new run and responds to a filter change.
+
+For the same checks plus rendered pagination, seed at least 31 rounds on the current map and run `make playtest SUITE=cnr_74_settings_paging SHA=<sha>`. The guest verifies the first page, clicks **Show more**, and checks that more rows render while the first page stays in order. The suite restores the original board filters and page size after the check.
+
 ## Practice crash on the expiry tick (#178)
 
 Run `cnr_178_practice_crash` with the multi-client conductor on an idle test server with room for a runner and two AI cars. The extra client must be participating in the lobby to run Practice as the runner. Your client is the bystander and may sit out. The suite uses your existing personal car or spawns a temporary Covet and waits for BeamMP to register it. Cleanup removes the marked fixture, including its restored copy. Both clients must show the Cops and Robbers HUD and Announcements apps. The suite expands a collapsed HUD and restores that preference afterward. From the maintainer’s checkout of `develop`, use the reviewed ticket SHA and the shared runner checkout.

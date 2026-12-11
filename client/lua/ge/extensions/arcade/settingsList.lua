@@ -1,0 +1,1 @@
+../../../../../server/CopsAndRobbers/arcade/settingsList.lua

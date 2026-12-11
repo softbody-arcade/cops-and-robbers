@@ -15,6 +15,8 @@ local apps = require("arcade/apps")
 local resets = require("arcade/resets")
 local units = require("arcade/units")
 local world = require("arcade/world")
+local settingsGlobal = require("arcade/settingsGlobal")
+local settingsList = require("arcade/settingsList")
 
 resets.add("tags", tags)
 resets.add("cars", cars)
@@ -300,8 +302,27 @@ function M.onWorldReadyState(state)
   if game.attached() and state == 2 then apps.start() end
 end
 
+local function buildList(action, build, ...)
+  local ok, result = pcall(build, ...)
+  if ok then return result end
+  log("E", "arcade", action .. " build failed: " .. errorText(result))
+end
+
 function M.ui(msg)
   if not game.attached() or type(msg) ~= "table" then return end
+  if msg.action == "settingsList" then
+    local _, display = game.call("settingsDisplay")
+    if type(display) == "table" then
+      local list = buildList(msg.action, settingsList.build, settingsGlobal, display)
+      if list then guihooks.trigger("ArcadeSettingsList", list) end
+    end
+    return
+  end
+  if msg.action == "prefsList" then
+    local rows = buildList(msg.action, prefs.rows)
+    if rows then guihooks.trigger("ArcadePrefsList", { rows = rows }) end
+    return
+  end
   local changed = false
   if msg.action == "setting" then
     changed = prefs.set(msg.key, msg.value)

@@ -262,6 +262,9 @@ shared_module_matches() {
     cmp -s <(unzip -p "$archive" "$entry") "$pkg/server/CopsAndRobbers/$2"
 }
 check "the client zip holds the shared strikeSchedule module as a regular file" 'shared_module_matches arcade/strikeSchedule.lua arcade/strikeSchedule.lua'
+check "the client zip holds the shared settingsGlobal module as a regular file" 'shared_module_matches arcade/settingsGlobal.lua arcade/settingsGlobal.lua'
+check "the client zip holds the shared settingsGame module as a regular file" 'shared_module_matches copsAndRobbers/settingsGame.lua cnr/settingsGame.lua'
+check "the client zip holds the shared settingsList module as a regular file" 'shared_module_matches arcade/settingsList.lua arcade/settingsList.lua'
 check "the client zip holds the shared groundingWeather module as a regular file" 'shared_module_matches copsAndRobbers/groundingWeather.lua cnr/groundingWeather.lua'
 package_clean() {
   local zip_list tar_list

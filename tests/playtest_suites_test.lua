@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -448,6 +448,9 @@ for _, name in ipairs(suiteNames) do
   end
   local seen = {}
   for _, step in ipairs(steps) do
+    if name == "cnr_74_settings" or name == "cnr_74_settings_paging" then
+      assert(not step.look, name .. " must keep native screenshots outside the functional suite")
+    end
     assert(nonempty(step.name) and not seen[step.name], name .. " needs unique step names")
     assert(nonempty(step.description), tostring(step.name) .. " needs a description")
     if name ~= "cnr_71" and (waitDurations[step] or 0) > 5 then

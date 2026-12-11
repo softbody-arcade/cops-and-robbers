@@ -1,21 +1,5 @@
 local M = {}
 
-M.FORMAT = 2
-
-function M.load(decoded)
-  local runs = type(decoded) == "table" and type(decoded.runs) == "table" and decoded.runs or {}
-  return { format = M.FORMAT, runs = runs }
-end
-
-function M.add(board, run)
-  board.runs[#board.runs + 1] = run
-end
-
-function M.validShape(decoded)
-  if decoded == nil then return true end
-  return type(decoded) == "table" and decoded.format == M.FORMAT and type(decoded.runs) == "table"
-end
-
 local function matches(r, filter)
   local map, mode, traffic = filter, nil, nil
   if type(filter) == "table" then map, mode, traffic = filter.map, filter.mode, filter.traffic end

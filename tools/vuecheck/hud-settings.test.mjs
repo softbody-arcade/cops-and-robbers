@@ -1,12 +1,19 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
 import * as Vue from "vue"
-import { apps, buttonFor, descendants, loadUi, node, renderer } from "./mount-ui.mjs"
+import { apps, buttonFor, controls, descendants, loadUi, node, renderer } from "./mount-ui.mjs"
 
 const hud = Vue.ref({})
+const prefsRows = Vue.ref([])
+const { rows } = JSON.parse(readFileSync(new URL("../../tests/fixtures/prefs_rows_4a.json", import.meta.url)))
 const actions = []
 const mocks = {
-  "../../copsAndRobbers/hud.js": { useCnrHud: () => ({ hud, ui: action => actions.push(action) }) },
+  "../../copsAndRobbers/hud.js": { useCnrHud: () => ({
+    hud, prefsRows, requestPrefs: () => actions.push({ action: "prefsList" }), ui: action => actions.push(action),
+  }) },
   "../../copsAndRobbers/fit.js": { useFit: () => ({}) },
+  "@/common/components/base": { ...controls, ACCENTS: { main: "main", secondary: "secondary" } },
 }
 
 const module = await loadUi(new URL("CopsAndRobbersHud/app.vue", apps), mocks)
@@ -19,6 +26,7 @@ for (const state of [
   { mode: "round", spectate: { name: "Free camera", time: "3:12", forecast: { text: "Forecast: clearing" } } },
 ]) {
   hud.value = { visible: true, notices: [{ text: "Round notice" }], settings: { lightning: true }, ...state }
+  prefsRows.value = rows
   const root = node("root")
   const app = renderer.createApp(module.namespace.default)
   app.mount(root)
@@ -46,6 +54,74 @@ for (const state of [
 }
 console.log("HUD Settings opens and changes Lightning flashes in lobby, prep, both chase roles and spectator mode")
 
+async function openCard(t, settings) {
+  hud.value = { visible: true, mode: "round", settings }
+  prefsRows.value = rows
+  actions.length = 0
+  const root = node("root")
+  const app = renderer.createApp(module.namespace.default)
+  app.mount(root)
+  t.after(() => app.unmount())
+  buttonFor(root, "Settings").props.onClick()
+  await Vue.nextTick()
+  return root
+}
+
+test("the card requests preferences when opened and when shown again", async t => {
+  const root = await openCard(t, { sirensAllowed: true })
+  assert.deepEqual(actions, [{ action: "prefsList" }])
+
+  hud.value.visible = false
+  await Vue.nextTick()
+  assert.equal(buttonFor(root, "Done"), undefined)
+  hud.value.visible = true
+  await Vue.nextTick()
+  assert.ok(buttonFor(root, "Done"))
+  assert.deepEqual(actions, [{ action: "prefsList" }, { action: "prefsList" }])
+})
+
+test("the card preserves the declared order, wording and route choices", async t => {
+  const root = await openCard(t, { sirensAllowed: true, route: "sight" })
+  const texts = cssClass => descendants(root).filter(el => el.props.class === cssClass).map(el => el.text)
+  assert.deepEqual(texts("name"), rows.map(row => row.label))
+  assert.deepEqual(texts("desc"), rows.map(row => row.desc))
+  assert.equal(buttonFor(root, "Out of sight").props.accent, "main")
+  assert.equal(buttonFor(root, "Never").props.accent, "secondary")
+  buttonFor(root, "Always").props.onClick()
+  assert.deepEqual(actions.at(-1), { action: "setting", key: "route", value: "always" })
+
+  prefsRows.value = []
+  await Vue.nextTick()
+  prefsRows.value = [rows.at(-1), rows[0]]
+  await Vue.nextTick()
+  assert.deepEqual(texts("name"), ["Runner's position", "Auto headlights"])
+})
+
+test("the host lock shows the siren as off and restores the saved value without writing", async t => {
+  const root = await openCard(t, { siren: true, sirensAllowed: false })
+  const row = descendants(root).find(el => el.text === "Siren").parent.parent
+  const toggle = descendants(row).find(el => el.type === "switch")
+  const description = descendants(row).find(el => el.props.class === "desc")
+  assert.equal(toggle.props.disabled, true)
+  assert.equal(toggle.props["model-value"], false)
+  assert.equal(description.text, "Turned off by the host")
+
+  hud.value.settings.sirensAllowed = true
+  await Vue.nextTick()
+  assert.equal(toggle.props.disabled, false)
+  assert.equal(toggle.props["model-value"], true)
+  assert.equal(description.text, "As a cop, once cops are released")
+
+  const disabled = { when: { key: "muted", is: true }, desc: "Muted for this round" }
+  prefsRows.value = rows.map(row => row.key === "siren" ? { ...row, disabled } : row)
+  hud.value.settings.muted = true
+  await Vue.nextTick()
+  assert.equal(toggle.props.disabled, true)
+  assert.equal(toggle.props["model-value"], false)
+  assert.equal(description.text, "Muted for this round")
+  assert.deepEqual(actions.filter(action => action.action === "setting"), [])
+})
+
 const panel = await loadUi(new URL("CopsAndRobbersPanel/PanelSettings.vue", apps))
 const settings = await loadUi(new URL("CopsAndRobbersPanel/settings.js", apps))
 await panel.evaluate()
@@ -53,9 +129,10 @@ await settings.evaluate()
 const state = Vue.ref({ can: { settings: true }, settings: {
   weather: "thunderstorm", weatherChanges: false, lightningMinSeconds: 5, lightningMaxSeconds: 5,
 } })
-const store = settings.namespace.useSettings(state, () => {}, () => {})
+const list = Vue.ref(JSON.parse(readFileSync(new URL("../../tests/fixtures/settings_list_4a.json", import.meta.url))))
+const store = settings.namespace.useSettings(state, () => {}, () => {}, list)
 const root = node("root")
-const app = renderer.createApp(panel.namespace.default, { state: state.value, store })
+const app = renderer.createApp(panel.namespace.default, { state: state.value, store, list: list.value })
 app.mount(root)
 
 const limitKey = "roundTimeLimitSeconds"
