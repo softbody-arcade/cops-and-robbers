@@ -229,18 +229,29 @@ return function(h)
       local firstHelpClose
       check("runner", "Close first-join help", "Click Got it and require the actual saved Help marker.", function(ctx)
         firstHelpClose = readDom(ctx.state, [[
-          return action(() => {
+          const clicked = action(() => {
             const close = button(".how-to-play", "Got it")
             if (close) { close.click(); return true }
             const open = button(".hud-lobby", "How to play")
             if (open) throttle("reopen-first-help", () => open.click())
           })
+          return { clicked: clicked === true, hidden: !first(".how-to-play") }
         ]])
       end, function(ctx)
-        local clicked = firstHelpClose(ctx.t)
-        if clicked ~= true or not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
-        ctx.signal("guest-ready")
-        return "clicked Got it and read the persisted Help marker"
+        local reading = firstHelpClose(ctx.t)
+        local data = FS:fileExists(HELP_FILE) and jsonReadFile(HELP_FILE)
+        local seen = type(data) == "table" and data.seen == true
+        if reading and reading.clicked and reading.hidden and seen then
+          ctx.signal("guest-ready")
+          return "clicked Got it and read the persisted Help marker"
+        end
+        local sample = ("clicked=%s hidden=%s seen=%s layout open=%s"):format(
+          tostring(reading and reading.clicked), tostring(reading and reading.hidden), tostring(seen),
+          tostring(arcade.apps.isOpen("howto")))
+        if sample ~= ctx.state.helpSample then
+          ctx.state.helpSample = sample
+          ctx.note(sample)
+        end
       end, 90)
     end
   end
