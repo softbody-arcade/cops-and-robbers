@@ -1,5 +1,5 @@
 <template>
-  <CnrCard class="hud-settings" title="Your settings" closable @close="emit('close')">
+  <AppCard class="hud-settings" title="Your settings" closable @close="emit('close')">
     <div>
       <div class="section">Car colour</div>
       <BngColorPicker v-model="hsl" view="compact_luminosity" @change="fromPicker" />
@@ -48,14 +48,14 @@
     <template #actions>
       <BngButton class="cnr-btn" :accent="ACCENTS.main" :disabled="!!draft && !valid" @click="done">Done</BngButton>
     </template>
-  </CnrCard>
+  </AppCard>
 </template>
 
 <script setup>
 import { ref, computed, watch } from "vue"
 import { BngButton, BngColorPicker, BngSwitch, ACCENTS } from "@/common/components/base"
 import { vBngTextInput } from "@/common/directives"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 import { hexToHsl, hslToHex } from "../../copsAndRobbers/format.js"
 import { holds } from "../../copsAndRobbers/conditions.js"
 

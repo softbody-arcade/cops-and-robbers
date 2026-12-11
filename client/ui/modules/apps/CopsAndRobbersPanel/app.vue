@@ -1,5 +1,5 @@
 <template>
-  <CnrRoot class="cnr-panel">
+  <AppRoot class="cnr-panel">
     <div v-if="barShown" class="p-bar">
       <span class="p-dot p-dot-runner"></span>
       <span class="bar-phase">{{ barPhase }} <span v-if="state.phase === 'running'" class="p-mono">{{ formatTime(state.elapsed || 0) }}</span></span>
@@ -10,7 +10,7 @@
       </BngButton>
       <BngButton v-bng-tooltip:top="'Open the panel'" class="p-icon-btn" :accent="ACCENTS.ghost" :icon="icons.arrowSmallDown" @click="unfold" />
     </div>
-    <CnrCard v-else class="panel-card" title="Host panel" :sub="state.version ? `v${state.version}` : undefined" closable @close="close">
+    <AppCard v-else class="panel-card" title="Host panel" :sub="state.version ? `v${state.version}` : undefined" closable @close="close">
       <div v-if="!connected" class="p-empty">Not on a Cops and Robbers server</div>
       <template v-else>
         <BngTabs v-model="tab" class="panel-tabs" :show-arrows="false">
@@ -46,8 +46,8 @@
           <span>{{ reply.text }}</span>
         </div>
       </template>
-    </CnrCard>
-  </CnrRoot>
+    </AppCard>
+  </AppRoot>
 </template>
 
 <script setup>
@@ -57,8 +57,8 @@ import { useEvents } from "@/services/events"
 import { $translate } from "@/services"
 import { BngButton, BngIcon, BngTabs, ACCENTS, icons } from "@/common/components/base"
 import { vBngTooltip } from "@/common/directives"
-import CnrRoot from "../../copsAndRobbers/CnrRoot.vue"
-import CnrCard from "../../copsAndRobbers/CnrCard.vue"
+import AppRoot from "../../arcade/presentation/AppRoot.vue"
+import AppCard from "../../arcade/presentation/AppCard.vue"
 import { formatTime, mapName } from "../../copsAndRobbers/format.js"
 import PanelRound from "./PanelRound.vue"
 import PanelCar from "./PanelCar.vue"

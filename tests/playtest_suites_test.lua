@@ -293,7 +293,7 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -463,6 +463,67 @@ for _, name in ipairs(suiteNames) do
       assert(step[field] == nil or type(step[field]) == "function", step.name .. " has invalid " .. field)
     end
   end
+end
+
+do
+  local cfg = {partsTree = {children = {
+    left = {id = "covet_mirror_L", chosenPartName = "covet_mirror_L"},
+    right = {id = "covet_mirror_R", chosenPartName = "covet_mirror_R"},
+  }}}
+  local car = {getID = function() return 7 end}
+  local seated, rebuilds = car, 0
+  local fixture = {
+    MPConfig = {getPlayerServerID = function() return 3 end},
+    MPVehicleGE = {getVehicles = function() return {["3-0"] = {gameVehicleID = 7}} end},
+    arcade = {traffic = {roundCar = function(id) assert(id == 3); return "3-0" end}},
+    be = {getObjectByID = function(_, id) assert(id == 7); return car end},
+    deepcopy = function(tree)
+      assert(tree == cfg.partsTree)
+      return {children = {
+        left = {id = "covet_mirror_L", chosenPartName = "covet_mirror_L"},
+        right = {id = "covet_mirror_R", chosenPartName = "covet_mirror_R"},
+      }}
+    end,
+    require = function(name)
+      if name == "copsAndRobbers/game" then return {ownVehicle = function() return seated end} end
+      assert(name == "copsAndRobbers/vehicles")
+      return {currentSetup = function() return {parts = {covet_mirror_R = "covet_mirror_R"}} end}
+    end,
+    core_vehicle_partmgmt = {
+      getConfigOfVehicle = function(id) assert(id == 7); return cfg end,
+      getConfig = function() return cfg end,
+      setPartsTreeConfig = function(tree, respawn, slot)
+        assert(tree ~= cfg.partsTree and respawn and slot == tree.children.right)
+        assert(slot.chosenPartName == "" and tree.children.left.chosenPartName == "covet_mirror_L")
+        rebuilds = rebuilds + 1
+      end,
+    },
+  }
+  local suite = loadSuite("cnr_204_presentation", setmetatable(fixture, {__index = _G}))
+  local byName, positions = {}, {}
+  for i, step in ipairs(suite) do byName[step.name], positions[step.name] = step, i end
+  assert(positions["Leaderboard expanded page"] < positions["start real evolving round"])
+  assert(positions["Announcements runner briefing"] < positions["GO from host panel"])
+  assert(positions["runner applied change clears"] < positions["GO from host panel"])
+  assert(positions["you result rows and countdown"] < positions["cancel next round"])
+  local name = "restart guest after closing help"
+  local step = byName[name]
+  assert(positions["Help opens on first join"] < positions["Close first-join help"])
+  assert(positions["Close first-join help"] < positions["start real evolving round"])
+  assert(step.role == "you" and step.kind == "rejoin" and step.target == "runner")
+  assert(byName[step.opts.resumeAt].role == "runner" and positions[step.opts.resumeAt] > positions[name])
+  local edit = byName["change the right mirror"]
+  local signals = {}
+  local ctx = {role = "runner", state = {}, signaled = function(role, name) return signals[role .. "/" .. name] end}
+  assert(not edit.poll(ctx) and rebuilds == 0, "edit waits for the other role's screenshot and a server baseline")
+  signals["you/briefing"] = true
+  assert(not edit.poll(ctx) and rebuilds == 0, "edit waits for the round's unchanged queue")
+  ctx.state.queued = {changes = {}}
+  seated = nil
+  assert(not pcall(edit.poll, ctx) and rebuilds == 0, "edit requires the assigned seat")
+  seated = car
+  assert(edit.poll(ctx) and rebuilds == 1, "edit uses the native respawn path once")
+  assert(cfg.partsTree.children.right.chosenPartName == "covet_mirror_R", "edit leaves the original tree untouched")
 end
 
 do
