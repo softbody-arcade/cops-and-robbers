@@ -1,12 +1,73 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd -P)
 local_dir="$root/.localserver"
 test_dir="$root/.testserver"
 active() { systemctl --user is-active "$1" >/dev/null 2>&1; }
+server_busy() {
+  case $1 in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
+}
+unit_state() {
+  systemctl --user show --property=ActiveState --value -- "$1" || {
+    echo "Cannot check systemd state of $1." >&2
+    return 1
+  }
+}
+wait_managed_ready() {
+  local unit=$1 log=$2 wait_seconds=60
+  local state status remaining deadline=$((SECONDS + wait_seconds))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    status=0
+    state=$(timeout --foreground "$remaining" systemctl --user show --property=SubState --value -- "$unit") || status=$?
+    if ((status == 124 || SECONDS >= deadline)); then
+      break
+    fi
+    if ((status != 0)); then
+      echo "Cannot check systemd state of $unit. See $log." >&2
+      return 1
+    fi
+    if [[ $state != running ]]; then
+      echo "Managed server $unit is $state before BeamMP finished starting. See $log." >&2
+      return 1
+    fi
+    if grep -Eq '^\[[^]]+\] \[INFO\] ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY$' "$log" && ((SECONDS < deadline)); then
+      return 0
+    fi
+    sleep .2
+  done
+  echo "Managed server $unit did not finish starting within $wait_seconds seconds. See $log." >&2
+  return 1
+}
+check_managed_directories() {
+  local units candidate properties key value state working directory
+  units=$(systemctl --user list-units --type=service --state=active,activating,reloading,deactivating \
+    --no-legend --no-pager --plain -- 'arcade-*-server.service') || {
+    echo 'Cannot list running Arcade server units in systemd.' >&2
+    return 1
+  }
+  while read -r candidate _; do
+    [[ $candidate == arcade-*-server.service ]] || continue
+    properties=$(systemctl --user show --property=ActiveState --property=WorkingDirectory -- "$candidate") || {
+      echo "Cannot inspect systemd unit $candidate." >&2
+      return 1
+    }
+    state= working=
+    while IFS='=' read -r key value; do
+      case $key in ActiveState) state=$value ;; WorkingDirectory) working=$value ;; esac
+    done <<< "$properties"
+    server_busy "$state" || continue
+    for directory; do
+      if [[ $working == "$directory" || $working -ef $directory ]]; then
+        echo "Managed server $candidate is $state in $directory. End its playtest before staging here." >&2
+        return 1
+      fi
+    done
+  done <<< "$units"
+}
 snapshot_make() {
   env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u GNUMAKEFLAGS -u MAKEFILES \
-    -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER make -C "$snapshot" "$@"
+    -u SHA -u PLAYTEST -u PLAYTEST_KEEP -u ARCADE_BASE -u BEAMNG_USER \
+    -u PLAYTEST_SERVER_UNIT -u PLAYTEST_SERVER_BIND_TO -u PLAYTEST_SERVER_OWNER make -C "$snapshot" "$@"
 }
 case ${1:-} in
   start|start-test)
@@ -26,11 +87,56 @@ case ${1:-} in
     else
       dir=$test_dir; other=$local_dir; unit=cnr-testserver; other_unit=cnr-localserver
     fi
-    if active "$other_unit"; then echo "$other_unit is running; run make stop first." >&2; exit 1; fi
-    mkdir -p "$dir"
-    for file in BeamMP-Server ServerConfig.toml; do
-      if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
-    done
+    managed=false
+    if [[ -v PLAYTEST_SERVER_UNIT || -v PLAYTEST_SERVER_BIND_TO || -v PLAYTEST_SERVER_OWNER ]]; then
+      if [[ $1 != start-test || ${PLAYTEST:-} != 1 || ! -v PLAYTEST_KEEP ||
+            ! ${PLAYTEST_SERVER_UNIT:-} =~ ^arcade-([A-Za-z0-9_][A-Za-z0-9_-]*)-server\.service$ ]] ||
+         [[ ${PLAYTEST_SERVER_BIND_TO:-} != "arcade-playtest-${BASH_REMATCH[1]}.service" ||
+            ! ${PLAYTEST_SERVER_OWNER:-} =~ ^[0-9a-f]{24}$ ]]; then
+        echo 'Invalid managed server handoff from the Arcade playtest conductor.' >&2; exit 1
+      fi
+      managed=true
+    fi
+    exec {checkout_lock}<"$root"
+    if ! flock -n "$checkout_lock"; then
+      echo "Another run is already staging a server in $root." >&2; exit 1
+    fi
+    directory_lock=
+    if [[ -d $dir && ! $dir -ef $root ]]; then
+      exec {directory_lock}<"$dir"
+      if ! flock -n "$directory_lock"; then
+        echo "Another run is already staging a server in $dir." >&2; exit 1
+      fi
+    fi
+    if [[ $1 == start ]]; then
+      check_managed_directories "$dir" "$test_dir"
+    else
+      check_managed_directories "$dir"
+    fi
+    other_state=$(unit_state "$other_unit")
+    if server_busy "$other_state"; then echo "$other_unit is $other_state; run make stop first." >&2; exit 1; fi
+    caller_state=$(unit_state "$unit")
+    if server_busy "$caller_state" && { $managed || [[ $caller_state != active ]]; }; then
+      echo "$unit is $caller_state; wait for its current operation or run make stop." >&2; exit 1
+    fi
+    if $managed; then
+      unit=$PLAYTEST_SERVER_UNIT
+      if [[ ! -f $dir/.arcade-playtest-server ]]; then
+        echo 'Managed staging requires a provisioned managed test server.' >&2; exit 1
+      fi
+      server=$("$ARCADE_BASE/probes/playtest/provision-server" "$dir")
+      if [[ $server != *$'\nmanaged=yes' ]]; then
+        echo 'Managed staging requires a verified managed test server.' >&2; exit 1
+      fi
+    else
+      mkdir -p "$dir"
+      source_marker=$other/.arcade-playtest-server
+      if [[ -d $other && ! -e $source_marker && ! -L $source_marker ]]; then
+        for file in BeamMP-Server ServerConfig.toml; do
+          if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
+        done
+      fi
+    fi
     if [[ ! -f $dir/BeamMP-Server || ! -f $dir/ServerConfig.toml ]]; then
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1
     fi
@@ -47,9 +153,11 @@ case ${1:-} in
       keep_parent=${keep_path%/*}
       keep_parent=${keep_parent:-/}
       mkdir -p -- "$keep_parent"
-      exec {keep_lock}<"$keep_parent"
-      if ! flock -n "$keep_lock"; then
-        echo "Another run is already staging suites in $keep_parent." >&2; exit 1
+      if [[ ! $keep_parent -ef $root && ( -z $directory_lock || ! $keep_parent -ef $dir ) ]]; then
+        exec {keep_lock}<"$keep_parent"
+        if ! flock -n "$keep_lock"; then
+          echo "Another run is already staging suites in $keep_parent." >&2; exit 1
+        fi
       fi
       if [[ -e $PLAYTEST_KEEP || -L $PLAYTEST_KEEP ]] &&
         { [[ -L $PLAYTEST_KEEP || ! -d $PLAYTEST_KEEP ]] || ! keep_listing=$(ls -A -- "$PLAYTEST_KEEP") || [[ -n $keep_listing ]]; }; then
@@ -116,15 +224,26 @@ case ${1:-} in
     if [[ -e ${installed}.saving-backup && ! -e $installed ]]; then
       echo "Restore $installed from config.json.saving-backup before starting." >&2; exit 1
     fi
-    if active "$unit"; then systemctl --user stop "$unit"; fi
+    if ! $managed && active "$unit"; then systemctl --user stop "$unit"; fi
     start_command=$1
-    trap 'echo "Server is down; run make $start_command to restart it after resolving the error." >&2' ERR
+    if ! $managed; then
+      trap 'echo "Server is down; run make $start_command to restart it after resolving the error." >&2' ERR
+    fi
     snapshot_make -f "$root/Makefile" -o package install-server SERVER="$dir"
     if [[ ${PLAYTEST:-0} == 1 && -z ${PLAYTEST_KEEP+x} ]]; then
       "$ARCADE_BASE/probes/playtest/install.sh" --suites "$snapshot/probes/playtest/suites" "${BEAMNG_USER:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
-    systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    if $managed; then
+      log=$dir/server-run.out
+      : > "$log"
+      systemd-run --user "--unit=$unit" --remain-after-exit --description="Arcade playtest server $PLAYTEST_SERVER_OWNER" \
+        -p "BindsTo=$PLAYTEST_SERVER_BIND_TO" -p "After=$PLAYTEST_SERVER_BIND_TO" "--working-directory=$dir" \
+        /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -c 'exec ./BeamMP-Server <> console.in > server-run.out 2>&1'
+      wait_managed_ready "$unit" "$log"
+    else
+      systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
+    fi
     if [[ -n $keep_stage ]]; then
       trap - ERR
       if [[ -d $PLAYTEST_KEEP && ! -L $PLAYTEST_KEEP ]]; then

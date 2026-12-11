@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
+unset PLAYTEST_SERVER_UNIT PLAYTEST_SERVER_BIND_TO PLAYTEST_SERVER_OWNER
+unset MANAGED_BOOT
 unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS MAKEFILES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,20 +14,90 @@ mkdir -p "$tmp/repo/scripts" "$tmp/bin"
 cp "$root/scripts/server" "$tmp/repo/scripts/server"
 cat > "$tmp/bin/systemctl" <<'STUB'
 #!/bin/bash
+set -eu
 echo "$*" >> "$LOG"
-case "$2" in is-active) test -f "$STATE/$3" ;; stop) rm -f "$STATE/$3" ;; esac
+case "$2" in
+  is-active)
+    [[ -f $STATE/$3 ]] && [[ $(head -n 1 "$STATE/$3") != activating ]]
+    ;;
+  stop) rm -f "$STATE/$3" ;;
+  list-units)
+    [[ -z ${FAIL_UNIT_LIST:-} ]] || exit 1
+    for path in "$STATE"/arcade-*-server.service; do
+      [[ -f $path ]] || continue
+      printf '%s loaded %s running\n' "${path##*/}" "$(head -n 1 "$path")"
+    done
+    ;;
+  show)
+    unit=${!#}
+    working_dir=
+    state=inactive
+    if [[ -f $STATE/$unit ]]; then
+      { read -r state; read -r working_dir; } < "$STATE/$unit" || :
+      state=${state:-active}
+    fi
+    case " $* " in
+      *' --property=SubState '*)
+        case ${MANAGED_BOOT:-} in
+          delayed)
+            if [[ -e $PLAYTEST_KEEP/COMMIT ]]; then
+              echo 'Managed staging published the suite before BeamMP was ready.' >&2
+              exit 1
+            fi
+            if [[ -e $STATE/$unit.poll ]]; then
+              printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > "$working_dir/server-run.out"
+            else
+              touch "$STATE/$unit.poll"
+            fi
+            ;;
+          exited) printf 'exited\n'; exit 0 ;;
+          stalled)
+            sleep .4
+            printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > "$working_dir/server-run.out"
+            ;;
+        esac
+        printf 'running\n'
+        ;;
+      *' --value '*) printf '%s\n' "$state" ;;
+      *) printf 'ActiveState=%s\nWorkingDirectory=%s\n' "$state" "$working_dir" ;;
+    esac
+    ;;
+  *) exit 99 ;;
+esac
 STUB
 cat > "$tmp/bin/systemd-run" <<'STUB'
 #!/bin/bash
+set -eu
 echo "$*" >> "$LOG"
-touch "$STATE/${2#--unit=}"
+unit=${2#--unit=}
+while [[ $1 != --working-directory=* ]]; do shift; done
+working_dir=${1#--working-directory=}
+shift
+if [[ $unit == arcade-*-server.service ]]; then
+  [[ ! -e $STATE/$unit ]] || exit 1
+  cd "$working_dir"
+  if [[ -z ${MANAGED_BOOT:-} ]]; then
+    "$@"
+    printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" >> server-run.out
+  fi
+fi
+printf 'active\n%s\n' "$working_dir" > "$STATE/$unit"
 STUB
 cat > "$tmp/bin/tail" <<'STUB'
 #!/bin/bash
 echo "$*" >> "$LOG"
 STUB
+cat > "$tmp/bin/timeout" <<'STUB'
+#!/bin/bash
+if [[ ${MANAGED_BOOT:-} == stalled && $1 == --foreground ]]; then
+  shift 2
+  exec /usr/bin/timeout --foreground .05 "$@"
+fi
+exec /usr/bin/timeout "$@"
+STUB
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" LOG="$tmp/log" STATE="$tmp/state"
+export BEAMMP_READY_MESSAGE='ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY'
 mkdir "$STATE"
 cd "$tmp/repo"
 git init -q -b develop
@@ -37,7 +109,7 @@ printf default > server/CopsAndRobbers/config.json
 cat > Makefile <<'STUB'
 package:
 	@test -z "$$FAIL_PACKAGE"
-	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}"; fi
+	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}$${PLAYTEST_SERVER_UNIT+x}$${PLAYTEST_SERVER_BIND_TO+x}$${PLAYTEST_SERVER_OWNER+x}"; fi
 	@if [ -n "$$PACKAGE_GATE" ]; then touch "$$PACKAGE_GATE.ready" && timeout 15 cat "$$PACKAGE_GATE" >/dev/null; fi
 	@pwd > "$$PACKAGE_MARKER"
 	@if [ -n "$$MAKE_SUITES" ]; then mkdir -p probes/playtest/suites; fi
@@ -45,7 +117,7 @@ package:
 	cp server/CopsAndRobbers/config.json dist/Server/CopsAndRobbers/
 install-server: package
 	@test -z "$$FAIL_INSTALL"
-	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}"; fi
+	@if [ -n "$$CHECK_STAGE_ENV" ]; then test -z "$${SHA+x}$${PLAYTEST+x}$${PLAYTEST_KEEP+x}$${ARCADE_BASE+x}$${BEAMNG_USER+x}$${PLAYTEST_SERVER_UNIT+x}$${PLAYTEST_SERVER_BIND_TO+x}$${PLAYTEST_SERVER_OWNER+x}"; fi
 	mkdir -p "$(SERVER)/Resources/Server/CopsAndRobbers"
 	cp dist/Server/CopsAndRobbers/config.json "$(SERVER)/Resources/Server/CopsAndRobbers/"
 STUB
@@ -162,8 +234,190 @@ cat > "$tmp/base/probes/playtest/install.sh" <<'STUB'
 printf '%s\n' "$@" > "$PLAYTEST_LOG"
 test -f "$2/fixture"
 STUB
-chmod +x "$tmp/base/probes/playtest/install.sh"
+cat > "$tmp/base/probes/playtest/provision-server" <<'STUB'
+#!/bin/bash
+set -eu
+if [[ -f $1/.arcade-playtest-server ]]; then
+  printf 'port=30814\nmanaged=yes\n'
+else
+  printf 'port=30814\nmanaged=no\n'
+fi
+STUB
+chmod +x "$tmp/base/probes/playtest/"*
 export PLAYTEST_LOG="$tmp/playtest.log" TMPDIR="$tmp/snapshots"
+
+unit=arcade-cnr_playtest_smoke-20261211-123456-ab1234-server.service
+bind=arcade-playtest-cnr_playtest_smoke-20261211-123456-ab1234.service
+owner=0123456789abcdef01234567
+managed_stage() {
+  env PLAYTEST=1 ARCADE_BASE="$tmp/base" PLAYTEST_KEEP="$tmp/managed suites" \
+    PLAYTEST_SERVER_UNIT="$unit" PLAYTEST_SERVER_BIND_TO="$bind" PLAYTEST_SERVER_OWNER="$owner" \
+    SHA="$(git rev-parse HEAD)" "$@" scripts/server start-test
+}
+cp .testserver/BeamMP-Server "$tmp/conventional-binary"
+cat > .testserver/BeamMP-Server <<'STUB'
+#!/bin/bash
+printf '%s\n' "${BEAMMP_IP-unset}" "${BEAMMP_PROVIDER_DISABLE-unset}" > observed-beammp.env
+STUB
+touch .testserver/.arcade-playtest-server
+: > "$LOG"
+managed_stage CHECK_STAGE_ENV=1 BEAMMP_IP=wildcard BEAMMP_PROVIDER_DISABLE=0
+expected="--user --unit=$unit --remain-after-exit --description=Arcade playtest server $owner -p BindsTo=$bind -p After=$bind --working-directory=$PWD/.testserver"
+grep -Fq -- "$expected " "$LOG"
+if grep -E 'stop |--collect' "$LOG"; then exit 1; fi
+[[ -f $STATE/$unit && ! -f $STATE/cnr-testserver ]]
+printf 'unset\nunset\n' | cmp - .testserver/observed-beammp.env
+grep -Fxq "$(git rev-parse HEAD)" "$tmp/managed suites/COMMIT"
+rm -rf "$tmp/managed suites"
+if managed_stage > "$tmp/out" 2>&1; then exit 1; fi
+[[ -f $STATE/$unit && ! -e $tmp/managed\ suites/COMMIT ]]
+if grep -q "stop $unit" "$LOG"; then exit 1; fi
+
+refuse_without_server_writes() {
+  printf 'untouched\n' > "$PACKAGE_MARKER"
+  : > "$LOG"
+  if "$@" > "$tmp/out" 2>&1; then
+    printf 'unexpectedly staged a server: %s\n' "$*" >&2
+    exit 1
+  fi
+  grep -Fxq untouched "$PACKAGE_MARKER"
+  if grep -E ' --unit=| stop ' "$LOG"; then exit 1; fi
+  grep -Fxq 'unset' .testserver/observed-beammp.env
+}
+
+refuse_without_server_writes scripts/server start-test
+grep -Fq "$unit" "$tmp/out"
+refuse_without_server_writes managed_stage
+grep -Fq "$unit" "$tmp/out"
+ln -s "$PWD/.testserver" "$tmp/server alias"
+printf 'activating\n%s\n' "$tmp/server alias" > "$STATE/$unit"
+refuse_without_server_writes scripts/server start-test
+grep -Fq "$unit" "$tmp/out"
+
+mv .localserver "$tmp/saved-local-server"
+for state in active activating reloading deactivating; do
+  printf '%s\n%s\n' "$state" "$tmp/server alias" > "$STATE/$unit"
+  refuse_without_server_writes scripts/server start
+  grep -Fq "$unit is $state" "$tmp/out"
+  [[ ! -e .localserver && -f $STATE/$unit ]]
+done
+ln -s .testserver .localserver
+refuse_without_server_writes scripts/server start
+grep -Fq "$unit" "$tmp/out"
+rm .localserver
+rm "$STATE/$unit"
+refuse_without_server_writes scripts/server start
+grep -Fq 'Put the BeamMP-Server binary and ServerConfig.toml' "$tmp/out"
+[[ ! -e .localserver/BeamMP-Server && ! -e .localserver/ServerConfig.toml ]]
+if [[ -d .localserver ]]; then rmdir .localserver; fi
+mv "$tmp/saved-local-server" .localserver
+rm "$tmp/server alias"
+
+mkdir "$tmp/different server"
+printf 'active\n%s\n' "$tmp/different server" > "$STATE/$unit"
+scripts/server start
+[[ -f $STATE/$unit && -f $STATE/cnr-localserver ]]
+scripts/server stop
+scripts/server start-test
+[[ -f $STATE/$unit && -f $STATE/cnr-testserver ]]
+scripts/server stop
+rm "$STATE/$unit"
+
+printf '[01/01/00 00:00:01] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > .testserver/server-run.out
+managed_stage MANAGED_BOOT=delayed timeout 5
+if ! grep -Fxq "[01/01/00 00:00:02] [INFO] $BEAMMP_READY_MESSAGE" .testserver/server-run.out; then
+  echo 'Managed staging returned before the current BeamMP launch was ready.' >&2
+  exit 1
+fi
+grep -Fxq "$(git rev-parse HEAD)" "$tmp/managed suites/COMMIT"
+rm -rf "$tmp/managed suites"
+rm "$STATE/$unit" "$STATE/$unit.poll"
+
+if managed_stage MANAGED_BOOT=exited timeout 5 > "$tmp/out" 2>&1; then
+  echo 'Managed staging accepted an exited BeamMP unit.' >&2
+  exit 1
+fi
+grep -Fq "$unit" "$tmp/out"
+grep -Fq 'server-run.out' "$tmp/out"
+[[ ! -e $tmp/managed\ suites/COMMIT ]]
+rm "$STATE/$unit"
+
+if managed_stage MANAGED_BOOT=stalled timeout 5 > "$tmp/out" 2>&1; then
+  echo 'Managed staging accepted BeamMP readiness after the state check timed out.' >&2
+  exit 1
+fi
+grep -Fq 'did not finish starting within 60 seconds' "$tmp/out"
+grep -Fq "$unit" "$tmp/out"
+grep -Fq 'server-run.out' "$tmp/out"
+[[ ! -e $tmp/managed\ suites/COMMIT ]]
+rm "$STATE/$unit"
+
+refuse_without_server_writes env FAIL_UNIT_LIST=1 scripts/server start-test
+grep -q 'systemd' "$tmp/out"
+
+git clone -q --shared "$PWD" "$tmp/alias checkout"
+ln -s "$PWD/.testserver" "$tmp/alias checkout/.testserver"
+for first_kind in managed conventional; do
+  gate="$tmp/server-$first_kind-gate"
+  mkfifo "$gate"
+  if [[ $first_kind == managed ]]; then
+    managed_stage PACKAGE_GATE="$gate" > "$tmp/first" 2>&1 &
+  else
+    PACKAGE_GATE="$gate" scripts/server start-test > "$tmp/first" 2>&1 &
+  fi
+  first=$!
+  for ((attempt=0; attempt<100; attempt++)); do
+    [[ ! -e $gate.ready ]] || break
+    sleep .05
+  done
+  [[ -e $gate.ready ]]
+  if [[ $first_kind == managed ]]; then
+    refuse_without_server_writes scripts/server start-test
+    grep -q 'already staging' "$tmp/out"
+    refuse_without_server_writes env SHA="$(git rev-parse HEAD)" "$tmp/alias checkout/scripts/server" start-test
+  else
+    refuse_without_server_writes managed_stage
+  fi
+  grep -q 'already staging' "$tmp/out"
+  [[ ! -e $STATE/$unit && ! -e $STATE/cnr-testserver ]]
+  timeout 5 bash -c 'printf go > "$1"' bash "$gate"
+  wait "$first"
+  if [[ $first_kind == managed ]]; then
+    refuse_without_server_writes scripts/server start-test
+    rm -rf "$tmp/managed suites"
+    rm "$STATE/$unit"
+  else
+    refuse_without_server_writes managed_stage
+    scripts/server stop
+  fi
+done
+
+for bad in PLAYTEST_SERVER_UNIT=cnr-testserver PLAYTEST_SERVER_BIND_TO=unrelated.service PLAYTEST_SERVER_OWNER=wrong; do
+  : > "$LOG"
+  if managed_stage "$bad" > "$tmp/out" 2>&1; then exit 1; fi
+  grep -q 'managed server handoff' "$tmp/out"
+  [[ ! -s $LOG && ! -e $tmp/managed\ suites ]]
+done
+
+for state in active activating; do
+  printf '%s\n%s\n' "$state" "$PWD/.testserver" > "$STATE/cnr-testserver"
+  refuse_without_server_writes managed_stage
+  [[ -f $STATE/cnr-testserver && ! -f $STATE/$unit ]]
+  rm "$STATE/cnr-testserver"
+done
+printf 'activating\n%s\n' "$PWD/.testserver" > "$STATE/cnr-testserver"
+refuse_without_server_writes scripts/server start-test
+grep -q 'cnr-testserver is activating' "$tmp/out"
+rm "$STATE/cnr-testserver"
+rm .testserver/.arcade-playtest-server .testserver/observed-beammp.env
+if managed_stage > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'managed test server' "$tmp/out"
+[[ ! -f $STATE/$unit && ! -e $tmp/managed\ suites ]]
+mv "$tmp/conventional-binary" .testserver/BeamMP-Server
+PLAYTEST=1 PLAYTEST_KEEP="$PWD/checkout suites" ARCADE_BASE="$tmp/base" scripts/server start-test
+grep -Fxq "$(git rev-parse origin/develop)" 'checkout suites/COMMIT'
+rm -rf 'checkout suites'
+scripts/server stop
 git checkout -q -b noprobes develop
 git rm -rq probes
 git commit -qm noprobes

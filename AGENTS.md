@@ -1,6 +1,6 @@
 # Cops and Robbers: agent rules
 
-**Read `base/AGENTS.md` first** ([on GitHub](https://github.com/softbody-arcade/arcade-base/blob/6198cea32b7b8469a390bf2d12e012cafe35d8de/AGENTS.md)). It holds the rules every Softbody Arcade repo shares: the ticket ledger and board lanes, roles, design and implementation, branches and merging, trusted code, privacy, and the general verification and release rules. This file only adds what is specific to Cops and Robbers; it never contradicts the shared rules. If `base/` is empty, run `git submodule update --init` (or clone with `--recurse-submodules`); `make doctor` checks it.
+**Read `base/AGENTS.md` first** ([on GitHub](https://github.com/softbody-arcade/arcade-base/blob/309d7ac1de0b4de078c68390378d684b8d35cad3/AGENTS.md)). It holds the rules every Softbody Arcade repo shares: the ticket ledger and board lanes, roles, design and implementation, branches and merging, trusted code, privacy, and the general verification and release rules. This file only adds what is specific to Cops and Robbers; it never contradicts the shared rules. If `base/` is empty, run `git submodule update --init` (or clone with `--recurse-submodules`); `make doctor` checks it.
 
 ## This repo
 
@@ -8,7 +8,7 @@
 - **Board.** The board's one auto-add workflow covers this repo: issues filed here land in Inbox by themselves.
 - **The base.** `base/` is arcade-base as a submodule, pinned to a release; its `.gitmodules` entry and pin follow the shared **Trusted code** rule. Links to arcade-base on GitHub use the pinned commit, so people read the rules this repo follows; moving the pin moves those links in the same PR (`tests/base_pin_test.sh` checks it). This repo doesn't run on the base's library yet ([#56](https://github.com/softbody-arcade/cops-and-robbers/issues/56)).
 - **Own copies of the shared tooling.** Until this repo moves onto the base's scripts and Actions, it keeps its own `scripts/board`, `scripts/privacy-check`, `scripts/doctor`, release scripts and workflows, issue templates and Superpowers skills (`.agents/skills/`, read by Claude Code through `.claude/skills/`). Run them from this repo, not from `base/`: `base/scripts/board` reads arcade-base's config ([arcade-base#8](https://github.com/softbody-arcade/arcade-base/issues/8)).
-- **Roles.** [docs/ROLES.md](docs/ROLES.md) covers what is specific to this repo; the shared roles are in arcade-base's [roles page](https://github.com/softbody-arcade/arcade-base/blob/6198cea32b7b8469a390bf2d12e012cafe35d8de/docs/ROLES.md).
+- **Roles.** [docs/ROLES.md](docs/ROLES.md) covers what is specific to this repo; the shared roles are in arcade-base's [roles page](https://github.com/softbody-arcade/arcade-base/blob/309d7ac1de0b4de078c68390378d684b8d35cad3/docs/ROLES.md).
 
 ## Verification and release
 

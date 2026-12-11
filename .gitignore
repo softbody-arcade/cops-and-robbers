@@ -1,5 +1,6 @@
 dist/
 .testserver/
+/..testserver.arcade-provision.lock
 .superpowers/
 server/CopsAndRobbers/data/
 .lightcheck/
