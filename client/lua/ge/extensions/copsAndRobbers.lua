@@ -16,7 +16,7 @@ local heliVan = require("copsAndRobbers/heliVan")
 local ownLights = require("copsAndRobbers/ownLights")
 local settingsGame = require("copsAndRobbers/settingsGame")
 
-local CLIENT_VERSION = "2.20.0"
+local CLIENT_VERSION = "2.21.0"
 local CHANGE_CHECK_INTERVAL = 1
 local BASELINE_DELAY = 1.5
 local RESET_LOCK = 2

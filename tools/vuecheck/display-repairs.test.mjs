@@ -16,27 +16,13 @@ const translate = { instant: key => key === "levels.italy.info.title" ? "Italia"
 
 async function mount(name, service = translate) {
   const events = new EventEmitter()
-  const BngTabs = {
-    props: ["modelValue"],
-    emits: ["update:modelValue"],
-    setup(props, { slots, emit }) {
-      return () => {
-        const tabs = slots.default()
-        return Vue.h("tabs", [
-          ...tabs.map((tab, i) => Vue.h("button", { onClick: () => emit("update:modelValue", i) }, tab.props["tab-heading"])),
-          slots["after-tab-list"]?.(),
-          tabs[props.modelValue],
-        ])
-      }
-    },
-  }
   const BngDropdown = props => Vue.h("select", props.items?.map(item => Vue.h("option", { value: item.value }, item.label)))
   const module = await loadUi(new URL(name + "/app.vue", apps), {
     "@/bridge": { useBridge: () => ({ api: { serializeToLua: JSON.stringify, engineLua() {} } }) },
     "@/services": { $translate: service },
     "@/services/events": { useEvents: () => events },
-    "@/common/components/base": { ...controls, BngTabs, BngDropdown },
-    "../../copsAndRobbers/fit.js": { useFit: () => ({}) },
+    "@/common/components/base": { ...controls, BngDropdown },
+    "../../arcade/presentation/fit.js": { useFit: () => ({}) },
   })
   await module.evaluate()
   const root = node("root")

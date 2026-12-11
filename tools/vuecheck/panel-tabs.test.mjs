@@ -8,19 +8,6 @@ import { apps, buttonFor, controls, descendants, loadUi, node, renderer } from "
 const events = new EventEmitter()
 const calls = []
 const settingsList = JSON.parse(readFileSync(new URL("../../tests/fixtures/settings_list_4a.json", import.meta.url)))
-const BngTabs = {
-  props: ["modelValue"],
-  emits: ["update:modelValue"],
-  setup(props, { slots, emit }) {
-    return () => {
-      const tabs = slots.default()
-      return Vue.h("tabs", [
-        ...tabs.map((tab, i) => Vue.h("button", { onClick: () => emit("update:modelValue", i) }, tab.props["tab-heading"])),
-        tabs[props.modelValue],
-      ])
-    }
-  },
-}
 const BngDropdown = (_, { attrs, slots }) => Vue.h("dropdown", attrs, slots.display())
 const module = await loadUi(new URL("CopsAndRobbersPanel/app.vue", apps), {
   "@/bridge": { useBridge: () => ({ api: { serializeToLua: JSON.stringify, engineLua: code => calls.push(code) } }) },
@@ -31,7 +18,7 @@ const module = await loadUi(new URL("CopsAndRobbersPanel/app.vue", apps), {
       Vue.onBeforeUnmount(() => events.off(name, listener))
     },
   }) },
-  "@/common/components/base": { ...controls, BngTabs, BngDropdown },
+  "@/common/components/base": { ...controls, BngDropdown },
 })
 await module.evaluate()
 

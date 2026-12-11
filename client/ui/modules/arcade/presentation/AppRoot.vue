@@ -52,16 +52,23 @@
   font-family: var(--fnt-mono);
   font-variant-numeric: tabular-nums;
 }
-.cnr-root .cnr-tone-runner {
+.cnr-root .arcade-text-muted {
+  color: var(--cnr-muted);
+}
+.cnr-root .cnr-tone-runner,
+.cnr-root .arcade-tone-primary {
   color: var(--cnr-runner-text);
 }
-.cnr-root .cnr-tone-cop {
+.cnr-root .cnr-tone-cop,
+.cnr-root .arcade-tone-secondary {
   color: var(--cnr-cop-text);
 }
-.cnr-root .cnr-tone-warn {
+.cnr-root .cnr-tone-warn,
+.cnr-root .arcade-tone-warning {
   color: var(--cnr-warn);
 }
-.cnr-root .cnr-tone-good {
+.cnr-root .cnr-tone-good,
+.cnr-root .arcade-tone-success {
   color: var(--cnr-good);
 }
 .cnr-root .cnr-btn {
