@@ -7,6 +7,13 @@ local function command(ctx, text)
   ctx.send("cnr_panel", {action = "command", text = text})
 end
 
+local function requestPanel(ctx)
+  local s = ctx.state
+  if ctx.t < (s.nextPanelRequest or 0) then return end
+  ctx.send("cnr_panel", {action = "open"})
+  s.nextPanelRequest = ctx.t + 2
+end
+
 local function pref(key, value)
   arcade.ui({action = "setting", key = key, value = value})
 end
@@ -602,6 +609,7 @@ return function(h)
 
   step("you", "prepare spectator practice", "Switch to random mode, disable Auto for cleanup, then wait for the real lobby.", nil, function(ctx)
     local s = ctx.state
+    requestPanel(ctx)
     if s.panel.phase ~= "idle" then return end
     s.round = nil
     if not s.practiceSettings then
@@ -623,6 +631,7 @@ return function(h)
   end)
   step("you", "release AI practice", "Start the practice after the real spectator entry and ready host panel.", nil, function(ctx)
     local s = ctx.state
+    requestPanel(ctx)
     if s.spectate and s.panel.can.go and not s.panel.goBlocked then command(ctx, "go"); return true end
   end, 180)
   dom("you", "Spectator HUD", "Read the running spectator HUD and its return-to-play action.", [[
@@ -702,6 +711,7 @@ return function(h)
   step("you", "restore host settings", "Restore the confirmed host settings before the suite ends.", function(ctx)
     save(ctx, "restore", ctx.state.saved)
   end, function(ctx)
+    requestPanel(ctx)
     if saved(ctx, "restore", ctx.state.saved) then ctx.state.saved = nil; return true end
   end)
 
