@@ -54,6 +54,7 @@ vuecheck:
 	cd tools/vuecheck && node --experimental-vm-modules announcements-presentation.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules help-presentation.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules board-presentation.test.mjs
+	cd tools/vuecheck && node --experimental-vm-modules presentation-boundary.test.mjs
 	node --test tools/vuecheck/icons.test.mjs
 
 package: clean
