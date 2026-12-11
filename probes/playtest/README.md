@@ -141,7 +141,9 @@ ARCADE_BASE=<arcade-base checkout> make playtest SUITE=cnr_74_settings SHA=<sha>
 
 The conductor adds one guest. Both clients need the Cops and Robbers HUD and Announcements apps. The host can watch during the settings checks and joins the guest as a cop for the short round. The result check needs three ranked runners on this map after that round. Seed two distinct previous runners other than the guest if the board is fresh. The scored playtest round stays on the staging leaderboard.
 
-The suite checks the compact and expanded Settings order, conditional weather, helicopter and traffic rows, saved values after reopening, both reset controls, the Your settings rows, the host-disabled siren and preference toggles. It captures the Settings views and the preference card at opening and after the rows arrive. The report under `.playtest/` includes the first DOM observation and the time until rows were present. The round checks the result on both clients and verifies that the guest's open leaderboard receives the new run and responds to a filter change.
+The suite checks the compact and expanded Settings order, conditional weather, helicopter and traffic rows, saved values after reopening, both reset controls, the Your settings rows, the host-disabled siren and preference toggles. The report under `.playtest/` includes the first DOM observation and the time until rows were present. Capture screenshots separately when comparing the appearance with the previous version. The round checks the result on both clients and verifies that the guest's open leaderboard receives the new run and responds to a filter change.
+
+For the same checks plus rendered pagination, seed at least 31 rounds on the current map and run `make playtest SUITE=cnr_74_settings_paging SHA=<sha>`. The guest verifies the first page, clicks **Show more**, and checks that more rows render while the first page stays in order. The suite restores the original board filters and page size after the check.
 
 ## Practice crash on the expiry tick (#178)
 

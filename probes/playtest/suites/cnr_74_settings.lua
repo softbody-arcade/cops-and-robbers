@@ -154,13 +154,16 @@ local function readDom(s, script, parameters, once)
     const cardRow = label => all(".hud-settings .row").find(el => eq(text(el.querySelector(".name")), label))
     const rowTexts = (root, selector) => all(selector, root).map(text)
     const selectFilter = (index, label) => {
-      const filter = all(".cnr-board .b-filter")[index]
+      const filter = all(".cnr-board .bng-dropdown.b-filter")[index]
       if (!filter) return
-      if (eq(text(filter), label)) return true
+      if (eq(text(filter.querySelector(".dropdown-display-label")), label)) return true
       const options = all(".bng-dropdown-content .dropdown-option")
       const choice = options.find(el => eq(text(el), label))
       if (choice) choice.click()
-      else if (!options.length) filter.click()
+      else if (!options.length && performance.now() >= (window.cnr74TryFilter || 0)) {
+        window.cnr74TryFilter = performance.now() + 1500
+        filter.click()
+      }
     }
     const once = ]] .. tostring(once == true) .. [[;
     const previous = window.cnr74Action
@@ -216,7 +219,7 @@ local function formatTime(seconds)
   return string.format("%d:%02d", math.floor(total / 60), total % 60)
 end
 
-return function(h)
+return function(h, checkPaging)
   local steps = {required = {you = {}, runner = {}}}
   local function step(role, name, description, enter, poll, timeout)
     steps[#steps + 1] = h.on(role, {name = name, description = description, timeout = timeout or 30,
@@ -229,11 +232,6 @@ return function(h)
       local detail = poll(ctx)
       if detail then ctx.pass(name, detail); return true end
     end, timeout)
-  end
-  local function shot(name, description)
-    local look = h.look(name, description)
-    look.description, look.fatal = description, true
-    steps[#steps + 1] = h.on("you", look)
   end
   local function dom(role, name, description, script, parameters)
     local read
@@ -376,15 +374,7 @@ return function(h)
     end)
   end
   layout("compact settings order", false)
-  shot("compact settings", "Rendered Settings tab in compact view.")
   layout("expanded settings order", true)
-  dom("you", "show advanced settings in screenshot", "Scroll the panel to the expanded settings groups.", [[
-    const more = all(".cnr-panel .p-sec.more")[0]
-    if (!more) return
-    more.scrollIntoView({block: "start"})
-    return true
-  ]])
-  shot("more settings", "Rendered Settings tab with More settings expanded.")
   apply("clear conditions", "Set a clear sky, no weather changes, helicopter off and traffic off.", {
     weather = "clear", weatherChanges = false, helicopter = false, trafficPerPlayer = 0, trafficRunnerOnly = false,
   })
@@ -543,20 +533,10 @@ return function(h)
   end)
 
   local cardMountRead
-  local openingShot = h.look("Your settings at open", "First screenshot requested after the Your settings card mounts.")
-  step("you", openingShot.name, "Open Your settings, start timing and request a screenshot at the first card observation.", function(ctx)
+  check("you", "Your settings row timing", "Open Your settings and measure the time until its first rows appear.", function(ctx)
     cardMountRead = readDom(ctx.state, watchMount([[(all(".hud-settings").length ||
       (button(".hud-lobby", "Settings")?.click(), false))]], prefsRoot, ".row"))
   end, function(ctx)
-    local result = cardMountRead(ctx.t)
-    if not result then return end
-    if not ctx.state.openingShot then
-      openingShot.enter(ctx)
-      ctx.state.openingShot = true
-    end
-    return openingShot.poll(ctx)
-  end)
-  check("you", "Your settings row timing", "Report whether the card first rendered empty and the time until rows appeared.", nil, function(ctx)
     local result = cardMountRead(ctx.t)
     if result and result.ms then
       reportMount(ctx, "Your settings", result)
@@ -603,7 +583,6 @@ return function(h)
     end)
   end
   card("Your settings fixture order", false)
-  shot("Your settings populated", "Your settings after its declared rows have arrived.")
   apply("disable host sirens", "Turn off cop sirens through the host panel while the card remains open.", {sirensAllowed = false})
   card("host-disabled siren", true)
   apply("restore host sirens", "Return the host siren setting to its captured value.", function(ctx)
@@ -657,7 +636,8 @@ return function(h)
     const rows = all(".cnr-board .b-cols-round")
     if (rows.length || all(".cnr-board .b-tab .b-empty").some(el => text(el) === "No rounds yet")) {
       const first = rows[0]
-      return {count: rows.length, player: text(first?.querySelector(".b-text b")), time: text(first?.querySelector(".b-right"))}
+      return {count: rows.length, player: text(first?.querySelector(".b-text b")), time: text(first?.querySelector(".b-right")),
+        more: !!button(".cnr-board .b-tab", "Show more")}
     }
   ]]
   local function setBoard(ctx, filter)
@@ -702,6 +682,9 @@ return function(h)
     local s, read = ctx.state, boardRead(ctx.t)
     local rounds = s.board.rounds or {}
     if not read or read.count ~= #rounds then return end
+    if checkPaging then
+      assert(s.board.moreRounds and #rounds == 30, "seed at least 31 rounds on this map for the pagination suite")
+    end
     s.oldRounds, s.oldBoard = {}, read
     for _, row in ipairs(rounds) do s.oldRounds[row.id] = true end
     ctx.signal("board-ready")
@@ -787,6 +770,35 @@ return function(h)
       return string.format("newest round %s; rendered count %d to %d", newest.id, s.oldBoard.count, read.count)
     end
   end)
+  if checkPaging then
+    dom("runner", "click Show more", "Verify the first page is rendered and click its Show more button.", [[
+      const more = button(".cnr-board .b-tab", "Show more")
+      if (!more || all(".cnr-board .b-cols-round").length !== params.count) return
+      more.click()
+      return true
+    ]], function(ctx)
+      local s = ctx.state
+      local rounds = s.board.rounds or {}
+      s.firstPage = {}
+      for i, round in ipairs(rounds) do s.firstPage[i] = round.id end
+      return {count = #rounds}
+    end)
+    check("runner", "Show more renders additional rounds", "Verify extra rows, retained first-page runs and the updated Show more button.", function(ctx)
+      boardRead = readDom(ctx.state, boardRows)
+    end, function(ctx)
+      local s, read = ctx.state, boardRead(ctx.t)
+      local rounds = s.board.rounds or {}
+      if #rounds <= #s.firstPage or not renderedRounds(read, s.board) or read.more ~= (s.board.moreRounds == true) then return end
+      local seen = {}
+      for i, round in ipairs(rounds) do
+        assert(round.id and not seen[round.id], "missing or duplicate run in the expanded page")
+        assert(i > #s.firstPage or round.id == s.firstPage[i], "pagination changed the first page")
+        seen[round.id] = true
+      end
+      return string.format("%d to %d rendered rows; first page retained; Show more %s",
+        #s.firstPage, read.count, read.more and "offers the next page" or "removed")
+    end)
+  end
   local filterRead
   check("runner", "leaderboard filter excludes random run", "Select Evolving build and verify that the random round leaves the rendered list.", function(ctx)
     filterRead = readDom(ctx.state, [[
@@ -801,9 +813,15 @@ return function(h)
     return "Evolving build selected and rendered; random round absent"
   end)
   step("runner", "restore board filter", "Restore the guest's initial map, car mode and traffic filters.", function(ctx)
-    setBoard(ctx, ctx.state.boardOriginal)
+    local s = ctx.state
+    if s.firstPage then
+      s.beforeBoardRestore = s.board
+      ctx.send("cnr_board", {action = "close"})
+    end
+    setBoard(ctx, s.boardOriginal)
   end, function(ctx)
     local s, p = ctx.state, ctx.state.boardOriginal
+    if s.firstPage and (s.board == s.beforeBoardRestore or #(s.board.rounds or {}) > #s.firstPage) then return end
     if matches(s.board, {filter = p.filter, mode = p.mode, traffic = p.traffic}) then
       s.boardRestored = true
       return true
@@ -870,13 +888,14 @@ return function(h)
     local s = ctx.state
     if not s.callback then return end
     if _G.cnrSettingsReading == s.callback then _G.cnrSettingsReading = nil end
-    be:queueJS("window.cnr74Mount?.observer.disconnect(); delete window.cnr74Mount; delete window.cnr74Action")
+    be:queueJS("window.cnr74Mount?.observer.disconnect(); delete window.cnr74Mount; delete window.cnr74Action; delete window.cnr74TryFilter")
     if ctx.role == "you" then
       if s.started and not s.ended then command(ctx, "stop") end
       if s.hostDirty and s.original then save(ctx, "74-cleanup", s.original) end
       for key, value in pairs(s.prefs or {}) do pref(key, value) end
       if s.cardWasOpen == false then be:queueJS('document.querySelector(".hud-settings .cnr-card-close")?.click()') end
     elseif s.boardOriginal and not s.boardRestored then
+      if s.firstPage then ctx.send("cnr_board", {action = "close"}) end
       setBoard(ctx, s.boardOriginal)
     end
     if s.sitOut ~= nil and s.sitOut ~= require("copsAndRobbers/hudfeed").sittingOut() then sitOut(s.sitOut) end
