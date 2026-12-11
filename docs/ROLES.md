@@ -1,6 +1,6 @@
 # Who can do what in Cops and Robbers
 
-The teams, what each one can do, how coding agents act, and the rulesets are the same in every Softbody Arcade repo. They are on arcade-base's [roles page](https://github.com/softbody-arcade/arcade-base/blob/6198cea32b7b8469a390bf2d12e012cafe35d8de/docs/ROLES.md), at the version this repo pins in `base/`. The working rules on top of them are in the shared [agent rules](https://github.com/softbody-arcade/arcade-base/blob/6198cea32b7b8469a390bf2d12e012cafe35d8de/AGENTS.md), this repo's [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
+The teams, what each one can do, how coding agents act, and the rulesets are the same in every Softbody Arcade repo. They are on arcade-base's [roles page](https://github.com/softbody-arcade/arcade-base/blob/309d7ac1de0b4de078c68390378d684b8d35cad3/docs/ROLES.md), at the version this repo pins in `base/`. The working rules on top of them are in the shared [agent rules](https://github.com/softbody-arcade/arcade-base/blob/309d7ac1de0b4de078c68390378d684b8d35cad3/AGENTS.md), this repo's [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 This page lists only what differs for `softbody-arcade/cops-and-robbers`.
 
