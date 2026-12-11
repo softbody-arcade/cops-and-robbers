@@ -1,28 +1,36 @@
 <template>
-  <div class="b-tab">
-    <div v-if="!view.rows.length" class="b-empty">{{ view.empty }}</div>
+  <div>
+    <div v-if="!groups.length" class="b-empty">{{ view.empty }}</div>
     <template v-else>
-      <div class="b-head" :style="grid">
+      <div v-if="!view.headerless" class="b-head" :class="layoutClass" :style="grid">
         <span v-for="column in view.columns" :key="column.id" :class="{ 'b-right': column.align === 'right' }">{{ column.label }}</span>
       </div>
-      <template v-for="row in view.rows" :key="row.id">
-        <div v-if="row.separatorBefore" class="b-gap">{{ row.separatorBefore }}</div>
-        <div class="b-row" :class="{ me: row.highlighted, 'b-click': row.selectable }" :style="grid" @click="select(row)">
-          <span
-            v-for="(cell, index) in row.cells"
-            :key="view.columns[index].id"
-            :class="[
-              rankClasses[cell.emphasis],
-              { 'b-right': view.columns[index].align === 'right', 'b-who': view.columns[index].width === 'flex' },
-            ]"
-          >
-            <BngIcon v-if="cell.icon" class="b-end" :class="toneClasses[cell.tone]" :type="cell.icon" />
-            <span v-if="view.columns[index].width === 'flex' && cell.spans?.length" class="b-name"><TextSpans :spans="cell.spans" /></span>
-            <TextSpans v-else :spans="cell.spans" />
-            <span v-if="cell.secondary" class="b-sub">{{ cell.secondary }}</span>
-            <span v-if="cell.caution" class="b-flag"><BngIcon :type="icons.caution" />{{ cell.caution }}</span>
-          </span>
-        </div>
+      <template v-for="group in groups" :key="group.id">
+        <div v-if="group.label" class="b-day">{{ group.label }}</div>
+        <template v-for="row in group.rows" :key="row.id">
+          <div v-if="row.separatorBefore" class="b-gap">{{ row.separatorBefore }}</div>
+          <div class="b-row" :class="[layoutClass, { me: row.highlighted, 'b-click': row.selectable }]" :style="grid" @click="select(row)">
+            <template v-for="(cell, index) in row.cells" :key="view.columns[index].id">
+              <BngIcon v-if="cell.icon && !cell.spans?.length" class="b-end" :class="toneClasses[cell.tone]" :type="cell.icon" />
+              <span
+                v-else
+                :class="[
+                  emphasisClasses[cell.emphasis],
+                  { 'b-right': view.columns[index].align === 'right', 'b-who': view.columns[index].width === 'flex' },
+                ]"
+              >
+                <BngIcon v-if="cell.icon" class="b-end" :class="toneClasses[cell.tone]" :type="cell.icon" />
+                <span
+                  v-if="view.columns[index].width === 'flex' && cell.spans?.length"
+                  :class="['b-name', { 'b-player': view.layout === 'players', 'b-text': view.layout === 'round' }]"
+                ><TextSpans :spans="cell.spans" :strong-class="view.layout === 'round' ? 'b-player' : undefined" /></span>
+                <TextSpans v-else :spans="cell.spans" />
+                <span v-if="cell.secondary" class="b-sub">{{ cell.secondary }}</span>
+                <span v-if="cell.caution" class="b-flag"><BngIcon :type="icons.caution" />{{ cell.caution }}</span>
+              </span>
+            </template>
+          </div>
+        </template>
       </template>
     </template>
   </div>
@@ -41,19 +49,23 @@ const columnTracks = new Map([
   ["auto", "auto"],
   ...["1rem", "1.5rem", "2.5rem", "3rem", "3.25rem", "3.75rem"].map(width => [width, width]),
 ])
-const rankClasses = {
+const emphasisClasses = {
   rank: "b-rank",
   gold: "b-rank gold",
   silver: "b-rank silver",
   bronze: "b-rank bronze",
+  catch: "b-catch",
 }
 const toneClasses = {
-  neutral: "arcade-tone-neutral",
-  primary: "arcade-tone-primary",
+  neutral: "arcade-tone-neutral b-tone-muted",
+  primary: "arcade-tone-primary b-tone-runner",
   secondary: "arcade-tone-secondary",
-  success: "arcade-tone-success",
+  success: "arcade-tone-success b-tone-good",
   warning: "arcade-tone-warning",
 }
+const layouts = { players: "b-cols-players", round: "b-cols-round", sight: "b-cols-sight" }
+const groups = computed(() => props.view.groups ?? (props.view.rows.length ? [{ rows: props.view.rows }] : []))
+const layoutClass = computed(() => layouts[props.view.layout])
 const grid = computed(() => ({
   gridTemplateColumns: props.view.columns.map(column => columnTracks.get(column.width) ?? "auto").join(" "),
 }))
@@ -64,10 +76,6 @@ function select(row) {
 </script>
 
 <style scoped>
-.b-tab {
-  box-sizing: border-box;
-  padding: 0.5rem 0.25rem;
-}
 .b-empty {
   padding: 2rem 0;
   text-align: center;
@@ -137,7 +145,8 @@ function select(row) {
   flex-direction: column;
   min-width: 0;
 }
-.b-name {
+.b-name,
+.b-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -170,6 +179,22 @@ function select(row) {
   text-align: center;
   letter-spacing: 0.25em;
   color: var(--cnr-muted);
+}
+.b-day {
+  margin: 0.75rem 0 0.25rem;
+  font-family: var(--cnr-display);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cnr-muted);
+}
+.b-day:first-child {
+  margin-top: 0;
+}
+.b-catch {
+  font-family: var(--cnr-display);
+  font-weight: 700;
 }
 .arcade-tone-neutral {
   color: var(--cnr-muted);
