@@ -13,7 +13,7 @@ camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
     r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig|cnrLightSync|"
-    r"cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
+    r"cnr_session(?:Snapshot|Changed)|_cnr|cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
     r"settings/cnr_(?:app_placements|help_seen)\.json)\b|^settings/cnr_settings\.json$|^/settings/cnr_vehicle_modes\.json$"
 )
 allowed_lock_notices = {
