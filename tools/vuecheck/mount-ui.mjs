@@ -4,12 +4,8 @@ import { SourceTextModule, SyntheticModule } from "node:vm"
 import { compileScript, compileTemplate, parse } from "@vue/compiler-sfc"
 import * as Vue from "vue"
 
-function flattenTabs(vnodes) {
-  return vnodes.flatMap(vnode => {
-    if (vnode.type === Vue.Fragment) return flattenTabs(vnode.children)
-    if (vnode.type === Vue.Comment || (vnode.type === Vue.Text && !vnode.children.trim())) return []
-    return [vnode]
-  })
+function isTab(vnode) {
+  return vnode.type !== Vue.Comment && (vnode.type !== Vue.Text || vnode.children.trim() !== "")
 }
 
 const BngTabs = {
@@ -17,7 +13,8 @@ const BngTabs = {
   emits: ["update:modelValue", "change"],
   setup(props, { slots, emit }) {
     return () => {
-      const tabs = flattenTabs(slots.default?.() || [])
+      const forwarded = Vue.renderSlot(slots, "default")
+      const tabs = forwarded.children.filter(isTab)
       const entries = tabs.map((tab, index) => ({
         index,
         heading: tab.props?.["tab-heading"] || tab.props?.tabHeading || `Tab ${index + 1}`,

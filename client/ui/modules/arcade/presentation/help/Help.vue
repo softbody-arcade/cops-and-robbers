@@ -1,8 +1,8 @@
 <template>
   <AppCard v-if="view" class="how-to-play" :title="view.title" closable @close="emit('close')">
-    <BngTabs v-model="tab" :show-arrows="false">
-      <div v-for="page in view.tabs" :key="page.id" :tab-heading="page.label" class="htp-tab">
-        <template v-for="(block, index) in page.blocks" :key="index">
+    <PresentationTabs v-model="selected" :tabs="view.tabs" :show-arrows="false" pane-class="htp-tab">
+      <template #default="{ tab }">
+        <template v-for="(block, index) in tab.blocks" :key="index">
           <p v-if="block.kind === 'paragraph'" :class="{ muted: block.style === 'muted' }">
             <TextSpans :spans="formatSpans(block.spans)" />
           </p>
@@ -32,8 +32,8 @@
             :block="block" :spans="formatSpans(block.spans)"
           />
         </template>
-      </div>
-    </BngTabs>
+      </template>
+    </PresentationTabs>
     <template #actions>
       <BngButton class="got-it" :accent="ACCENTS.main" @click="emit('close')">{{ view.closeLabel }}</BngButton>
     </template>
@@ -41,9 +41,10 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue"
-import { BngButton, BngIcon, BngTabs, ACCENTS, icons } from "@/common/components/base"
+import { ref } from "vue"
+import { BngButton, BngIcon, ACCENTS, icons } from "@/common/components/base"
 import AppCard from "../AppCard.vue"
+import PresentationTabs from "../PresentationTabs.js"
 import TextSpans from "../TextSpans.vue"
 import { formatValue } from "../format.js"
 import HelpCallout from "./HelpCallout.vue"
@@ -52,10 +53,6 @@ const props = defineProps({ view: Object })
 const emit = defineEmits(["close"])
 
 const selected = ref()
-const tab = computed({
-  get: () => Math.max(0, props.view?.tabs.findIndex(page => page.id === selected.value) ?? 0),
-  set: index => { selected.value = props.view.tabs[index]?.id },
-})
 
 function formatSpans(spans) {
   return spans.map(span => span.format
@@ -76,17 +73,17 @@ function formatSpans(spans) {
 .how-to-play :deep(.cnr-card-actions) {
   justify-content: flex-end;
 }
-.htp-tab {
+.how-to-play :deep(.htp-tab) {
   box-sizing: border-box;
   padding: 0.75rem 0.25rem 0;
 }
 p {
   margin: 0 0 0.75rem;
 }
-.htp-tab :deep(b) {
+.how-to-play :deep(.htp-tab b) {
   font-weight: 700;
 }
-.htp-tab :deep(.cnr-mono) {
+.how-to-play :deep(.htp-tab .cnr-mono) {
   font-weight: 700;
   color: var(--cnr-me);
   white-space: nowrap;

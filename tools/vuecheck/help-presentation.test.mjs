@@ -46,6 +46,7 @@ test("How to play renders the current rules and units in the open tab", async t 
   await send(hud)
   assert.deepEqual(descendants(root).find(n => n.type === "tabs").children.filter(n => n.type === "button").map(textOf),
     ["Basics", "Runner", "Cop", "Resets", "Rules"])
+  assert.equal(descendants(root).filter(n => n.props.class === "htp-tab").length, 1)
   assert.match(tabText(root), /There's traffic: 2 cars around the runner\./)
   assert.match(tabText(root), /The clock runs until the runner is caught or 2 min is up\./)
 
@@ -116,17 +117,26 @@ test("rule formats preserve zero and follow the current unit choice", async () =
 test("shared Help renders supplied race rules", async t => {
   const module = await loadUi(new URL("../arcade/presentation/help/Help.vue", apps))
   await module.evaluate()
-  const view = {
-    title: "Race briefing", closeLabel: "Ready", units: "metric",
-    tabs: [{
-      id: "race", label: "Race rules", blocks: [
-        { kind: "paragraph", spans: [{ text: "Finish within " }, { key: "limit", format: "duration", style: "mono" }, { text: "." }] },
-      ],
-    }],
-    values: { limit: 90 },
+  const rules = {
+    id: "race", label: "Race rules", blocks: [
+      { kind: "paragraph", spans: [{ text: "Finish within " }, { key: "limit", format: "duration", style: "mono" }, { text: "." }] },
+    ],
   }
+  const checkpoints = {
+    id: "checkpoints", label: "Checkpoints",
+    blocks: [{ kind: "paragraph", spans: [{ text: "Pass each checkpoint in order." }] }],
+  }
+  const practice = {
+    id: "practice", label: "Practice",
+    blocks: [{ kind: "paragraph", spans: [{ text: "Drive a practice lap." }] }],
+  }
+  const view = Vue.ref({
+    title: "Race briefing", closeLabel: "Ready", units: "metric",
+    tabs: [rules, practice, checkpoints],
+    values: { limit: 90 },
+  })
   const root = node("root")
-  const app = renderer.createApp({ render: () => Vue.h(module.namespace.default, { view }) })
+  const app = renderer.createApp({ render: () => Vue.h(module.namespace.default, { view: view.value }) })
   app.mount(root)
   t.after(() => app.unmount())
   assert.equal(textOf(buttonFor(root, "Race rules")), "Race rules")
@@ -134,4 +144,42 @@ test("shared Help renders supplied race rules", async t => {
   assert.equal(tabText(root), "Finish within 1:30.")
   assert.equal(textOf(withClass(root, "cnr-mono")), "1:30")
   assert.equal(textOf(buttonFor(root, "Ready")), "Ready")
+
+  buttonFor(root, "Checkpoints").props.onClick()
+  await Vue.nextTick()
+  assert.equal(tabText(root), "Pass each checkpoint in order.")
+  view.value = { ...view.value, tabs: [rules, checkpoints] }
+  await Vue.nextTick()
+  assert.equal(tabText(root), "Pass each checkpoint in order.")
+  view.value = { ...view.value, tabs: [rules] }
+  await Vue.nextTick()
+  assert.equal(tabText(root), "Finish within 1:30.")
+  view.value = { ...view.value, tabs: [rules, checkpoints] }
+  await Vue.nextTick()
+  assert.equal(tabText(root), "Finish within 1:30.")
+})
+
+test("PresentationTabs renders controls between the headers and selected pane", async t => {
+  const module = await loadUi(new URL("../arcade/presentation/PresentationTabs.js", apps))
+  await module.evaluate()
+  const tabs = [{ id: "racers", label: "Racers" }, { id: "teams", label: "Teams" }]
+  const tabId = Vue.ref("racers")
+  const root = node("root")
+  const app = renderer.createApp({
+    render: () => Vue.h(module.namespace.default, {
+      tabs,
+      modelValue: tabId.value,
+      "onUpdate:modelValue": value => { tabId.value = value },
+    }, {
+      default: ({ tab }) => Vue.h("p", tab.label + " today"),
+      "after-tab-list": () => Vue.h("p", "Race filter"),
+    }),
+  })
+  app.mount(root)
+  t.after(() => app.unmount())
+  assert.equal(textOf(root), "RacersTeamsRace filterRacers today")
+  buttonFor(root, "Teams").props.onClick()
+  await Vue.nextTick()
+  assert.equal(tabId.value, "teams")
+  assert.equal(textOf(root), "RacersTeamsRace filterTeams today")
 })
