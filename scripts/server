@@ -13,8 +13,8 @@ unit_state() {
     return 1
   }
 }
-check_managed_directory() {
-  local directory=$1 units candidate properties key value state working
+check_managed_directories() {
+  local units candidate properties key value state working directory
   units=$(systemctl --user list-units --type=service --state=active,activating,reloading,deactivating \
     --no-legend --no-pager --plain -- 'arcade-*-server.service') || {
     echo 'Cannot list running Arcade server units in systemd.' >&2
@@ -30,10 +30,13 @@ check_managed_directory() {
     while IFS='=' read -r key value; do
       case $key in ActiveState) state=$value ;; WorkingDirectory) working=$value ;; esac
     done <<< "$properties"
-    if server_busy "$state" && [[ $working == "$directory" || $working -ef $directory ]]; then
-      echo "Managed server $candidate is $state in $directory. End its playtest before staging here." >&2
-      return 1
-    fi
+    server_busy "$state" || continue
+    for directory; do
+      if [[ $working == "$directory" || $working -ef $directory ]]; then
+        echo "Managed server $candidate is $state in $directory. End its playtest before staging here." >&2
+        return 1
+      fi
+    done
   done <<< "$units"
 }
 snapshot_make() {
@@ -80,7 +83,11 @@ case ${1:-} in
         echo "Another run is already staging a server in $dir." >&2; exit 1
       fi
     fi
-    check_managed_directory "$dir"
+    if [[ $1 == start ]]; then
+      check_managed_directories "$dir" "$test_dir"
+    else
+      check_managed_directories "$dir"
+    fi
     other_state=$(unit_state "$other_unit")
     if server_busy "$other_state"; then echo "$other_unit is $other_state; run make stop first." >&2; exit 1; fi
     caller_state=$(unit_state "$unit")
@@ -98,9 +105,12 @@ case ${1:-} in
       fi
     else
       mkdir -p "$dir"
-      for file in BeamMP-Server ServerConfig.toml; do
-        if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
-      done
+      source_marker=$other/.arcade-playtest-server
+      if [[ ! -e $source_marker && ! -L $source_marker ]]; then
+        for file in BeamMP-Server ServerConfig.toml; do
+          if [[ ! -e $dir/$file && -f $other/$file ]]; then cp "$other/$file" "$dir/$file"; fi
+        done
+      fi
     fi
     if [[ ! -f $dir/BeamMP-Server || ! -f $dir/ServerConfig.toml ]]; then
       echo "Put the BeamMP-Server binary and ServerConfig.toml with its auth key in $dir, then retry." >&2; exit 1

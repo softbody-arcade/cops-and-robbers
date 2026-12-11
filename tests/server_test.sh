@@ -243,7 +243,7 @@ refuse_without_server_writes() {
   printf 'untouched\n' > "$PACKAGE_MARKER"
   : > "$LOG"
   if "$@" > "$tmp/out" 2>&1; then
-    printf 'unexpectedly staged while the server was busy: %s\n' "$*" >&2
+    printf 'unexpectedly staged a server: %s\n' "$*" >&2
     exit 1
   fi
   grep -Fxq untouched "$PACKAGE_MARKER"
@@ -261,15 +261,29 @@ refuse_without_server_writes scripts/server start-test
 grep -Fq "$unit" "$tmp/out"
 
 mv .localserver "$tmp/saved-local-server"
+for state in active activating reloading deactivating; do
+  printf '%s\n%s\n' "$state" "$tmp/server alias" > "$STATE/$unit"
+  refuse_without_server_writes scripts/server start
+  grep -Fq "$unit is $state" "$tmp/out"
+  [[ ! -e .localserver && -f $STATE/$unit ]]
+done
 ln -s .testserver .localserver
 refuse_without_server_writes scripts/server start
 grep -Fq "$unit" "$tmp/out"
 rm .localserver
+rm "$STATE/$unit"
+refuse_without_server_writes scripts/server start
+grep -Fq 'Put the BeamMP-Server binary and ServerConfig.toml' "$tmp/out"
+[[ ! -e .localserver/BeamMP-Server && ! -e .localserver/ServerConfig.toml ]]
+if [[ -d .localserver ]]; then rmdir .localserver; fi
 mv "$tmp/saved-local-server" .localserver
 rm "$tmp/server alias"
 
 mkdir "$tmp/different server"
 printf 'active\n%s\n' "$tmp/different server" > "$STATE/$unit"
+scripts/server start
+[[ -f $STATE/$unit && -f $STATE/cnr-localserver ]]
+scripts/server stop
 scripts/server start-test
 [[ -f $STATE/$unit && -f $STATE/cnr-testserver ]]
 scripts/server stop
