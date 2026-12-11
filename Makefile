@@ -47,6 +47,7 @@ hooks:
 vuecheck:
 	cd tools/vuecheck && $(if $(CI),npm ci,npm install) --silent --no-audit --no-fund && node check.mjs ../../client/ui
 	cd tools/vuecheck && node --experimental-vm-modules hud-settings.test.mjs
+	cd tools/vuecheck && node --experimental-vm-modules hud-presentation.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules panel-tabs.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules settings-data.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules display-repairs.test.mjs
