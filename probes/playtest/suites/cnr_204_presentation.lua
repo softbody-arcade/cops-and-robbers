@@ -226,15 +226,22 @@ return function(h)
         if (matchesText(first(".how-to-play .cnr-card-title"), "How to play") && first(".how-to-play .tab-item")) return true
       ]], function() return arcade.apps.placed() and arcade.apps.isOpen("hud") and arcade.apps.isOpen("announce") end, nil, 120)
       look("runner", "How to play first join", "Compare the initially placed Help app and its visible Basics tab.")
-      dom("runner", "Close first-join help", "Click the normal close action and confirm it marks help as seen.", [[
-        if (!first(".how-to-play")) return true
-        first(".how-to-play .cnr-card-close")?.click()
-      ]])
-      step("runner", "guest ready", "Require the Help close to persist before the chase.", nil, function(ctx)
-        if not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
+      local firstHelpClose
+      check("runner", "Close first-join help", "Click Got it and require the actual saved Help marker.", function(ctx)
+        firstHelpClose = readDom(ctx.state, [[
+          return action(() => {
+            const close = button(".how-to-play", "Got it")
+            if (close) { close.click(); return true }
+            const open = button(".hud-lobby", "How to play")
+            if (open) throttle("reopen-first-help", () => open.click())
+          })
+        ]])
+      end, function(ctx)
+        local clicked = firstHelpClose(ctx.t)
+        if clicked ~= true or not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
         ctx.signal("guest-ready")
-        return true
-      end)
+        return "clicked Got it and read the persisted Help marker"
+      end, 90)
     end
   end
 
