@@ -1,26 +1,9 @@
 <template>
-  <div class="b-tab">
-    <div v-if="!cops.length" class="b-empty">No catches or assists yet</div>
-    <template v-else>
-      <div class="b-head b-cols-cops">
-        <span>#</span><span>Cop</span><span class="b-right">Catches</span><span class="b-right">Assists</span><span class="b-right">Fastest</span>
-      </div>
-      <div v-for="(c, i) in cops" :key="i" class="b-row b-cols-cops" :class="{ me: c.me === true }">
-        <span class="b-rank" :class="medal(i + 1)">{{ i + 1 }}</span>
-        <span class="b-who"><span class="b-name">{{ c.name }}</span></span>
-        <span class="b-right b-mono">{{ orDash(c.catches) }}</span>
-        <span class="b-right b-mono">{{ orDash(c.assists) }}</span>
-        <span class="b-right b-mono">{{ orDash(c.fastest, formatTime) }}</span>
-      </div>
-    </template>
-  </div>
+  <BoardTable :view="view" />
 </template>
 
 <script setup>
-import { formatTime } from "../../copsAndRobbers/format.js"
-import { medal, orDash } from "./board.js"
+import BoardTable from "../../arcade/presentation/board/BoardTable.vue"
 
-defineProps({
-  cops: { type: Array, required: true },
-})
+defineProps({ view: { type: Object, required: true } })
 </script>

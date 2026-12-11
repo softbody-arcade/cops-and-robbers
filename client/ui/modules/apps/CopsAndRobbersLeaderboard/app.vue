@@ -14,8 +14,8 @@
             <BngDropdown v-model="trafficFilter" class="b-filter" :items="TRAFFIC" />
           </div>
         </template>
-        <BoardRunners tab-heading="Runners" :runners="runners" :mine="state.mine" :all-maps="allMaps" :map-label="mapLabel" />
-        <BoardCops tab-heading="Cops" :cops="cops" />
+        <BoardRunners :tab-heading="rankings[0].label" :view="rankings[0]" />
+        <BoardCops :tab-heading="rankings[1].label" :view="rankings[1]" />
         <BoardPlayers v-model:selected="playerKey" :tab-heading="PLAYERS_TAB" :players="players" :rounds="rounds" />
         <BoardRounds
           v-model:selected="roundId"
@@ -41,6 +41,7 @@ import AppRoot from "../../arcade/presentation/AppRoot.vue"
 import AppCard from "../../arcade/presentation/AppCard.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
 import { mapName } from "../../copsAndRobbers/format.js"
+import { projectRankings } from "../../copsAndRobbers/presentation/board.js"
 import { list } from "./board.js"
 import BoardRunners from "./BoardRunners.vue"
 import BoardCops from "./BoardCops.vue"
@@ -75,8 +76,7 @@ let openTimer = null
 
 const hidden = computed(() => hud.value.driving === true)
 const connected = computed(() => typeof state.value.filter === "string")
-const runners = computed(() => list(state.value.runners))
-const cops = computed(() => list(state.value.cops))
+const rankings = computed(() => projectRankings(state.value, mapLabel))
 const players = computed(() => list(state.value.players))
 const rounds = computed(() => list(state.value.rounds))
 const allMaps = computed(() => state.value.filter === "all")
@@ -246,12 +246,6 @@ onUnmounted(() => {
 .cnr-board .b-click:hover {
   box-shadow: inset 0 0 0 0.125rem var(--cnr-accent);
 }
-.cnr-board .b-cols-runners {
-  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
-}
-.cnr-board .b-cols-cops {
-  grid-template-columns: 1.5rem minmax(0, 1fr) 3.75rem 3.25rem 3.75rem;
-}
 .cnr-board .b-cols-players {
   grid-template-columns: minmax(0, 1fr) 2.5rem 3rem 3.75rem 3.75rem;
 }
@@ -260,32 +254,6 @@ onUnmounted(() => {
 }
 .cnr-board .b-cols-sight {
   grid-template-columns: minmax(0, 1fr) auto 3rem;
-}
-.cnr-board .b-rank {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.25rem;
-  border-radius: var(--bng-corners-1);
-  background: rgba(var(--bng-off-white-rgb), 0.12);
-  color: var(--cnr-muted);
-  font-family: var(--fnt-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.cnr-board .b-rank.gold {
-  background: linear-gradient(135deg, var(--bng-ter-peach-100), var(--bng-ter-peach-500));
-  color: var(--bng-off-black);
-}
-.cnr-board .b-rank.silver {
-  background: linear-gradient(135deg, var(--bng-cool-gray-50), var(--bng-cool-gray-400));
-  color: var(--bng-off-black);
-}
-.cnr-board .b-rank.bronze {
-  background: linear-gradient(135deg, var(--bng-orange-200), var(--bng-orange-600));
-  color: var(--bng-off-black);
 }
 .cnr-board .b-who {
   display: flex;
@@ -322,12 +290,6 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 .cnr-board .b-muted {
-  color: var(--cnr-muted);
-}
-.cnr-board .b-gap {
-  margin-top: 0.25rem;
-  text-align: center;
-  letter-spacing: 0.25em;
   color: var(--cnr-muted);
 }
 .cnr-board .b-tone-runner {

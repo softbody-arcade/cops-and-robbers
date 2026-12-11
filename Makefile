@@ -53,6 +53,7 @@ vuecheck:
 	cd tools/vuecheck && node --experimental-vm-modules display-repairs.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules announcements-presentation.test.mjs
 	cd tools/vuecheck && node --experimental-vm-modules help-presentation.test.mjs
+	cd tools/vuecheck && node --experimental-vm-modules board-presentation.test.mjs
 	node --test tools/vuecheck/icons.test.mjs
 
 package: clean
