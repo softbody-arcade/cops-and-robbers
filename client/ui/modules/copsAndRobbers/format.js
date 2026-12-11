@@ -1,8 +1,4 @@
-export function formatTime(seconds) {
-  const total = Math.max(0, Math.floor(Number(seconds) || 0))
-  const s = total % 60
-  return `${Math.floor(total / 60)}:${s < 10 ? "0" : ""}${s}`
-}
+export { formatTime } from "../arcade/presentation/format.js"
 
 export function formatDistance(meters) {
   const m = Math.max(0, Number(meters) || 0)

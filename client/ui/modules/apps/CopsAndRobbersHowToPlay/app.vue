@@ -1,7 +1,7 @@
 <template>
   <AppRoot ref="box" class="cnr-fit-box">
-    <div v-if="shown" ref="card" class="cnr-fit-content howto-card" :style="fit">
-      <HowToPlay :rules="hud.help.rules" :units="hud.help.units" @close="ui({ action: 'help', open: false })" />
+    <div v-if="view" ref="card" class="cnr-fit-content howto-card" :style="fit">
+      <Help :view="view" @close="ui({ action: 'help', open: false })" />
     </div>
   </AppRoot>
 </template>
@@ -11,14 +11,15 @@ import { ref, computed } from "vue"
 import AppRoot from "../../arcade/presentation/AppRoot.vue"
 import { useCnrHud } from "../../copsAndRobbers/hud.js"
 import { useFit } from "../../arcade/presentation/fit.js"
-import HowToPlay from "./HowToPlay.vue"
+import Help from "../../arcade/presentation/help/Help.vue"
+import { projectHelp } from "../../copsAndRobbers/presentation/help.js"
 
 const { hud, ui } = useCnrHud("howtoplay")
 const box = ref(null)
 const card = ref(null)
 const fit = useFit(box, card)
 
-const shown = computed(() => !!(hud.value.visible && hud.value.help && hud.value.help.open && !hud.value.driving && hud.value.mode !== "result"))
+const view = computed(() => projectHelp(hud.value))
 </script>
 
 <style scoped>
