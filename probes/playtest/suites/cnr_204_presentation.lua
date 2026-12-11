@@ -43,8 +43,8 @@ local function readDom(s, script, parameters)
   s.reading = nil
   local token, nextRead = s.token, 0
   local js = [[(() => {
-    const token = ]] .. token .. [[
-    const params = ]] .. (parameters and jsonEncode(parameters) or "{}") .. [[
+    const token = ]] .. token .. [[;
+    const params = ]] .. (parameters and jsonEncode(parameters) or "{}") .. [[;
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
     const text = el => el?.innerText.replace(/\s+/g, " ").trim()
