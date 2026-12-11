@@ -47,7 +47,7 @@ local function readDom(s, script, parameters)
     const params = ]] .. (parameters and jsonEncode(parameters) or "{}") .. [[;
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
-    const text = el => el?.innerText.replace(/\s+/g, " ").trim()
+    const text = el => el?.innerText.replace(/\p{Co}/gu, "").replace(/\s+/g, " ").trim()
     const first = selector => all(selector)[0]
     const matchesText = (el, label) => text(el)?.toLowerCase() === label.toLowerCase()
     const button = (root, label) => all(root + " button").find(el => !el.disabled && matchesText(el, label))
