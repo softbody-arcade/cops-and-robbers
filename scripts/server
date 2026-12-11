@@ -8,10 +8,26 @@ server_busy() {
   case $1 in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
 }
 unit_state() {
-  systemctl --user show --property=ActiveState --value -- "$1" || {
+  systemctl --user show "--property=${2:-ActiveState}" --value -- "$1" || {
     echo "Cannot check systemd state of $1." >&2
     return 1
   }
+}
+wait_managed_ready() {
+  local unit=$1 log=$2 state deadline=$((SECONDS + 60))
+  while ((SECONDS < deadline)); do
+    state=$(unit_state "$unit" SubState) || return 1
+    if [[ $state != running ]]; then
+      echo "Managed server $unit is $state before BeamMP finished starting. See $log." >&2
+      return 1
+    fi
+    if grep -Eq '^\[[^]]+\] \[INFO\] ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY$' "$log"; then
+      return 0
+    fi
+    sleep .2
+  done
+  echo "Managed server $unit did not finish starting within 60 seconds. See $log." >&2
+  return 1
 }
 check_managed_directories() {
   local units candidate properties key value state working directory
@@ -210,9 +226,12 @@ case ${1:-} in
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
     if $managed; then
+      log=$dir/server-run.out
+      : > "$log"
       systemd-run --user "--unit=$unit" --remain-after-exit --description="Arcade playtest server $PLAYTEST_SERVER_OWNER" \
         -p "BindsTo=$PLAYTEST_SERVER_BIND_TO" -p "After=$PLAYTEST_SERVER_BIND_TO" "--working-directory=$dir" \
         /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -c 'exec ./BeamMP-Server <> console.in > server-run.out 2>&1'
+      wait_managed_ready "$unit" "$log"
     else
       systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
     fi

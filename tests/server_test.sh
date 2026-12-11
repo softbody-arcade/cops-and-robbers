@@ -2,6 +2,7 @@
 set -euo pipefail
 unset SHA PLAYTEST PLAYTEST_KEEP ARCADE_BASE BEAMNG_USER SYSTEMCTL SYSTEMD_RUN MAKE_SUITES
 unset PLAYTEST_SERVER_UNIT PLAYTEST_SERVER_BIND_TO PLAYTEST_SERVER_OWNER
+unset MANAGED_BOOT
 unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS MAKEFILES
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +37,23 @@ case "$2" in
       state=${state:-active}
     fi
     case " $* " in
+      *' --property=SubState '*)
+        case ${MANAGED_BOOT:-} in
+          delayed)
+            if [[ -e $PLAYTEST_KEEP/COMMIT ]]; then
+              echo 'Managed staging published the suite before BeamMP was ready.' >&2
+              exit 1
+            fi
+            if [[ -e $STATE/$unit.poll ]]; then
+              printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > "$working_dir/server-run.out"
+            else
+              touch "$STATE/$unit.poll"
+            fi
+            ;;
+          exited) printf 'exited\n'; exit 0 ;;
+        esac
+        printf 'running\n'
+        ;;
       *' --value '*) printf '%s\n' "$state" ;;
       *) printf 'ActiveState=%s\nWorkingDirectory=%s\n' "$state" "$working_dir" ;;
     esac
@@ -54,7 +72,10 @@ shift
 if [[ $unit == arcade-*-server.service ]]; then
   [[ ! -e $STATE/$unit ]] || exit 1
   cd "$working_dir"
-  "$@"
+  if [[ -z ${MANAGED_BOOT:-} ]]; then
+    "$@"
+    printf '[01/01/00 00:00:02] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" >> server-run.out
+  fi
 fi
 printf 'active\n%s\n' "$working_dir" > "$STATE/$unit"
 STUB
@@ -64,6 +85,7 @@ echo "$*" >> "$LOG"
 STUB
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" LOG="$tmp/log" STATE="$tmp/state"
+export BEAMMP_READY_MESSAGE='ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY'
 mkdir "$STATE"
 cd "$tmp/repo"
 git init -q -b develop
@@ -287,6 +309,25 @@ scripts/server stop
 scripts/server start-test
 [[ -f $STATE/$unit && -f $STATE/cnr-testserver ]]
 scripts/server stop
+rm "$STATE/$unit"
+
+printf '[01/01/00 00:00:01] [INFO] %s\n' "$BEAMMP_READY_MESSAGE" > .testserver/server-run.out
+managed_stage MANAGED_BOOT=delayed timeout 5
+if ! grep -Fxq "[01/01/00 00:00:02] [INFO] $BEAMMP_READY_MESSAGE" .testserver/server-run.out; then
+  echo 'Managed staging returned before the current BeamMP launch was ready.' >&2
+  exit 1
+fi
+grep -Fxq "$(git rev-parse HEAD)" "$tmp/managed suites/COMMIT"
+rm -rf "$tmp/managed suites"
+rm "$STATE/$unit" "$STATE/$unit.poll"
+
+if managed_stage MANAGED_BOOT=exited timeout 5 > "$tmp/out" 2>&1; then
+  echo 'Managed staging accepted an exited BeamMP unit.' >&2
+  exit 1
+fi
+grep -Fq "$unit" "$tmp/out"
+grep -Fq 'server-run.out' "$tmp/out"
+[[ ! -e $tmp/managed\ suites/COMMIT ]]
 rm "$STATE/$unit"
 
 refuse_without_server_writes env FAIL_UNIT_LIST=1 scripts/server start-test
