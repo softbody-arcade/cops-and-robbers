@@ -637,7 +637,8 @@ return function(h, checkPaging)
     if (rows.length || all(".cnr-board .b-tab .b-empty").some(el => text(el) === "No rounds yet")) {
       const first = rows[0]
       return {count: rows.length, player: text(first?.querySelector(".b-text b")), time: text(first?.querySelector(".b-right")),
-        more: !!button(".cnr-board .b-tab", "Show more")}
+        more: !!button(".cnr-board .b-tab", "Show more"),
+        page: params.page && rows.map(el => ({label: text(el), player: text(el.querySelector(".b-text b")), time: text(el.querySelector(".b-right"))}))}
     }
   ]]
   local function setBoard(ctx, filter)
@@ -771,20 +772,27 @@ return function(h, checkPaging)
     end
   end)
   if checkPaging then
-    dom("runner", "click Show more", "Verify the first page is rendered and click its Show more button.", [[
-      const more = button(".cnr-board .b-tab", "Show more")
-      if (!more || all(".cnr-board .b-cols-round").length !== params.count) return
-      more.click()
-      return true
-    ]], function(ctx)
+    step("runner", "click Show more", "Capture the rendered first page and click its Show more button.", function(ctx)
       local s = ctx.state
       local rounds = s.board.rounds or {}
       s.firstPage = {}
       for i, round in ipairs(rounds) do s.firstPage[i] = round.id end
-      return {count = #rounds}
+      boardRead = readDom(s, [[
+        const more = button(".cnr-board .b-tab", "Show more")
+        const rows = all(".cnr-board .b-cols-round")
+        if (!more || rows.length !== params.count) return
+        const labels = rows.map(text)
+        more.click()
+        return labels
+      ]], {count = #rounds}, true)
+    end, function(ctx)
+      local labels = boardRead(ctx.t)
+      if not labels then return end
+      ctx.state.firstPageLabels = labels
+      return true
     end)
     check("runner", "Show more renders additional rounds", "Verify extra rows, retained first-page runs and the updated Show more button.", function(ctx)
-      boardRead = readDom(ctx.state, boardRows)
+      boardRead = readDom(ctx.state, boardRows, {page = true})
     end, function(ctx)
       local s, read = ctx.state, boardRead(ctx.t)
       local rounds = s.board.rounds or {}
@@ -792,11 +800,26 @@ return function(h, checkPaging)
       local seen = {}
       for i, round in ipairs(rounds) do
         assert(round.id and not seen[round.id], "missing or duplicate run in the expanded page")
-        assert(i > #s.firstPage or round.id == s.firstPage[i], "pagination changed the first page")
+        local row = read.page[i]
+        assert(row and row.player == round.player and row.time == formatTime(round.survivedSeconds), "rendered row differs from the expanded page")
+        assert(i > #s.firstPage or (round.id == s.firstPage[i] and row.label == s.firstPageLabels[i]),
+          "pagination changed the rendered first page")
         seen[round.id] = true
       end
       return string.format("%d to %d rendered rows; first page retained; Show more %s",
         #s.firstPage, read.count, read.more and "offers the next page" or "removed")
+    end)
+    step("runner", "restore leaderboard page size", "Reopen the seeded board and verify the first page and Show more are restored.", function(ctx)
+      local s = ctx.state
+      ctx.send("cnr_board", {action = "close"})
+      setBoard(ctx, s.board)
+      boardRead = readDom(s, boardRows)
+    end, function(ctx)
+      local s, read = ctx.state, boardRead(ctx.t)
+      local rounds = s.board.rounds or {}
+      if #rounds ~= #s.firstPage or not renderedRounds(read, s.board) or not read.more or not s.board.moreRounds then return end
+      s.firstPage = nil
+      return true
     end)
   end
   local filterRead
@@ -813,15 +836,9 @@ return function(h, checkPaging)
     return "Evolving build selected and rendered; random round absent"
   end)
   step("runner", "restore board filter", "Restore the guest's initial map, car mode and traffic filters.", function(ctx)
-    local s = ctx.state
-    if s.firstPage then
-      s.beforeBoardRestore = s.board
-      ctx.send("cnr_board", {action = "close"})
-    end
-    setBoard(ctx, s.boardOriginal)
+    setBoard(ctx, ctx.state.boardOriginal)
   end, function(ctx)
     local s, p = ctx.state, ctx.state.boardOriginal
-    if s.firstPage and (s.board == s.beforeBoardRestore or #(s.board.rounds or {}) > #s.firstPage) then return end
     if matches(s.board, {filter = p.filter, mode = p.mode, traffic = p.traffic}) then
       s.boardRestored = true
       return true
