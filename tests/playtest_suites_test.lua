@@ -313,8 +313,9 @@ do
   local function carByID(id) if id == 12 then return car end end
   local game = {call=function() end}
   local picker = {pick=function() return "covet", "vehicles/covet/DXi_M.pc" end}
-  local function setup()
+  local function setup(hasPriorVehicle)
     calls, installed, refuseRestore = {}, dispatcher, false
+    local spawned = false
     local env = setmetatable({
       extensions=dispatcherProxy,
       MPNetworkHelpers={generatePacketBuffer=function(kind, key) return kind, key end},
@@ -324,6 +325,7 @@ do
         getVehicleByGameID=function(id) if id == 12 then return entry end end,
         getServerVehicleID=function(id) if id == 12 then return "7-2" end end,
         getVehicles=function() return {["7-2"]=entry} end,
+        getOwnMap=function() return (spawned or hasPriorVehicle) and {[12]=entry} or {} end,
         isOwn=function(id) return id == 12 end,
       },
       arcade={spectate={personalCar=function() return car end}, cars={
@@ -333,7 +335,7 @@ do
       getMissionFilename=function() return "/levels/west_coast_usa/main.level.json" end,
       getPlayerVehicle=function() return car end,
       getObjectByID=carByID,
-      core_vehicles={spawnNewVehicle=function() return car end},
+      core_vehicles={spawnNewVehicle=function() spawned = true; return car end},
       settings={getValue=function() return true end},
       require=function(name)
         if name == "arcade/game" then return game end
@@ -360,6 +362,12 @@ do
         "resetWaitSeconds","stillMaxSpeedKmh"}) do settings[key] = false end
     local panel = {phase="idle", players={{}}, settings=settings}
     listeners.cnr_panelState(panel)
+    if hasPriorVehicle then
+      local ok, err = pcall(preflight.poll, ctx)
+      assert(not ok and tostring(err):find("unrelated owned vehicle", 1, true) and not spawned,
+        "observer must reject a preexisting personal car before creating its fixture")
+      return
+    end
     assert(preflight.poll(ctx))
     listeners.cnr_panelReply({id="cnr75-random", ok=true})
     local placement = assert(steps["default practice placement"])
@@ -367,11 +375,14 @@ do
     assert(not placement.poll(ctx))
     listeners.cnr_roundSetup({practice=true, role="runner", model="covet", config="vehicles/covet/DXi_M.pc"})
     panel.phase = "prep"
+    ctx.t = 1
+    assert(not placement.poll(ctx), "a confirmed setup still needs to settle before the observation ends")
     ctx.t = 4
     assert(placement.poll(ctx))
     return env, ctx, suite, steps, notes, passes
   end
 
+  setup(true)
   local env, ctx, suite, steps, notes, passes = setup()
   local denied = steps["denied frozen reset button"]
   ctx.input = function(action)

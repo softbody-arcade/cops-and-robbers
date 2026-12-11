@@ -17,7 +17,7 @@ local NAMES = {
   cleanup = "vehicle observer removed",
 }
 local CALLBACKS = {
-  onVehicleResetted = true, onBeforeVehicleReplaced = true, onVehicleSpawned = true,
+  onVehicleResetted = true, onBeforeVehicleReplaced = true, onVehicleReplaced = true, onVehicleSpawned = true,
   onVehicleDestroyed = true, onSetClusterPosRelRot = true, trackVehReset = true,
 }
 local PACKETS = {Or=true, Oc=true, Od=true}
@@ -37,6 +37,14 @@ local function owned(id)
   if not entry or entry.isDeleted or not MPVehicleGE.isOwn(id) then return end
   local key = MPVehicleGE.getServerVehicleID(id)
   if type(key) == "string" and key:match("^%d+%-%d+$") then return key end
+end
+
+local function assertOnlyOwnedFixture(fixture)
+  for id in pairs(MPVehicleGE.getOwnMap()) do
+    local vehicle = getObjectByID(tonumber(id))
+    assert(not vehicle or vehicle == fixture or vehicle:getJBeamFilename() == "unicycle",
+      "managed profile contains an unrelated owned vehicle")
+  end
 end
 
 local function target(id, key)
@@ -160,10 +168,10 @@ local function finish(ctx, id, key, extra)
   assert(id and key, "missing local vehicle ID or BeamMP key")
   record(ctx, "end", id, key)
   s.action = nil
-  ctx.pass(a.name, string.format("%s before=(%s) reset=%d spawn=%d beforeReplacement=%d destroy=%d " ..
+  ctx.pass(a.name, string.format("%s before=(%s) reset=%d spawn=%d beforeReplacement=%d replaced=%d destroy=%d " ..
     "resetPacket=%d editPacket=%d destroyPacket=%d%s", target(id, key), target(a.id, a.key),
     count(a, "onVehicleResetted", id), count(a, "onVehicleSpawned", id),
-    count(a, "onBeforeVehicleReplaced", id), count(a, "onVehicleDestroyed", id),
+    count(a, "onBeforeVehicleReplaced", id), count(a, "onVehicleReplaced", id), count(a, "onVehicleDestroyed", id),
     count(a, "Or", nil, key), count(a, "Oc", nil, key), count(a, "Od", nil, key),
     extra and " " .. extra or ""))
   return true
@@ -252,6 +260,8 @@ local function changeTuning(veh)
   local variable, old, value = setupTuning(veh)
   assert(variable and math.abs(value - old) >= 1, "stock Covet tire pressure tuning unavailable")
   assert(getPlayerVehicle(0) == veh, "tuning would target a different vehicle")
+  assert(extensions.core_vehicle_configTarget.resolveVehicleId() == veh:getID(),
+    "vehicle configurator selected a different vehicle")
   core_vehicle_partmgmt.setConfigVars({[variable]=value}, true)
   return {variable=variable, old=old, value=value}
 end
@@ -319,6 +329,7 @@ return function(h)
     })
   end
   local function roundStart(ctx)
+    assertOnlyOwnedFixture(ctx.state.fixture.veh)
     ctx.state.round = true
     ctx.state.roundSetup, ctx.state.release, ctx.state.resetAllowed = nil, false, false
     command(ctx, "test runner")
@@ -359,6 +370,7 @@ return function(h)
       "requires a fresh lobby with one host and no existing evolving build")
     assert(not s.panel.players[1].sitOut, "host must be participating")
     if not s.fixture then
+      assertOnlyOwnedFixture(nil)
       local veh = assert(core_vehicles.spawnNewVehicle("covet", {config=CONFIG, autoEnterVehicle=true}),
         "disposable stock Covet did not spawn")
       trackFixture(s, veh, nil, veh:getID())
@@ -400,6 +412,7 @@ return function(h)
       and type(d.config) == "string" and "/" .. d.config:gsub("^/+", "") == CONFIG, "wrong random practice setup")
     assert(arcade.cars.frozen(), "practice car was not frozen in preparation")
     trackFixture(s, veh, key, id)
+    if ctx.t - s.action.started < SETTLE then return end
     restore(s.picker)
     s.picker = nil
     return finish(ctx, id, key, "stock Covet DXi_M; frozen runner; placement=" .. tostring(arcade.cars.roundPlacement()))
@@ -514,8 +527,10 @@ return function(h)
   end, function(ctx)
     local veh, key, id = personal()
     local a = assert(ctx.state.action, "lobby edit skipped")
-    if not key or not tuned(veh, a.edit) or ctx.t - a.started < 18 then return end
+    if not key or not tuned(veh, a.edit) then return end
     trackFixture(ctx.state, veh, key, id)
+    a.respawnAt = a.respawnAt or ctx.t
+    if ctx.t - a.respawnAt < 18 then return end
     return finish(ctx, id, key, string.format("%s %.2f -> %.2f", a.edit.variable, a.edit.old, a.edit.value))
   end)
 
