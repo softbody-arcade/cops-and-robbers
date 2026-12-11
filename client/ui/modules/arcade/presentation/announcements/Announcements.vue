@@ -1,21 +1,21 @@
 <template>
   <div v-if="view?.kind === 'center'" class="hud-center-block">
     <template v-if="view.variant === 'countdown'">
-      <div class="kick"><TextSpans :spans="view.label" /></div>
-      <div class="number cnr-mono" :class="toneClass"><TextSpans :spans="view.value" /></div>
+      <div v-if="view.label?.length" class="kick"><TextSpans :spans="view.label" /></div>
+      <div v-if="view.value?.length" class="number cnr-mono" :class="toneClass"><TextSpans :spans="view.value" /></div>
     </template>
     <template v-else>
-      <div v-if="view.label" class="kick"><TextSpans :spans="view.label" /></div>
-      <div class="cnr-hud-title" :class="[toneClass, { applying: view.variant === 'working' }]">
+      <div v-if="view.label?.length" class="kick"><TextSpans :spans="view.label" /></div>
+      <div v-if="view.title?.length" class="cnr-hud-title" :class="[toneClass, { applying: view.variant === 'working' }]">
         <TextSpans :spans="view.title" />
       </div>
-      <div v-if="view.subtitle" class="runner-line"><TextSpans :spans="view.subtitle" strong-class="runner-name" /></div>
+      <div v-if="view.subtitle?.length" class="runner-line"><TextSpans :spans="view.subtitle" strong-class="runner-name" /></div>
     </template>
   </div>
   <div v-else-if="view?.kind === 'result'" class="hud-result">
     <div class="cnr-hud-title" :class="toneClass">{{ view.title }}</div>
-    <div v-if="view.summary" class="summary"><TextSpans :spans="view.summary" /></div>
-    <div v-if="view.rows.length" class="rows">
+    <div v-if="view.summary?.length" class="summary"><TextSpans :spans="view.summary" /></div>
+    <div v-if="view.rows?.length" class="rows">
       <div v-for="row in view.rows" :key="row.id" class="row" :class="{ me: row.highlighted }">
         <span class="player">{{ row.label }}</span>
         <span class="cnr-mono">{{ row.value }}</span>

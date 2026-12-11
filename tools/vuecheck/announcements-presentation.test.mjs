@@ -104,6 +104,18 @@ test("shared Announcements renders supplied countdown and result views", async (
     assert.equal(textOf(withClass(root, "number")[0]), "8")
     assert.equal(withClass(root, "arcade-tone-warning").length, 1)
 
+    view.value = { kind: "center", variant: "countdown" }
+    await Vue.nextTick()
+    assert.equal(withClass(root, "kick").length, 0)
+    assert.equal(withClass(root, "number").length, 0)
+
+    view.value = { kind: "center", variant: "working", title: [{ text: "Working" }] }
+    await Vue.nextTick()
+    assert.equal(textOf(withClass(root, "applying")[0]), "Working")
+    view.value = { kind: "center", variant: "working" }
+    await Vue.nextTick()
+    assert.equal(withClass(root, "applying").length, 0)
+
     view.value = {
       kind: "result", title: "New record", tone: "success",
       summary: [{ text: "Race", style: "strong", tone: "primary" }, { text: " complete", style: "muted" }],
@@ -125,6 +137,12 @@ test("shared Announcements renders supplied countdown and result views", async (
     assert.deepEqual(withClass(root, "player").map(textOf), ["Fern", "Cedar", "Willow", "Ash"])
     assert.equal(textOf(withClass(root, "me")[0]), "Ash0:45")
     assert.equal(textOf(withClass(root, "next")[0]), "RACE RESTART 0:10")
+
+    view.value = { kind: "result", title: "Complete" }
+    await Vue.nextTick()
+    assert.equal(textOf(root), "Complete")
+    assert.equal(withClass(root, "rows").length, 0)
+    assert.equal(withClass(root, "next").length, 0)
 
     view.value = null
     await Vue.nextTick()
