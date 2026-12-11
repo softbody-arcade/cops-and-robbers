@@ -13,6 +13,31 @@ unit_state() {
     return 1
   }
 }
+wait_managed_ready() {
+  local unit=$1 log=$2 wait_seconds=60
+  local state status remaining deadline=$((SECONDS + wait_seconds))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    status=0
+    state=$(timeout --foreground "$remaining" systemctl --user show --property=SubState --value -- "$unit") || status=$?
+    if ((status == 124 || SECONDS >= deadline)); then
+      break
+    fi
+    if ((status != 0)); then
+      echo "Cannot check systemd state of $unit. See $log." >&2
+      return 1
+    fi
+    if [[ $state != running ]]; then
+      echo "Managed server $unit is $state before BeamMP finished starting. See $log." >&2
+      return 1
+    fi
+    if grep -Eq '^\[[^]]+\] \[INFO\] ALL SYSTEMS STARTED SUCCESSFULLY, EVERYTHING IS OKAY$' "$log" && ((SECONDS < deadline)); then
+      return 0
+    fi
+    sleep .2
+  done
+  echo "Managed server $unit did not finish starting within $wait_seconds seconds. See $log." >&2
+  return 1
+}
 check_managed_directories() {
   local units candidate properties key value state working directory
   units=$(systemctl --user list-units --type=service --state=active,activating,reloading,deactivating \
@@ -210,9 +235,12 @@ case ${1:-} in
     fi
     [[ -p $dir/console.in ]] || { rm -f "$dir/console.in"; mkfifo "$dir/console.in"; }
     if $managed; then
+      log=$dir/server-run.out
+      : > "$log"
       systemd-run --user "--unit=$unit" --remain-after-exit --description="Arcade playtest server $PLAYTEST_SERVER_OWNER" \
         -p "BindsTo=$PLAYTEST_SERVER_BIND_TO" -p "After=$PLAYTEST_SERVER_BIND_TO" "--working-directory=$dir" \
         /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -c 'exec ./BeamMP-Server <> console.in > server-run.out 2>&1'
+      wait_managed_ready "$unit" "$log"
     else
       systemd-run --user "--unit=$unit" --collect "--working-directory=$dir" bash -c 'tail -f console.in | ./BeamMP-Server > server-run.out 2>&1'
     fi
