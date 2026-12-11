@@ -195,15 +195,20 @@ return function(h)
         }
       ]])
     end, function(ctx)
-      openApp(ctx.state, "hud")
-      openApp(ctx.state, "announce")
+      local s = ctx.state
+      if ctx.t >= (s.nextHello or 0) then
+        arcade.ui({action = "hello"})
+        s.nextHello = ctx.t + 2
+      end
       local reading = lobbyReading(ctx.t)
-      if not reading then return end
-      if reading.ready then return "heading and lobby actions visible" end
-      local sample = ("HUD shown=%s heading=%s actions=%s"):format(tostring(reading.shown), tostring(reading.heading),
-        table.concat(reading.actions or {}, ", "))
-      if sample ~= ctx.state.hudSample then
-        ctx.state.hudSample = sample
+      if reading and reading.ready then return "heading and lobby actions visible" end
+      local placement = ("placed=%s hud=%s announce=%s"):format(
+        tostring(arcade.apps.placed()), tostring(arcade.apps.isOpen("hud")), tostring(arcade.apps.isOpen("announce")))
+      local sample = reading and ("%s shown=%s heading=%s actions=%s"):format(
+        placement, tostring(reading.shown), tostring(reading.heading), table.concat(reading.actions or {}, ", "))
+        or placement .. " waiting for browser readback"
+      if sample ~= s.hudSample then
+        s.hudSample = sample
         ctx.note(sample)
       end
     end, 90)
