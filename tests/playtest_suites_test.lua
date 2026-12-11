@@ -506,11 +506,12 @@ do
   assert(positions["Announcements runner briefing"] < positions["GO from host panel"])
   assert(positions["runner applied change clears"] < positions["GO from host panel"])
   assert(positions["you result rows and countdown"] < positions["cancel next round"])
-  for _, name in ipairs({"restart guest for first join", "restart guest after closing help"}) do
-    local step = byName[name]
-    assert(step.role == "you" and step.kind == "rejoin" and step.target == "runner")
-    assert(byName[step.opts.resumeAt].role == "runner" and positions[step.opts.resumeAt] > positions[name])
-  end
+  local name = "restart guest after closing help"
+  local step = byName[name]
+  assert(positions["Help opens on first join"] < positions["Close first-join help"])
+  assert(positions["Close first-join help"] < positions["start real evolving round"])
+  assert(step.role == "you" and step.kind == "rejoin" and step.target == "runner")
+  assert(byName[step.opts.resumeAt].role == "runner" and positions[step.opts.resumeAt] > positions[name])
   local edit = byName["change the right mirror"]
   local signals = {}
   local ctx = {role = "runner", state = {}, signaled = function(role, name) return signals[role .. "/" .. name] end}

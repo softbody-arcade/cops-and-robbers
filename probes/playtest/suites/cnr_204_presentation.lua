@@ -222,11 +222,19 @@ return function(h)
     if clientRole == "you" then
       look("you", "HUD lobby", "Compare the lobby heading, online count, action order, placement and contrast.")
     else
-      dom("runner", "guest closes any initial help", "Keep the guest's role briefing unobstructed.", [[
+      dom("runner", "Help opens on first join", "Verify the fresh managed profile shows Help, the HUD and Announcements.", [[
+        if (matchesText(first(".how-to-play .cnr-card-title"), "How to play") && first(".how-to-play .tab-item")) return true
+      ]], function() return arcade.apps.placed() and arcade.apps.isOpen("hud") and arcade.apps.isOpen("announce") end, nil, 120)
+      look("runner", "How to play first join", "Compare the initially placed Help app and its visible Basics tab.")
+      dom("runner", "Close first-join help", "Click the normal close action and confirm it marks help as seen.", [[
         if (!first(".how-to-play")) return true
         first(".how-to-play .cnr-card-close")?.click()
       ]])
-      step("runner", "guest ready", "Tell the host the guest's lobby is rendered.", function(ctx) ctx.signal("guest-ready") end)
+      step("runner", "guest ready", "Require the Help close to persist before the chase.", nil, function(ctx)
+        if not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
+        ctx.signal("guest-ready")
+        return true
+      end)
     end
   end
 
@@ -662,40 +670,15 @@ return function(h)
   ]], function() return arcade.apps.placed() end, nil, 90)
   look("you", "HUD after UI reload", "Compare the saved HUD placement after the UI remount.")
 
-  step("runner", "save first-join help flag", "Save the guest profile's help flag before recreating the first join.", function(ctx)
-    local s = ctx.state
-    ctx.store.set("presentation-help-original", s.helpFile)
-    if FS:fileExists(HELP_FILE) then FS:removeFile(HELP_FILE) end
-    assert(not FS:fileExists(HELP_FILE), "could not clear the disposable guest's help flag")
-    s.helpFile = nil
-    ctx.signal("first-join-ready")
+  step("runner", "guest ready to rejoin", "Keep the observed Help marker until the managed guest returns.", function(ctx)
+    assert(arcade.apps.helpSeen(), "first-join Help close did not persist")
+    ctx.state.helpFile, ctx.state.helpOpen = nil, nil
+    ctx.signal("guest-rejoin-ready")
   end)
-  waitFor("you", "wait for guest help setup", "runner", "first-join-ready", 180)
-  add("you", h.request("restart guest for first join", "rejoin", "runner", {resumeAt = "first join listeners"}, 480))
-  waitFor("runner", "guest waits for first restart", "you", "first-help-closed", 490)
-  step("runner", "first join listeners", "Connect the readback bridge in the restarted guest's process.", function(ctx)
-    ctx.state.restoreHelp = true
-    listenDom(ctx.state)
-  end)
-  dom("runner", "Help opens on first join", "Verify initial placement of HUD and Announcements and rendered first-join How to play.", [[
-    if (matchesText(first(".how-to-play .cnr-card-title"), "How to play") && first(".how-to-play .tab-item")) return true
-  ]], function() return arcade.apps.placed() and arcade.apps.isOpen("hud") and arcade.apps.isOpen("announce") end, nil, 120)
-  look("runner", "How to play first join", "Compare the initially placed Help app and its visible Basics tab.")
-  dom("runner", "Close first-join help", "Click the normal close action and confirm it marks help as seen.", [[
-    if (!first(".how-to-play")) return true
-    first(".how-to-play .cnr-card-close")?.click()
-  ]])
-  step("runner", "guest saved help close", "Wait for the original first-join check's persisted close condition.", nil, function(ctx)
-    if not arcade.apps.helpSeen() or arcade.apps.isOpen("howto") then return end
-    ctx.state.restoreHelp = nil
-    ctx.signal("first-help-closed")
-    return true
-  end)
-  waitFor("you", "wait for persisted help close", "runner", "first-help-closed", 150)
-  add("you", h.request("restart guest after closing help", "rejoin", "runner", {resumeAt = "second join listeners"}, 480))
-  waitFor("runner", "guest waits for second restart", "you", "second-help-observed", 490)
-  step("runner", "second join listeners", "Read the lobby after the second managed restart.", function(ctx)
-    ctx.state.restoreHelp = true
+  waitFor("you", "wait for guest readiness to rejoin", "runner", "guest-rejoin-ready", 180)
+  add("you", h.request("restart guest after closing help", "rejoin", "runner", {resumeAt = "guest rejoin listeners"}, 480))
+  waitFor("runner", "guest waits for restart", "you", "second-help-observed", 490)
+  step("runner", "guest rejoin listeners", "Read the lobby after the managed restart.", function(ctx)
     listenDom(ctx.state)
   end)
   dom("runner", "Help stays closed after rejoin", "Verify the real lobby and that How to play does not reopen after closing it.", [[
@@ -746,9 +729,8 @@ return function(h)
       require("copsAndRobbers/hudfeed").help(false)
       arcade.apps.close("howto")
     end
-    if s.helpFile ~= nil or s.restoreHelp then
+    if s.helpFile ~= nil then
       local original = s.helpFile
-      if s.restoreHelp then original = ctx.store.get("presentation-help-original") end
       if type(original) == "string" then
         writeFile(HELP_FILE, original)
         assert(readFile(HELP_FILE) == original, "could not restore the guest help flag")
