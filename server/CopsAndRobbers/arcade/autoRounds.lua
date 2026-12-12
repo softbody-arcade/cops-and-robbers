@@ -9,7 +9,9 @@ function autoRounds.new()
   end
 
   function a:cancel()
+    local previous = nextAt
     nextAt = nil
+    return previous
   end
 
   function a:pending()

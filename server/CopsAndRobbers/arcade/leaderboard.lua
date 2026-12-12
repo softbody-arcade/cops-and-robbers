@@ -21,11 +21,12 @@ function M.new(opts)
   local log, roster, send = opts.log, opts.roster, opts.send
   local subs = roster:perPlayer("boardSubs", "early")
   local doc, locked = M.document(), "the leaderboard has not been loaded"
-  local hooks
+  local hooks, dispatch
   local service = {}
 
-  function service:attach(game)
+  function service:attach(game, protectedDispatch)
     hooks = game and type(game.boardSubscription) == "function" and type(game.boardView) == "function" and game or nil
+    dispatch = hooks and protectedDispatch or nil
   end
 
   function service:load()
@@ -59,20 +60,39 @@ function M.new(opts)
     doc = M.document(decoded)
   end
 
-  function service:add(run)
+  function service:append(run)
     M.append(doc, run)
+  end
+
+  function service:persist()
     if locked then return log("leaderboard not saved: " .. locked) end
-    local ok, err = store.writeJson(path, doc)
-    if not ok then log("could not save leaderboard.json: " .. err) end
+    local called, ok, err = pcall(store.writeJson, path, doc)
+    if not called or not ok then log("could not save leaderboard.json: " .. tostring(called and err or ok)) end
+  end
+
+  function service:add(run)
+    self:append(run)
+    self:persist()
   end
 
   function service:document()
     return doc
   end
 
-  local function sendBoard(pid)
+  local function boardState(pid)
+    if dispatch then return dispatch("boardView", subs[pid], roster:key(pid), doc) end
     local ok, state = pcall(hooks.boardView, hooks, subs[pid], roster:key(pid), doc)
-    if ok then send(pid, "cnr_boardState", state) else log("board update failed: " .. tostring(state)) end
+    if ok then return state end
+    log("board update failed: " .. tostring(state))
+  end
+
+  function service:snapshot(pid)
+    if hooks and subs[pid] then return boardState(pid) end
+  end
+
+  local function sendBoard(pid)
+    local state = boardState(pid)
+    if state then send(pid, "cnr_boardState", state) end
   end
 
   function service:push()
@@ -80,14 +100,16 @@ function M.new(opts)
     for pid in pairs(subs) do sendBoard(pid) end
   end
 
-  function service:onBoard(pid, data)
-    if not hooks then return end
-    local ok, msg = pcall(Util.JsonDecode, data)
-    if not ok or type(msg) ~= "table" then return end
+  function service:onBoard(pid, msg)
+    if type(msg) ~= "table" then return end
     if msg.action == "close" then
       subs[pid] = nil
-    elseif msg.action == "open" or msg.action == "filter" or (msg.action == "more" and subs[pid]) then
-      subs[pid] = hooks:boardSubscription(subs[pid], msg)
+    elseif hooks and (msg.action == "open" or msg.action == "filter" or (msg.action == "more" and subs[pid])) then
+      if dispatch then
+        subs[pid] = dispatch("boardSubscription", subs[pid], msg)
+      else
+        subs[pid] = hooks:boardSubscription(subs[pid], msg)
+      end
       if subs[pid] ~= nil then sendBoard(pid) end
     end
   end

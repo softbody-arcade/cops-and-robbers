@@ -41,7 +41,7 @@ local chaseStart
 local infoParts
 local lastSighting
 local livePlace
-local pendingAISetup, drivingPractice
+local pendingAISetup, drivingPractice, aiRegistration, confirmedAI
 local rebuildId, pendingRebuild
 local runnerId
 local runnerName
@@ -61,7 +61,8 @@ local sirensAllowed = true
 local heliOn = false
 local routeDrawn = false
 
-local owner
+local owner, panelScope, boardScope, boardClosed
+local endRound
 
 local function manager()
   if owner == rawget(_G, "arcade") then return owner end
@@ -117,14 +118,14 @@ local function spectateService()
   return m and m.spectate
 end
 
-local function placeVehicle(model, config, pos, rot, color, initialGrid, personal)
+local function placeVehicle(model, config, pos, rot, color, initialGrid, personal, scope)
   groundSight.replaced(role)
   local cars = carsService()
   if not cars then return end
   local opt = vehicles.options(config, color)
   local previousId = personal and personal:getID() or cars.roundCar()
   pendingRebuild = rebuildId
-  if not cars.placeRound(model, opt, pos, rot, initialGrid, personal, { practice = drivingPractice }) then
+  if not cars.placeRound(model, opt, pos, rot, initialGrid, personal, { practice = drivingPractice, scope = scope }) then
     cars.retire(previousId, drivingPractice)
     pendingRebuild = nil
     hudfeed.event("Could not spawn your round car", clock, "warn")
@@ -148,7 +149,7 @@ local function watchCenter()
   return at, forward and vec3(forward.x, forward.y, 0) or nil
 end
 
-local function onPlanStart(data)
+local function onPlanStart(data, scope)
   local d = jsonDecode(data) or {}
   local spectate = spectateService()
   local pos, dir
@@ -162,13 +163,14 @@ local function onPlanStart(data)
     end
   end
   local slots = startGrid.plan(d, pos, dir)
-  sendServer("cnr_startGrid", { id = d.id, slots = slots })
+  owner.net.reply("cnr_startGrid", { id = d.id, slots = slots }, scope)
 end
 
-local function onSetupAI(data)
+local function onSetupAI(data, scope)
+  if not owner.net.pending(scope, "ai") then return end
   local cars = carsService()
   if active and not (cars and cars.cleanupPending()) then
-    pendingAISetup = data
+    pendingAISetup = { data = data, scope = scope }
     return
   end
   local d = jsonDecode(data) or {}
@@ -188,6 +190,7 @@ local function onSetupAI(data)
   if locks then locks.lockSpawns(watchingAI) end
   hidingBuiltAt = -math.huge
   if not ok then error(err, 0) end
+  aiRegistration = scope
   if watchingAI or (active and drivingPractice) then
     sightMax = tonumber(d.sightMaxMeters) or sightMax
     groundSight.configure(sightMax, active and role == "cop", d.ai)
@@ -196,14 +199,14 @@ local function onSetupAI(data)
   if statusActive then ai.releaseCops(localRunnerId()) end
 end
 
-local function onPickVehicle(data)
+local function onPickVehicle(data, scope)
   local d = jsonDecode(data) or {}
   local model, config = vehicles.pick(d.includeMods, d.excludedModels)
   if not model then
     hudfeed.event("No vehicles available to pick", clock, "warn")
     return
   end
-  sendServer("cnr_vehiclePicked", { model = model, config = config })
+  owner.net.reply("cnr_vehiclePicked", { model = model, config = config }, scope)
 end
 
 local function setupPosition(d)
@@ -301,8 +304,15 @@ local function applySetupSky(p, phase)
   if running then conditions.startClock(p and p.clockSeconds or 0) end
 end
 
-local function onRoundSetup(data)
+local function onRoundSetup(data, scope, view)
   local d = jsonDecode(data) or {}
+  if view and view.round then
+    local current = view.round
+    d.phase, d.heli, d.sky = current.phase, current.heli, current.sky
+    d.countdownRemaining, d.headStartRemaining, d.chaseElapsed =
+      current.countdownRemaining, current.headStartRemaining, current.chaseElapsed
+    d.runnerShown = current.runnerShown
+  end
   local spectate = spectateService()
   spectating, pendingAISetup = false, nil
   if spectate then spectate.stopBystander() end
@@ -343,13 +353,13 @@ local function onRoundSetup(data)
   end
   checkBinding(true)
 
-  if d.practice then ai.remove() end
+  if d.practice then ai.remove() aiRegistration = nil end
   local personal = roundVehicle() or (spectate and spectate.personalCar())
   local seated = getPlayerVehicle(0)
   if not personal and seated and seated:getJBeamFilename() == "unicycle" then personal = ownVehicle() end
   enterCar(personal)
   local pos, rot = setupPosition(d)
-  placeVehicle(d.model, roundConfig, pos, rot, d.color, d.startPose ~= nil, personal)
+  placeVehicle(d.model, roundConfig, pos, rot, d.color, d.startPose ~= nil, personal, scope)
 
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
@@ -383,7 +393,7 @@ end
 
 local function onSpectate(data)
   local d = jsonDecode(data) or {}
-  if active then return end
+  if active then endRound() end
   local spectate = spectateService()
   if spectating then
     if spectate then spectate.leaveWatched(ai.nameOf) end
@@ -457,7 +467,7 @@ local function onRunnerGo(data)
   end
 end
 
-local function onPaint(data)
+local function onPaint(data, scope)
   local d = jsonDecode(data) or {}
   local veh = enterCar(roundVehicle())
   if not veh or not roundModel then return end
@@ -467,7 +477,7 @@ local function onPaint(data)
     local now = vehicles.currentSetup()
     if now then config = { format = 2, model = roundModel, parts = now.parts, vars = now.vars } end
   end
-  placeVehicle(roundModel, config, veh:getPosition(), game.uprightRotation(veh), d.color, false, veh)
+  placeVehicle(roundModel, config, veh:getPosition(), game.uprightRotation(veh), d.color, false, veh, scope)
 end
 
 local function labelledChanges(setup)
@@ -513,14 +523,14 @@ local function updateBuild()
   end
 end
 
-local function onRequestSetup()
+local function onRequestSetup(_, scope)
   local setup = vehicles.currentSetup()
   if not setup then return end
   if buildBaseline then lastChanges = labelledChanges(setup) end
-  sendServer("cnr_setup", { model = setup.model, parts = setup.parts, vars = setup.vars, changes = lastChanges })
+  owner.net.reply("cnr_setup", { model = setup.model, parts = setup.parts, vars = setup.vars, changes = lastChanges }, scope)
 end
 
-local function onRebuild(data)
+local function onRebuild(data, scope)
   local d = jsonDecode(data) or {}
   if not active or type(d.config) ~= "table" then return end
   rebuildId = tonumber(d.rebuild)
@@ -533,8 +543,9 @@ local function onRebuild(data)
   hudfeed.applying(true)
   roundConfig = role == "cop" and vehicles.copConfig(roundModel, d.config) or d.config
   local veh = enterCar(roundVehicle())
-  placeVehicle(roundModel, roundConfig, veh and veh:getPosition(), veh and game.uprightRotation(veh), roundColor, false, veh)
+  placeVehicle(roundModel, roundConfig, veh and veh:getPosition(), veh and game.uprightRotation(veh), roundColor, false, veh, scope)
   ai.rebuild(roundModel, d.config)
+  if aiRegistration then aiRegistration = scope end
   hidingBuiltAt = -math.huge
   local missing = {}
   for _, part in pairs(type(d.config.parts) == "table" and d.config.parts or {}) do
@@ -615,14 +626,24 @@ local function onSpotted(data)
   infoParts = runnerInfo()
 end
 
+local function onVersion(version)
+  local outdated = version and version ~= CLIENT_VERSION
+  hudfeed.warning("version", outdated and string.format("Your copy is %s, the server runs %s: rejoin to update", CLIENT_VERSION, version) or nil)
+end
+
+local function onVersionDiagnostic(version)
+  onVersion(version)
+  hudfeed.connect(true)
+end
+
 local function onMode(data)
   local d = jsonDecode(data) or {}
   if d.startGrid then sendServer("cnr_startGridReady", {}) end
   hudfeed.sitOut(false)
+  boardScope = nil
   guihooks.trigger("CnRPanel", {})
   guihooks.trigger("CnRBoard", {})
-  local outdated = d.version and d.version ~= CLIENT_VERSION
-  hudfeed.warning("version", outdated and string.format("Your copy is %s, the server runs %s: rejoin to update", CLIENT_VERSION, d.version) or nil)
+  onVersion(d.version)
   hudfeed.connect(true)
   local m = manager()
   local apps = m and m.apps
@@ -670,12 +691,12 @@ local function onState(data)
   hudfeed.catchSample(clock, p)
 end
 
-local function endRound(leaving, managerWillCleanUp)
+endRound = function(leaving, managerWillCleanUp)
   local wasActive, wasRole, wasSpectating = active, role, spectating
   local cars = carsService()
   active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
   local spectate = spectateService()
-  pendingAISetup = nil
+  pendingAISetup, aiRegistration, confirmedAI = nil, nil, nil
   if cars then cars.cancelCleanup() end
   evolving, rebuildId, pendingRebuild = false, nil, nil
   buildBaselineAt, buildBaseline, lastChangeKey, lastChanges, lastChangeCheck = nil, nil, "", {}, 0
@@ -764,7 +785,7 @@ local function trafficLabel(n, runnerOnly)
   return string.format("Traffic: %d %s", n, runnerOnly == true and "for the runner" or "per player")
 end
 
-local function onBoardState(data)
+local function onBoardState(data, scope)
   local d = jsonDecode(data) or {}
   local function addCar(row)
     if type(row) == "table" and row.model then row.car = game.carName(row.model) end
@@ -789,10 +810,11 @@ local function onBoardState(data)
     if type(row) == "table" then name(row.map) end
   end
   d.mapNames = names
-  guihooks.trigger("CnRBoard", d)
+  boardScope = scope
+  owner.net.view("CnRBoard", d, scope)
 end
 
-local function onPanelState(data)
+local function onPanelState(data, scope)
   local d = jsonDecode(data) or {}
   if type(d.map) == "string" and d.map ~= "" then d.mapName = game.mapTitle(d.map) end
   if type(d.car) == "string" and d.car ~= "" then d.carName = game.carName(d.car) end
@@ -805,7 +827,8 @@ local function onPanelState(data)
     end
     d.excludedNames = names
   end
-  guihooks.trigger("CnRPanel", d)
+  panelScope = scope
+  owner.net.view("CnRPanel", d, scope)
 end
 
 local function onStationList(data)
@@ -830,7 +853,7 @@ local function onAutoNext()
   hudfeed.cancelNext()
 end
 
-local function onRequestStations(data)
+local function onRequestStations(data, scope)
   local request = jsonDecode(data or "{}")
   local requestId = type(request) == "table" and request.requestId or nil
   if not freeroam_facilities then extensions.load("freeroam_facilities") end
@@ -844,7 +867,7 @@ local function onRequestStations(data)
       end
     end
   end
-  sendServer("cnr_stations", { map = getCurrentLevelIdentifier(), stations = stations, requestId = requestId })
+  owner.net.reply("cnr_stations", { map = getCurrentLevelIdentifier(), stations = stations, requestId = requestId }, scope)
 end
 
 local function updatePendingPlacement(cars)
@@ -859,9 +882,9 @@ local function updatePendingPlacement(cars)
       if pendingAISetup then
         local setup = pendingAISetup
         pendingAISetup = nil
-        onSetupAI(setup)
+        onSetupAI(setup.data, setup.scope)
       end
-      sendServer("cnr_myVehicle", { vid = event.vid, rebuild = placedRebuild })
+      owner.net.reply("cnr_myVehicle", { vid = event.vid, rebuild = placedRebuild }, event.scope)
     elseif event.kind == "missing" then
       pendingRebuild = nil
       hudfeed.event("Your round car disappeared before placement", clock, "warn")
@@ -1048,8 +1071,12 @@ local function onUpdate(dtReal, dtSim)
   if cars then cars.cleanupStep(drivingPractice) end
   updateResetLock()
   if cars then cars.ownCarStep() end
-  local report = ai.tick(clock)
-  if #report > 0 then sendServer("cnr_aiVehicles", { ai = report }) end
+  local aiScope = aiRegistration and owner.net.registration("cnr_aiVehicles", aiRegistration)
+  local report = ai.tick(clock, aiScope and confirmedAI)
+  if aiScope then
+    confirmedAI = nil
+    if #report > 0 then owner.net.report("cnr_aiVehicles", { ai = report }, aiScope) end
+  end
   if traffic then traffic.step() end
   updateLightsAndPatch()
   if m then
@@ -1124,15 +1151,16 @@ local function protectedCleanup(fn, ...)
   end
 end
 
-local function leaveServer(managerWillCleanUp)
-  protectedCleanup(endRound, true, managerWillCleanUp)
+local function clearServerSession(leaving, managerWillCleanUp)
+  protectedCleanup(endRound, leaving, managerWillCleanUp)
   protectedCleanup(groundSight.leaveMission)
   sirensAllowed, heliOn = true, false
   protectedCleanup(hudfeed.clearResult)
-  protectedCleanup(hudfeed.leave)
+  protectedCleanup(hudfeed.leave, not leaving)
+  panelScope, boardScope, boardClosed = nil, nil, nil
   protectedCleanup(hudfeed.connect, false)
   local m = manager()
-  if m and m.apps then protectedCleanup(m.apps.leave) end
+  if leaving and m and m.apps then protectedCleanup(m.apps.leave) end
   protectedCleanup(guihooks.trigger, "CnRPanel", {})
   protectedCleanup(guihooks.trigger, "CnRBoard", {})
 end
@@ -1140,25 +1168,42 @@ end
 local function missionEnd()
   local m = manager()
   if m then protectedCleanup(m.conditions.drop) end
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
   protectedCleanup(places.reset)
 end
 
 local function serverLeave()
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
+end
+
+local function serverRestart()
+  protectedCleanup(clearServerSession, false)
 end
 
 local function leaveAfterFailure()
-  protectedCleanup(leaveServer, true)
+  protectedCleanup(clearServerSession, true, true)
 end
 
 local registeredEvents = {}
 local unloaded = false
 
-local function registerEvent(name, handler)
-  AddEventHandler(name, function(...)
-    if manager() then return handler(...) end
-  end, "copsAndRobbers")
+local operationEvents = {
+  cnr_pickVehicle = { kind = "pick", reply = "cnr_vehiclePicked", expiresOnPhase = true },
+  cnr_planStart = { kind = "grid", reply = "cnr_startGrid", expiresOnPhase = true },
+  cnr_requestSetup = { kind = "setup", reply = "cnr_setup", expiresOnPhase = true },
+  cnr_roundSetup = { kind = "car", reply = "cnr_myVehicle", cancelPhase = "picking" },
+  cnr_paint = { kind = "car", reply = "cnr_myVehicle", cancelPhase = "picking" },
+  cnr_rebuild = { kind = "car", reply = "cnr_myVehicle", expiresOnPhase = true, replaces = "ai" },
+  cnr_requestStations = { kind = "stations", reply = "cnr_stations" },
+  cnr_setupAI = { kind = "ai", reply = "cnr_aiVehicles", continuous = true },
+}
+
+local function registerEvent(name, handler, updatesHud)
+  owner.net.on(name, function(data, scope, view)
+    if not manager() then return end
+    if updatesHud then hudfeed.scope(view and owner.net.scope() or scope) end
+    return handler(data, scope, view)
+  end, "copsAndRobbers", operationEvents[name])
   registeredEvents[#registeredEvents + 1] = name
 end
 
@@ -1168,10 +1213,10 @@ end
 
 local function ui(msg, changed)
   local action = msg.action
-  if action == "apply" then return M.applyChange() end
-  if action == "color" then return sendServer("cnr_color", { hex = type(msg.hex) == "string" and msg.hex or nil }) end
+  if action == "apply" then return M.applyChange(msg._cnr or hudfeed.viewScope()) end
+  if action == "color" then return sendServer("cnr_color", { hex = type(msg.hex) == "string" and msg.hex or nil }, msg._cnr or hudfeed.viewScope() or false) end
   if action == "sitOut" then
-    if type(msg.on) == "boolean" then sendServer("cnr_sitOut", { on = msg.on }) end
+    if type(msg.on) == "boolean" then sendServer("cnr_sitOut", { on = msg.on }, msg._cnr or hudfeed.viewScope() or false) end
     return
   end
   if action == "setting" then
@@ -1204,6 +1249,130 @@ local function onRoundCars(previous)
   hidingBuiltAt = -math.huge
 end
 
+local function applyRules(r)
+  hudfeed.rules(r)
+  sirensAllowed = not (type(r) == "table" and r.sirensAllowed == false)
+  heliOn = type(r) == "table" and r.helicopter == true
+end
+
+local function onQueued(data)
+  local d = jsonDecode(data) or {}
+  local mine = role == "runner" and evolving and (buildBaseline ~= nil or buildBaselineAt ~= nil)
+  local changes = {}
+  for i, c in ipairs(type(d.changes) == "table" and d.changes or {}) do
+    local missing
+    for _, id in ipairs(type(c.parts) == "table" and c.parts or {}) do
+      if not vehicles.hasPart(roundModel, id) then missing = true end
+    end
+    changes[i] = { label = c.label, from = c.from, to = c.to, extra = c.extra, missing = missing }
+  end
+  hudfeed.queued(d.runner, changes, mine)
+end
+
+local function restoreRoundView(view)
+  local round, phase = view.round, view.round.phase
+  if view.role == "spectator" and not spectating then
+    if active then endRound() end
+    return onSpectate(jsonEncode(round))
+  elseif view.role ~= "spectator" and not active then
+    if spectating then endRound() end
+    active, role = true, view.role
+    drivingPractice = round.practice == true
+    sightMax = tonumber(round.sightMaxMeters) or 0
+    groundSight.configure(sightMax, role == "cop")
+    local m = manager()
+    if m then m.lights.startRound() end
+  end
+
+  runnerOut = phase == "headstart" or phase == "running"
+  runnerShown = round.runnerShown ~= false
+  runnerId, runnerName = round.runnerId, runnerNameOf(round)
+  if round.sky then applySetupSky(round.sky, phase) end
+  setHeli(round.heli)
+  timerEnd = nil
+  hudfeed.headStart(nil)
+  if phase == "countdown" then
+    startTimer(round.countdownRemaining, "Runner starts in")
+  elseif phase == "headstart" and role == "runner" then
+    hudfeed.headStart(clock + (round.headStartRemaining or 0))
+  elseif phase == "headstart" then
+    startTimer(round.headStartRemaining, "Cops released in")
+  elseif phase == "running" then
+    if not statusActive then startStatus() end
+    chaseStart = clock - (round.chaseElapsed or 0)
+  end
+  if not active then return end
+
+  evolving, rebuildId = round.evolving == true, tonumber(round.rebuild)
+  roundModel = round.model
+  roundConfig = role == "cop" and vehicles.copConfig(round.model, round.config) or round.config
+  -- Picking carries a round view only when a reroll still has a placed car.
+  local preparing = phase == "picking" or phase == "prep" or phase == "applying" or phase == "ready"
+  local mayChange = phase == "prep" and evolving and role == "runner"
+  local locks = locksService()
+  if locks then
+    locks.lock(true, drivingPractice)
+    locks.setPartsMenu(mayChange)
+    locks.setLightbarKeys(role == "runner")
+    locks.lockEditing(mayChange and "paint" or "all")
+  end
+  hudfeed.prep(preparing and role, game.carName(round.model), mayChange and "change" or "go",
+    runnerName, conditions.prepLabel(round.sky))
+  hudfeed.applying(phase == "applying")
+  if round.queued then onQueued(jsonEncode(round.queued)) else hudfeed.queued(nil) end
+  penaltyActive = (round.penaltyRemaining or 0) > 0
+  setFreeze(penaltyActive or preparing or phase == "countdown" or (phase == "headstart" and role == "cop"))
+  if penaltyActive then startTimer(round.penaltyRemaining, "Crash penalty") end
+  if round.status then onState(jsonEncode(round.status)) end
+end
+
+local function applyLobby(lobby)
+  if type(lobby) == "table" and lobby.recovering == true then
+    local spectate = spectateService()
+    if active or spectating or (spectate and spectate.bystanderParking()) then endRound() end
+    hudfeed.cancelNext()
+  end
+  hudfeed.lobby(lobby)
+end
+
+local function applySnapshot(view, scope, announce)
+  hudfeed.scope(scope)
+  local wasRound = active or spectating
+  if view.version then
+    onVersion(view.version)
+    hudfeed.connect(true)
+    if announce then sendServer("cnr_startGridReady", {}) end
+  end
+  if aiRegistration and aiRegistration.session == scope.session then
+    aiRegistration.attachment = scope.attachment
+  end
+  confirmedAI = type(view.ai) == "table" and view.ai or nil
+  if view.rules then applyRules(view.rules) end
+  hudfeed.color(view.color)
+  if view.lobby then applyLobby(view.lobby) end
+  if view.sitOut ~= nil then hudfeed.sitOut(view.sitOut) end
+  if view.panel then onPanelState(jsonEncode(view.panel), scope) end
+  if view.board then onBoardState(jsonEncode(view.board), scope) end
+
+  if view.round then
+    restoreRoundView(view)
+  elseif wasRound and (active or spectating) then
+    endRound()
+  end
+  if view.result and hudfeed.isResultReason(view.result.reason) then
+    view.result.autoNextSeconds = view.autoNextSeconds
+    hudfeed.showResult(view.result, clock, view.resultAge)
+    if view.resultRows then hudfeed.top(view.resultRows) end
+  end
+  checkBinding()
+end
+
+local function refreshBoard(scope)
+  if not boardClosed and boardScope and not owner.net.matches(boardScope, true) then
+    sendServer("cnr_board", { action = "open" }, scope)
+  end
+end
+
 local function attachGame(arcade)
   arcade.game.attach({
     active = function() return active end,
@@ -1217,10 +1386,13 @@ local function attachGame(arcade)
     settingsDisplay = function() return settingsGame end,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
+    serverRestart = serverRestart,
     leaveAfterFailure = leaveAfterFailure,
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
     carName = ai.nameOf,
+    snapshot = applySnapshot,
+    scopeChanged = refreshBoard,
   })
 end
 
@@ -1272,14 +1444,16 @@ local function onExtensionLoaded()
   hudfeed.onLobbyRefresh(checkBinding)
   attachGame(arcade)
   if not AddEventHandler then return end
+  if not arcade.net then return end
+  arcade.net.version(CLIENT_VERSION, onVersionDiagnostic)
   registerEvent("cnr_planStart", onPlanStart)
   registerEvent("cnr_pickVehicle", onPickVehicle)
-  registerEvent("cnr_roundSetup", onRoundSetup)
-  registerEvent("cnr_spectate", onSpectate)
-  registerEvent("cnr_release", onRelease)
+  registerEvent("cnr_roundSetup", onRoundSetup, true)
+  registerEvent("cnr_spectate", onSpectate, true)
+  registerEvent("cnr_release", onRelease, true)
   registerEvent("cnr_heli", function(data) setHeli(jsonDecode(data)) end)
-  registerEvent("cnr_countdown", onCountdown)
-  registerEvent("cnr_runnerGo", onRunnerGo)
+  registerEvent("cnr_countdown", onCountdown, true)
+  registerEvent("cnr_runnerGo", onRunnerGo, true)
   registerEvent("cnr_paint", onPaint)
   registerEvent("cnr_penalty", onPenalty)
   registerEvent("cnr_setupAI", onSetupAI)
@@ -1289,15 +1463,11 @@ local function onExtensionLoaded()
   registerEvent("cnr_notice", onNotice)
   registerEvent("cnr_top", onTop)
   registerEvent("cnr_autoNext", onAutoNext)
-  registerEvent("cnr_mode", onMode)
-  registerEvent("cnr_rules", function(data)
-    local r = jsonDecode(data)
-    hudfeed.rules(r)
-    sirensAllowed = not (type(r) == "table" and r.sirensAllowed == false)
-    heliOn = type(r) == "table" and r.helicopter == true
-  end)
-  registerEvent("cnr_lobby", function(data)
-    hudfeed.lobby(jsonDecode(data))
+  registerEvent("cnr_mode", onMode, true)
+  registerEvent("cnr_rules", function(data) applyRules(jsonDecode(data)) end)
+  registerEvent("cnr_lobby", function(data, scope)
+    applyLobby(jsonDecode(data))
+    if not active and not spectating then hudfeed.scope(scope) end
     checkBinding()
   end)
   registerEvent("cnr_myColor", onMyColor)
@@ -1306,7 +1476,7 @@ local function onExtensionLoaded()
   registerEvent("cnr_nearestCop", onNearestCop)
   registerEvent("cnr_spotted", onSpotted)
   registerEvent("cnr_requestSetup", onRequestSetup)
-  registerEvent("cnr_rebuild", onRebuild)
+  registerEvent("cnr_rebuild", onRebuild, true)
   registerEvent("cnr_applied", function()
     hudfeed.applying(false)
     hudfeed.prepWaiting("go")
@@ -1317,23 +1487,11 @@ local function onExtensionLoaded()
       locks.setPartsMenu(false)
       locks.lockEditing("all")
     end
-  end)
-  registerEvent("cnr_queued", function(data)
-    local d = jsonDecode(data) or {}
-    local mine = role == "runner" and evolving and (buildBaseline ~= nil or buildBaselineAt ~= nil)
-    local changes = {}
-    for i, c in ipairs(type(d.changes) == "table" and d.changes or {}) do
-      local missing
-      for _, id in ipairs(type(c.parts) == "table" and c.parts or {}) do
-        if not vehicles.hasPart(roundModel, id) then missing = true end
-      end
-      changes[i] = { label = c.label, from = c.from, to = c.to, extra = c.extra, missing = missing }
-    end
-    hudfeed.queued(d.runner, changes, mine)
-  end)
+  end, true)
+  registerEvent("cnr_queued", onQueued, true)
   registerEvent("cnr_penaltyEnd", onPenaltyEnd)
   registerEvent("cnr_state", onState)
-  registerEvent("cnr_roundEnd", onRoundEnd)
+  registerEvent("cnr_roundEnd", onRoundEnd, true)
   registerEvent("cnr_requestStations", onRequestStations)
   registerEvent("cnr_boardState", onBoardState)
   registerEvent("cnr_panelState", onPanelState)
@@ -1341,8 +1499,8 @@ local function onExtensionLoaded()
   registerEvent("cnr_panelReply", function(data) guihooks.trigger("CnRPanelReply", jsonDecode(data) or {}) end)
 end
 
-function M.applyChange()
-  M.panel({ action = "apply" })
+function M.applyChange(scope)
+  return M.panel({ action = "apply", _cnr = scope or hudfeed.viewScope() })
 end
 
 function M.configs(opts)
@@ -1366,15 +1524,36 @@ function M.newBuild(choice)
     b = vehicles.buildFrom(path)
   end
   if not b then return guihooks.trigger("CnRPanelReply", { text = "That car can't start a build", tone = "warn" }) end
-  M.panel({ action = "build", op = "new", model = b.model, name = b.name, parts = b.parts, vars = b.vars, from = choice.random and "random" or path })
+  M.panel({ action = "build", op = "new", _cnr = choice._cnr, model = b.model, name = b.name, parts = b.parts, vars = b.vars, from = choice.random and "random" or path })
+end
+
+local function sendViewAction(event, msg, viewScope)
+  local m = manager()
+  if not m or type(msg) ~= "table" then return false end
+  local scope = msg._cnr or viewScope
+  if msg.action == "open" or msg.action == "close" or msg.action == "snapshot" then
+    scope = m.net.scope()
+  end
+  if scope and m.net.send(event, msg, scope) then return true end
+  if scope then m.net.requestState() end
+  if event == "cnr_panel" and msg.action == "settings" and msg.id then
+    guihooks.trigger("CnRPanelReply", { id = msg.id, ok = false, text = "The round changed before the settings could be saved" })
+  end
+  return false
 end
 
 function M.board(msg)
-  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_board", jsonEncode(msg)) end
+  if not sendViewAction("cnr_board", msg, boardScope) then return false end
+  if msg.action == "open" then
+    boardClosed = false
+  elseif msg.action == "close" then
+    boardClosed, boardScope = true, nil
+  end
+  return true
 end
 
 function M.panel(msg)
-  if manager() and TriggerServerEvent and type(msg) == "table" then TriggerServerEvent("cnr_panel", jsonEncode(msg)) end
+  return sendViewAction("cnr_panel", msg, panelScope)
 end
 
 local function clearGameModules()
@@ -1393,7 +1572,7 @@ M.onExtensionUnloaded = function()
   registeredEvents = {}
   local m = manager()
   if m and m.tags then protectedCleanup(m.tags.unload) end
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
   protectedCleanup(clearGameModules)
   if m and m.game then
     pcall(m.game.unloaded)

@@ -322,3 +322,13 @@ test("leaderboard keeps filter order, server-selected values, paging and connect
   t.mock.timers.tick(4000)
   assert.deepEqual(commands, [boardCommand({ action: "close" })])
 })
+
+test("a board filter carries the scope of its own snapshot", async t => {
+  const { root, events, commands } = await mountBoard(t)
+  const scope = { protocol: 1, authority: "host", session: 8, phaseRev: 4, attachment: "attached" }
+  events.emit("CnRBoard", { ...boardSnapshot, _cnr: scope })
+  events.emit("CnRHud", { _cnr: { ...scope, phaseRev: 5 } })
+  await Vue.nextTick()
+  descendants(root).find(n => n.type === "dropdown").props.onChange("grid")
+  assert.equal(commands.at(-1), boardCommand({ action: "filter", map: "grid", mode: "random", traffic: "with", _cnr: scope }))
+})

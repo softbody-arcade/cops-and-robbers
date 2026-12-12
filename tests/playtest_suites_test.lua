@@ -293,7 +293,154 @@ do
 end
 
 local areaSuites = {"cnr_weather", "cnr_reload", "cnr_rig", "cnr_throttle", "cnr_helicopter", "cnr_howtoplay", "cnr_sight", "cnr_night", "cnr_traffic", "cnr_locks", "cnr_cars", "cnr_mapchange"}
-local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke"}
+do
+  local installed, calls, refuseRestore
+  local function dispatcher(event, id, ...)
+    calls[#calls+1] = {event, id, ...}
+    return "native return", nil, id
+  end
+  local dispatcherProxy = setmetatable({}, {
+    __index = function() return installed end,
+    __newindex = function(_, _, value)
+      if not refuseRestore or value ~= dispatcher then installed = value end
+    end,
+  })
+  local entry = {gameVehicleID=12}
+  local car = {
+    getID=function() return 12 end, getJBeamFilename=function() return "covet" end,
+    reset=function() end, delete=function() end,
+  }
+  local function carByID(id) if id == 12 then return car end end
+  local game = {call=function() end}
+  local picker = {pick=function() return "covet", "vehicles/covet/DXi_M.pc" end}
+  local function setup(hasPriorVehicle)
+    calls, installed, refuseRestore = {}, dispatcher, false
+    local spawned = false
+    local env = setmetatable({
+      extensions=dispatcherProxy,
+      MPNetworkHelpers={generatePacketBuffer=function(kind, key) return kind, key end},
+      TriggerServerEvent=function() end,
+      MPCoreNetwork={getCurrentServer=function() return {ip="127.0.0.1"} end},
+      MPVehicleGE={
+        getVehicleByGameID=function(id) if id == 12 then return entry end end,
+        getServerVehicleID=function(id) if id == 12 then return "7-2" end end,
+        getVehicles=function() return {["7-2"]=entry} end,
+        getOwnMap=function() return (spawned or hasPriorVehicle) and {[12]=entry} or {} end,
+        isOwn=function(id) return id == 12 end,
+      },
+      arcade={spectate={personalCar=function() return car end}, cars={
+        teleport=function() end, roundCar=function() return 12 end, pending=function() return false end,
+        frozen=function() return true end, roundPlacement=function() return 1 end,
+      }},
+      getMissionFilename=function() return "/levels/west_coast_usa/main.level.json" end,
+      getPlayerVehicle=function() return car end,
+      getObjectByID=carByID,
+      core_vehicles={spawnNewVehicle=function() spawned = true; return car end},
+      settings={getValue=function() return true end},
+      require=function(name)
+        if name == "arcade/game" then return game end
+        assert(name == "copsAndRobbers/vehicles")
+        return picker
+      end,
+    }, {__index=_G})
+    env._G = env
+    local suite = loadSuite("cnr_75_vehicle_observation", env)
+    local steps = {}
+    local notes, passes, listeners = {}, {}, {}
+    local ctx = {role="you", isOwn=true, t=0, state={},
+      note=function(line) notes[#notes+1] = line end,
+      pass=function(name, detail) passes[name] = detail or true end,
+      listen=function(event, fn) listeners[event] = fn end,
+      send=function() end,
+    }
+    for _, step in ipairs(suite) do steps[step.name] = step end
+    local preflight = assert(steps["Private West Coast fixture"])
+    preflight.enter(ctx)
+    local settings = {}
+    for _, key in ipairs({"autoNextRound","carMode","trafficPerPlayer","helicopter","weather","weatherChanges",
+        "runnerCountdownSeconds","headStartSeconds","catchHoldSeconds","roundTimeLimitSeconds",
+        "resetWaitSeconds","stillMaxSpeedKmh"}) do settings[key] = false end
+    local panel = {phase="idle", players={{}}, settings=settings}
+    listeners.cnr_panelState(panel)
+    if hasPriorVehicle then
+      local ok, err = pcall(preflight.poll, ctx)
+      assert(not ok and tostring(err):find("unrelated owned vehicle", 1, true) and not spawned,
+        "observer must reject a preexisting personal car before creating its fixture")
+      return
+    end
+    assert(preflight.poll(ctx))
+    listeners.cnr_panelReply({id="cnr75-random", ok=true})
+    local placement = assert(steps["default practice placement"])
+    placement.enter(ctx)
+    assert(not placement.poll(ctx))
+    listeners.cnr_roundSetup({practice=true, role="runner", model="covet", config="vehicles/covet/DXi_M.pc"})
+    panel.phase = "prep"
+    ctx.t = 1
+    assert(not placement.poll(ctx), "a confirmed setup still needs to settle before the observation ends")
+    ctx.t = 4
+    assert(placement.poll(ctx))
+    return env, ctx, suite, steps, notes, passes
+  end
+
+  setup(true)
+  local env, ctx, suite, steps, notes, passes = setup()
+  local denied = steps["denied frozen reset button"]
+  ctx.input = function(action)
+    assert(action == "reset_physics")
+    env.extensions.hook("trackVehReset")
+    game.call("requestReset", "place")
+  end
+  denied.enter(ctx)
+  local first, middle, last = env.extensions.hook("onVehicleResetted", 12, "unchanged")
+  assert(first == "native return" and middle == nil and last == 12 and calls[#calls][3] == "unchanged",
+    "the observer must preserve all arguments and return values of the original handler")
+  env.extensions.hook("onVehicleResetted", 12)
+  ctx.t = 8
+  assert(denied.poll(ctx))
+  local firstOrder, secondOrder
+  for _, line in ipairs(notes) do
+    if line:find("action=denied frozen reset button onVehicleResetted local=12 key=7-2", 1, true) then
+      local order = tonumber(line:match("^#(%d+)"))
+      if firstOrder then secondOrder = order else firstOrder = order end
+    end
+  end
+  assert(firstOrder and secondOrder and firstOrder < secondOrder and passes[denied.name]:find("reset=2", 1, true),
+    "duplicate callbacks for one action must both be recorded in monotonic order")
+  suite.cleanup(ctx)
+  assert(installed == dispatcher and passes["vehicle observer removed"], "cleanup did not restore the original dispatcher")
+
+  env, ctx, suite, steps = setup()
+  denied = steps["denied frozen reset button"]
+  denied.enter(ctx)
+  ctx.t = 8
+  local ok, err = pcall(denied.poll, ctx)
+  assert(not ok and tostring(err):find("native reset input did not invoke CNR", 1, true),
+    "a silently skipped input must fail the action")
+  suite.cleanup(ctx)
+
+  env, ctx, suite, steps = setup()
+  denied = steps["denied frozen reset button"]
+  ctx.input = function()
+    env.extensions.hook("trackVehReset")
+    game.call("requestReset", "place")
+  end
+  denied.enter(ctx)
+  local wrapper = installed
+  installed = dispatcher
+  ctx.t = 8
+  ok, err = pcall(denied.poll, ctx)
+  assert(not ok and tostring(err):find("observation hook unregistered", 1, true),
+    "an unregistered observer must fail the action even if the input ran")
+  installed = wrapper
+  refuseRestore = true
+  ok, err = pcall(suite.cleanup, ctx)
+  assert(not ok and tostring(err):find("observation hook was not restored", 1, true),
+    "leaving the dispatcher hooked must fail cleanup")
+  refuseRestore = false
+  suite.cleanup(ctx)
+end
+
+local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke", "cnr_75_vehicle_observation", "cnr_75_scope"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
@@ -416,6 +563,7 @@ end
 for _, name in ipairs(suiteNames) do
   local plain = {assert = true, error = true, ipairs = true, type = true, tostring = true}
   if name == "cnr_110_gaps" then plain.rawget, plain._G = true, true end
+  if name == "cnr_75_vehicle_observation" then plain.pairs, plain.table = true, true end
   local function unexpected(_, key)
     if plain[key] then return _G[key] end
     error(name .. " accessed global " .. key .. " while loading")

@@ -206,16 +206,17 @@ function M.penaltyEnd(id, humanRunnerId)
   startChase(car, humanRunnerId)
 end
 
-function M.tick(clock)
+function M.tick(clock, confirmed)
   local report = {}
   for _, car in pairs(cars) do
     local obj = liveVehicle(car)
     if obj then
       local ownership = car.ownership
-      if not car.reported then
+      if not car.reported or confirmed then
         local vid = game.serverVid(obj)
-        if vid then
-          car.reported = true
+        local entry = confirmed and confirmed[tostring(car.id)]
+        car.reported = vid ~= nil
+        if vid and (not entry or entry.vid ~= vid or entry.instance ~= car.instance) then
           report[#report + 1] = { id = car.id, vid = vid, instance = car.instance }
         end
       end

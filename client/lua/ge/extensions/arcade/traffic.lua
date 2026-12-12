@@ -1,3 +1,4 @@
+local net = require("arcade/net")
 local carUtil = require("arcade/carUtil")
 local clock = require("arcade/clock")
 local game = require("arcade/game")
@@ -208,6 +209,10 @@ function M.start(n, hold, clock)
   lastHold, lastReport, lastLights, reportKey = -math.huge, -math.huge, -math.huge, nil
 end
 
+function M.running()
+  return running
+end
+
 function M.removeOwn()
   deleteTraffic()
 end
@@ -281,10 +286,9 @@ local function tick(clock)
 end
 
 function M.step()
+  local scope = net.registration("cnr_trafficCars")
   local vids = tick(clock.now())
-  if vids and TriggerServerEvent then
-    TriggerServerEvent("cnr_trafficCars", jsonEncode({ vids = vids }))
-  end
+  if vids then net.report("cnr_trafficCars", { vids = vids }, scope) end
 end
 
 M.leave = M.stop

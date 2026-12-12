@@ -40,10 +40,10 @@ function traffic.new(r, m)
     return traffic.perPlayer(cfg.trafficPerPlayer, self:maxCars(), reserved)
   end
 
-  function t:open(pid, count)
+  function t:open(pid, count, operation)
     if count <= 0 or trafficOpen[pid] then return end
     trafficOpen[pid] = count
-    m.send(pid, "cnr_trafficStart", { count = count })
+    m.send(pid, "cnr_trafficStart", { count = count }, operation)
   end
 
   function t:openCount(pid)
@@ -63,6 +63,7 @@ function traffic.new(r, m)
       end
     end
     trafficVids[pid] = set
+    return set
   end
 
   function t:extraCars(pid, ownVid)

@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local randomTime = {key = "timeOfDay", is = "random"}
 local changingWeather = {key = "weatherChanges", is = true}
 local lightning = {any = {{key = "weather", oneOf = {"thunderstorm", "random"}}, changingWeather}}
@@ -105,11 +107,11 @@ local function sitOut(value)
 end
 
 local function command(ctx, value)
-  ctx.send("cnr_panel", {action = "command", text = value})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = value})
 end
 
 local function save(ctx, id, values)
-  ctx.send("cnr_panel", {action = "settings", id = id, values = values})
+  cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = id, values = values})
 end
 
 local function saved(ctx, id, values)
@@ -289,7 +291,7 @@ return function(h, checkPaging)
         s.replies = {}
         ctx.listen("cnr_panelState", function(d) s.panel = d end)
         ctx.listen("cnr_panelReply", function(d) if d.id ~= nil then s.replies[d.id] = d end end)
-        ctx.send("cnr_panel", {action = "open"})
+        cnr_lib.send(ctx, "cnr_panel", {action = "open"})
       else
         ctx.listen("cnr_boardState", function(d) s.board = d end)
         ctx.store.set("74-runner", s.nick)
@@ -536,7 +538,7 @@ return function(h, checkPaging)
     if (button(".hud-lobby", "Settings")) return true
   ]])
   apply("enable host sirens", "Allow sirens to establish the normal preference-card descriptions.", function(ctx)
-    ctx.send("cnr_panel", {action = "open"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "open"})
     pref("siren", true)
     return {sirensAllowed = true}
   end)
@@ -663,7 +665,7 @@ return function(h, checkPaging)
     }
   ]]
   local function setBoard(ctx, filter)
-    ctx.send("cnr_board", {action = "filter", map = filter.filter, mode = filter.mode, traffic = filter.traffic})
+    cnr_lib.send(ctx, "cnr_board", {action = "filter", map = filter.filter, mode = filter.mode, traffic = filter.traffic})
   end
   step("runner", "subscribe before the round", "Wait for the host fixture, then open and subscribe to the leaderboard.", nil, function(ctx)
     if not ctx.signaled("you", "round-fixture-ready") then return end
@@ -672,7 +674,7 @@ return function(h, checkPaging)
       s.boardRequested = true
       sitOut(false)
       arcade.apps.open("board")
-      ctx.send("cnr_board", {action = "open"})
+      cnr_lib.send(ctx, "cnr_board", {action = "open"})
     end
     if not s.board then return end
     if not s.boardOriginal then
@@ -832,7 +834,7 @@ return function(h, checkPaging)
     end)
     step("runner", "restore leaderboard page size", "Reopen the seeded board and verify the first page and Show more are restored.", function(ctx)
       local s = ctx.state
-      ctx.send("cnr_board", {action = "close"})
+      cnr_lib.send(ctx, "cnr_board", {action = "close"})
       setBoard(ctx, s.board)
       boardRead = readDom(s, boardRows)
     end, function(ctx)
@@ -939,12 +941,12 @@ return function(h, checkPaging)
       for key, value in pairs(s.prefs or {}) do pref(key, value) end
       if s.cardWasOpen == false then be:queueJS('document.querySelector(".hud-settings .cnr-card-close")?.click()') end
     elseif s.boardOriginal and not s.boardRestored then
-      if s.firstPage then ctx.send("cnr_board", {action = "close"}) end
+      if s.firstPage then cnr_lib.send(ctx, "cnr_board", {action = "close"}) end
       setBoard(ctx, s.boardOriginal)
     end
     if s.sitOut ~= nil and s.sitOut ~= require("copsAndRobbers/hudfeed").sittingOut() then sitOut(s.sitOut) end
     if s.wasOpen then arcade.apps.open(s.app) else arcade.apps.close(s.app) end
-    ctx.send("cnr_" .. s.app, {action = s.wasOpen and "open" or "close"})
+    cnr_lib.send(ctx, "cnr_" .. s.app, {action = s.wasOpen and "open" or "close"})
   end
   return steps
 end

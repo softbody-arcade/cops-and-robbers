@@ -20,7 +20,7 @@ function M.manifest(version)
     id = "cnr", name = "Cops and Robbers", version = version, minPlayers = 2,
     commands = panel.commands(), actions = { "build", "apply", "station", "stations" },
     clientEvents = {
-      "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
+      "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
       "cnr_aiVehicles", "cnr_trafficCars", "cnr_color", "cnr_sitOut", "cnr_sight", "cnr_cover",
       "cnr_setup", "cnr_change", "cnr_missing",
     },
@@ -31,6 +31,7 @@ function M.settingsDeclaration() return config.GAME end
 
 local PARTS_PLACING_SECONDS, PARTS_SETTLE_SECONDS = 10, 3
 local START_ROAD_SEARCH = 2000
+local CAR_SETUP_WAIT_SECONDS = 20
 local AI_SETUP_WAIT_SECONDS = 15
 
 local function anonymous(key)
@@ -61,10 +62,16 @@ local function vehicleVerdict(allow, reason, roundCar)
   return { allow = allow, reason = reason, roundCar = roundCar, notify = allow }
 end
 
-function M.new(ctx)
+local function copyRunCounts(counts)
+  local copy = {}
+  for key, count in pairs(counts or {}) do copy[key] = count end
+  return copy
+end
+
+function M.new(ctx, checkpoint)
   local game = {
     current = round.new(ctx.settings:effective()), mapName = ctx.map,
-    stations = {}, partsBaseline = {}, missingCount = {}, runCounts = {},
+    stations = {}, partsBaseline = {}, missingCount = {}, runCounts = copyRunCounts(checkpoint),
     aiCars = {}, aiSlotSerial = {}, aiVidSerial = {}, previousRoundSerial = 0, aiSpawnsLeft = 0,
     connectionSerial = ctx.roster:perPlayer("connectionSerial", "early"),
   }
@@ -75,6 +82,7 @@ function M.new(ctx)
   local stationSnapshot, discoveryEpoch
   local discoverySerial = 0
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
+  roster:clear("stationsRequested")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
   local sharedRulesSignature
@@ -135,11 +143,15 @@ function M.new(ctx)
     return sub
   end
 
-  function game:pushRules(pid, onlyChanged)
-    local current = self.current
+  local function rulesFor(pid)
+    local current = game.current
     local cfg = current.cfg
     if current.test and current.practiceRequest and pid ~= current.issuerId then cfg = ctx.settings:effective() end
-    local payload = rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
+    return rules.payload(cfg, ctx.traffic:allowance(cfg, 1, true))
+  end
+
+  function game:pushRules(pid, onlyChanged)
+    local payload = rulesFor(pid)
     local signature = panel.signature(payload)
     if onlyChanged and signature == sharedRulesSignature then return end
     send(pid or -1, "cnr_rules", payload)
@@ -180,12 +192,18 @@ function M.new(ctx)
     end
   end
 
+  local function issue(kind, pid, event, payload, deadline)
+    local id = ctx.round:operation(kind, pid)
+    return ctx.round:deliver(kind, pid, id, event, payload, deadline)
+  end
+
   function game:openTraffic(pid)
     local current = self.current
     if not current:isActive() or current.players[pid] == nil or ctx.traffic:openCount(pid) then return end
     local eligible = current.test or not current.cfg.trafficRunnerOnly or pid == current.runnerId
     local reserved = current.test and pid == current.issuerId and 3 or 1
-    ctx.traffic:open(pid, ctx.traffic:allowance(current.cfg, reserved, eligible))
+    local count = ctx.traffic:allowance(current.cfg, reserved, eligible)
+    if count > 0 then ctx.traffic:open(pid, count, ctx.round:operation("traffic", pid)) end
   end
 
   function game:carFor(pid)
@@ -218,13 +236,52 @@ function M.new(ctx)
     self.pendingAISetup = nil
     self.aiSpawnsLeft = payload.aiOnly and #payload.ai or 0
     payload.instanceFloor = self.connectionSerial[pid]
-    send(pid, "cnr_setupAI", payload)
+    issue("ai", pid, "cnr_setupAI", payload)
     if not payload.aiOnly and cars:confirmed(pid) then self:openTraffic(pid) end
+  end
+
+  local effectPhases = {
+    requestSetup = "applying",
+    applied = "ready", countdown = "countdown", runnerGo = "headstart", release = "running",
+  }
+
+  local lastGridRequest
+
+  function game:prepareSettlement(run)
+    if not run then return end
+    assert(type(run.player) == "string" and type(run.survivedSeconds) == "number"
+      and run.survivedSeconds >= 0 and run.survivedSeconds < math.huge, "invalid completed run")
+    local endedAt = ctx.clock.unixTime()
+    run.map = self.mapName
+    run.releasedAt = endedAt - math.floor(run.survivedSeconds + 0.5)
+    run.endedAt = endedAt
+    run.key = self.currentRunnerKey
+    run.cops, run.copNames, run.copSightSeconds = {}, {}, {}
+    for i, pid in ipairs(run.copIds or {}) do
+      run.cops[i] = roster:key(pid)
+      run.copNames[i] = roster:name(pid) or tostring(pid)
+      run.copSightSeconds[i] = math.floor((run.copSight[i] or 0) * 10 + 0.5) / 10
+    end
+    run.copIds, run.copSight = nil, nil
+    if type(run.catchers) == "table" and #run.catchers > 0 then
+      local byName = {}
+      for pid, name in pairs(roster:players()) do byName[name] = pid end
+      run.catcherKeys = {}
+      for i, name in ipairs(run.catchers) do
+        local pid = byName[name]
+        run.catcherKeys[i] = pid and roster:key(pid) or ("name:" .. name)
+      end
+    end
+    local counts = copyRunCounts(self.runCounts)
+    if run.key then counts[run.key] = (counts[run.key] or 0) + 1 end
+    return { record = run, checkpoint = counts }
   end
 
   function game:applyEffects(effects)
     local current = self.current
     for _, e in ipairs(effects) do
+      local phase = e.advance or effectPhases[e.kind]
+      if phase then ctx.round:phase(phase) end
       if e.kind == "reply" then
         ctx.messages.reply(e.pid, e.msg, e.tone)
       elseif e.kind == "broadcast" then
@@ -232,10 +289,20 @@ function M.new(ctx)
         if e.to then ctx.messages.notify(e.to, e.msg, e.tone) else ctx.messages.broadcast(e.msg, e.tone) end
       elseif e.kind == "pickVehicle" then
         self.pendingAISetup = nil
-        cars:requestPick(e.pid, { includeMods = current.cfg.includeModVehicles, excludedModels = current.cfg.excludedModels })
+        issue("pick", e.pid, "cnr_pickVehicle", { includeMods = current.cfg.includeModVehicles, excludedModels = current.cfg.excludedModels })
       elseif e.kind == "planStart" then
-        send(e.pid, "cnr_planStart", { id = e.id, count = e.count, anchor = e.anchor,
-          copSpawnMin = current.cfg.copSpawnMinMeters, copSpawnMax = current.cfg.copSpawnMaxMeters })
+        local id
+        if lastGridRequest ~= e.id then
+          lastGridRequest = e.id
+          id = ctx.round:operation("grid", e.pid)
+        else
+          local pending = ctx.round:pending("grid", e.pid)
+          id = pending and pending.id
+        end
+        if id then
+          ctx.round:deliver("grid", e.pid, id, "cnr_planStart", { id = e.id, count = e.count, anchor = e.anchor,
+            copSpawnMin = current.cfg.copSpawnMinMeters, copSpawnMax = current.cfg.copSpawnMaxMeters })
+        end
       elseif e.kind == "setup" then
         local anchor = e.startPose ~= nil and current.startGrid[1]
         local runnerCar = not anchor and self:carFor(current.runnerId)
@@ -252,8 +319,11 @@ function M.new(ctx)
           runnerShown = e.runnerShown, heli = e.heli,
           evolving = current.evolving or nil, rebuild = current.rebuildId, practice = current.test or nil,
           sky = ctx.conditions:payload(current.sky, current.cfg, current:clockSeconds(now())),
-        })
+        }, function(pid, event, payload)
+          return issue("car", pid, event, payload, now() + CAR_SETUP_WAIT_SECONDS)
+        end)
         if delivered == false then
+          ctx.round:cancelOperation("car", e.pid)
           log(string.format("setup failed for %s: %s", roster:name(e.pid) or tostring(e.pid), tostring(reason)))
           local removedVid = cars:confirmedVid(e.pid)
           cars:removeParticipant(e.pid)
@@ -326,10 +396,15 @@ function M.new(ctx)
         send(e.pid, "cnr_state", { resetAllowed = e.resetAllowed, resetHint = e.resetHint, catchProgress = e.catchProgress })
       elseif e.kind == "roundEnd" then
         local hasResult = not current.test and not e.to and e.reason ~= "cancelled"
-        ctx.round:finish({
+        local settlement = self:prepareSettlement(e.record)
+        if not ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
           reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
-        }, e.to or -1, hasResult)
+        }, e.to or -1, hasResult, settlement) then return end
+        if settlement then
+          self.runCounts = copyRunCounts(settlement.checkpoint)
+          self.plannedRunnerKey = nil
+        end
         self.crashFixtureTick = nil
         self.aiSpawnsLeft = 0
         self.pendingAISetup = nil
@@ -351,7 +426,7 @@ function M.new(ctx)
           send(current.runnerId, "cnr_nearestCop", { dist = e.nearestCop })
         end
       elseif e.kind == "requestSetup" then
-        send(e.pid, "cnr_requestSetup", {})
+        issue("setup", e.pid, "cnr_requestSetup", {})
       elseif e.kind == "rebuild" then
         if self.pendingAISetup then self.pendingAISetup.payload.config = e.config end
         local targets = {}
@@ -361,7 +436,17 @@ function M.new(ctx)
             targets[#targets + 1] = pid
           end
         end
-        cars:rebuild(targets, { model = current.vehicle.model, config = e.config, rebuild = e.id }, e.id)
+        ctx.round:cancelOperation("setup", current.runnerId)
+        cars:rebuild(targets, { model = current.vehicle.model, config = e.config, rebuild = e.id }, e.id,
+          function(pid, event, payload)
+            local id = ctx.round:operation("car", pid)
+            if current.test and pid == current.issuerId and ctx.round:pending("ai", pid) then
+              ctx.round:operation("ai", pid, id)
+            end
+            local delivered = ctx.round:deliver("car", pid, id, event, payload)
+            if delivered == false then ctx.round:cancelOperation("car", pid) end
+            return delivered
+          end)
       elseif e.kind == "applied" then
         send(e.to or -1, "cnr_applied", {})
       elseif e.kind == "spotted" then
@@ -388,31 +473,6 @@ function M.new(ctx)
           send(current.runnerId, "cnr_nearestCop", { dist = e.dist })
         end
       elseif e.kind == "record" then
-        local run = e.run
-        local endedAt = ctx.clock.unixTime()
-        run.map = self.mapName
-        run.releasedAt = endedAt - math.floor(run.survivedSeconds + 0.5)
-        run.endedAt = endedAt
-        run.key = self.currentRunnerKey
-        run.cops, run.copNames, run.copSightSeconds = {}, {}, {}
-        for i, pid in ipairs(run.copIds or {}) do
-          run.cops[i] = roster:key(pid)
-          run.copNames[i] = roster:name(pid) or tostring(pid)
-          run.copSightSeconds[i] = math.floor((run.copSight[i] or 0) * 10 + 0.5) / 10
-        end
-        run.copIds, run.copSight = nil, nil
-        if type(run.catchers) == "table" and #run.catchers > 0 then
-          local byName = {}
-          for pid, name in pairs(roster:players()) do byName[name] = pid end
-          run.catcherKeys = {}
-          for i, name in ipairs(run.catchers) do
-            local pid = byName[name]
-            run.catcherKeys[i] = pid and roster:key(pid) or ("name:" .. name)
-          end
-        end
-        if self.currentRunnerKey then self.runCounts[self.currentRunnerKey] = (self.runCounts[self.currentRunnerKey] or 0) + 1 end
-        self.plannedRunnerKey = nil
-        ctx.leaderboard:add(run)
         ctx.leaderboard:push()
         local top = leaderboard.runners(ctx.leaderboard:document(), self.mapName, 3)
         for pid in pairs(roster:players()) do
@@ -421,6 +481,7 @@ function M.new(ctx)
           for i, e in ipairs(top) do
             rows[i] = { rank = i, player = e.player, time = leaderboard.formatTime(e.survivedSeconds), me = e.key == viewerKey or nil }
           end
+          ctx.round:resultRows(pid, rows)
           send(pid, "cnr_top", { rows = rows })
         end
       end
@@ -657,7 +718,7 @@ function M.new(ctx)
     discoverySerial = discoverySerial + 1
     local id = discoveryEpoch .. "/" .. discoverySerial
     stationsRequested[pid] = { snapshot = stationSnapshot, id = id }
-    send(pid, "cnr_requestStations", { map = game.mapName, requestId = id })
+    issue("stations", pid, "cnr_requestStations", { map = game.mapName, requestId = id })
   end
 
   local function plannedRunner(players, peek)
@@ -689,6 +750,50 @@ function M.new(ctx)
       send(pid, "cnr_queued", current.queued)
     end
     cars:publish(pid)
+  end
+
+  function game:snapshot(pid, at)
+    local current = self.current
+    local color = ctx.playerColors:get(pid)
+    local view = {
+      version = ctx.version, color = color and color.hex, rules = rulesFor(pid),
+      role = "lobby",
+    }
+    if not current:isActive() or not current.vehicle then return view end
+    if current.players[pid] then
+      view.role = pid == current.runnerId and "runner" or "cop"
+    elseif not current.test or (current.aiOnly and pid == current.issuerId) then
+      view.role = "spectator"
+    elseif pid ~= current.issuerId then
+      view.role = "bystander"
+    end
+    if view.role == "bystander" then return view end
+    view.round = current:timing(at, {
+      runnerId = current.runnerId, runnerName = current:runnerName(), runnerShown = current.shown,
+      model = current.vehicle.model, config = current.vehicle.config, evolving = current.evolving,
+      practice = current.test, rebuild = current.rebuildId, sightMaxMeters = current.cfg.sightMaxMeters,
+      sky = ctx.conditions:payload(current.sky, current.cfg, current:clockSeconds(at)),
+      queued = current.players[pid] and current.queued or nil,
+      status = current.lastState[pid],
+      penaltyRemaining = current.penalties[pid] and math.max(0, current.penalties[pid] - at),
+    })
+    if current.test and pid == current.issuerId then view.ai = self.aiCars end
+    return view
+  end
+
+  function game:operationExpired(kind, pid, event)
+    if kind == "stations" then
+      stationsRequested[pid] = nil
+    elseif kind == "car" and event == "cnr_roundSetup" and self.current.players[pid] then
+      local current, at = self.current, now()
+      local removedVid = cars:confirmedVid(pid)
+      cars:removeParticipant(pid)
+      self:applyEffects(current:setupFailed(at, pid))
+      if current:isActive() then self:applyEffects({ current:spectateFor(at, pid) }) end
+      if removedVid then cars:publish() end
+    elseif kind == "ai" and self.current.test and pid == self.current.issuerId then
+      self:applyEffects(self.current:stop(now(), pid))
+    end
   end
 
   function game:leave(pid, at)
@@ -945,8 +1050,8 @@ function M.new(ctx)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)
-      ctx.panel:push()
       if not ran then error(err, 0) end
+      ctx.panel:push()
     elseif action == "stations" then
       local list = {}
       for _, st in ipairs(game.stations) do
@@ -959,8 +1064,8 @@ function M.new(ctx)
       local current = game.current
       if pid ~= current.runnerId then return send(pid, "cnr_panelReply", { text = "Only the runner can apply the change", tone = "warn" }) end
       local ran, err = ctx.messages.mirrored(pid, function() game:applyEffects(current:apply(now(), pid)) end)
-      ctx.panel:push()
       if not ran then error(err, 0) end
+      ctx.panel:push()
     end
   end
 
@@ -1036,8 +1141,12 @@ function M.new(ctx)
   local clientEvents = {}
 
   local function decodePacket(data)
+    if type(data) == "table" then return data end
     local ok, packet = pcall(Util.JsonDecode, data)
-    if ok and type(packet) == "table" then return packet end
+    if ok and type(packet) == "table" then
+      packet._cnr = nil
+      return packet
+    end
   end
 
   local MAX_CHANGES, MAX_TEXT, MAX_PARTS, MAX_PART_ID = 30, 80, 20, 120
@@ -1065,11 +1174,11 @@ function M.new(ctx)
     return out
   end
 
-  function clientEvents.cnr_setup(pid, data)
+  function clientEvents.cnr_setup(pid, data, _, scope)
     local current = game.current
     local d = decodePacket(data)
     if not d or type(d.parts) ~= "table" then return end
-    if not current.evolving or current.state ~= "applying" or pid ~= current.runnerId then return end
+    if not current.evolving or current.state ~= "applying" or current.setupDone or pid ~= current.runnerId then return end
     if d.model ~= nil and d.model ~= current.vehicle.model then return log("ignored a setup for another car model from " .. tostring(pid)) end
     local valid = build.normalize({ model = current.vehicle.model, parts = d.parts, vars = d.vars })
     if not valid then return log("ignored a malformed setup from " .. tostring(pid)) end
@@ -1087,6 +1196,7 @@ function M.new(ctx)
       if changed then ctx.messages.broadcast(build.changeLine(nb.step, name, changes)) end
     end
     local cfgTable = { format = 2, model = current.vehicle.model, parts = setup.parts, vars = setup.vars }
+    ctx.round:receipt("setup", pid, scope)
     game:applyEffects(current:setupReceived(now(), pid, cfgTable))
     ctx.panel:push()
   end
@@ -1130,7 +1240,7 @@ function M.new(ctx)
     if not saved then return end
     if current.state == "prep" and current.players[pid] then
       game:placing(pid)
-      send(pid, "cnr_paint", { color = ctx.playerColors:get(pid) })
+      issue("car", pid, "cnr_paint", { color = ctx.playerColors:get(pid) })
     end
   end
 
@@ -1143,10 +1253,6 @@ function M.new(ctx)
     if current:isActive() and not current.test then
       ctx.messages.notify(pid, d.on and "You sit out from the next round" or "You play again from the next round")
     end
-  end
-
-  function clientEvents.cnr_startGridReady(pid)
-    gridClients[pid] = true
   end
 
   local function finite(n)
@@ -1180,7 +1286,7 @@ function M.new(ctx)
     end
   end
 
-  function clientEvents.cnr_startGrid(pid, data)
+  function clientEvents.cnr_startGrid(pid, data, _, scope)
     local current = game.current
     local pending = current.pendingGrid
     if not pending or pid ~= pending.request.pid then return end
@@ -1206,12 +1312,14 @@ function M.new(ctx)
       local cop = slots[i]
       if cop and not (vec.dist(anchor, cop.pos) <= limit + 1) then return end
     end
+    ctx.round:receipt("grid", pid, scope)
     game:applyEffects(current:gridReceived(now(), slots, roster:players()))
   end
 
-  function clientEvents.cnr_vehiclePicked(pid, data)
+  function clientEvents.cnr_vehiclePicked(pid, data, _, scope)
     local decoded = decodePacket(data)
     if not decoded or type(decoded.model) ~= "string" then return end
+    ctx.round:receipt("pick", pid, scope)
     game:applyEffects(game.current:vehiclePicked(now(), pid, decoded.model, decoded.config, roster:players()))
   end
 
@@ -1219,13 +1327,16 @@ function M.new(ctx)
     return finite(n) and n % 1 == 0
   end
 
-  function clientEvents.cnr_myVehicle(pid, data)
+  function clientEvents.cnr_myVehicle(pid, data, _, scope)
     local current = game.current
     local decoded = decodePacket(data)
     local vid = decoded and tonumber(decoded.vid)
     if not integer(vid) or vid < 0 or not game:roundCarActive() or current.players[pid] == nil then return end
     local owned = cars:vehicles(pid)
     if not owned[vid] or (pid == current.issuerId and game:aiSlotForVid(vid)) then return end
+    local rebuildId = tonumber(decoded.rebuild)
+    if not cars:matchesPlacement(pid, rebuildId) then return end
+    ctx.round:receipt("car", pid, scope)
     local previous = cars:activeVid(pid)
     if cars:confirm(pid, vid) then
       current:vehicleChanged(pid)
@@ -1234,7 +1345,6 @@ function M.new(ctx)
     end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
-    local rebuildId = tonumber(decoded.rebuild)
     cars:acknowledgeRebuild(pid, rebuildId)
     game:applyEffects(current:vehicleReady(now(), pid, rebuildId))
     if game.pendingAISetup then game:dispatchAISetup() else game:openTraffic(pid) end
@@ -1246,9 +1356,13 @@ function M.new(ctx)
     if not ctx.traffic:openCount(pid) then return end
     local d = decodePacket(data)
     if not d or type(d.vids) ~= "table" then return end
-    ctx.traffic:report(pid, d.vids, cars:activeVid(pid), function(vid)
+    local reported = ctx.traffic:report(pid, d.vids, cars:activeVid(pid), function(vid)
       return current.test and pid == current.issuerId and game:aiSlotForVid(vid)
     end)
+    local owned = cars:vehicles(pid)
+    for vid in pairs(reported) do
+      if owned[vid] then cars:registerReported(pid, vid) end
+    end
   end
 
   local function registerAICar(pid, a, owned)
@@ -1267,7 +1381,9 @@ function M.new(ctx)
     game:removeAICar(id)
     game:removeAICar(game:aiSlotForVid(vid))
     game.aiCars[id] = {vid=vid, instance=serial}
+    cars:registerReported(pid, vid, true)
     cars:forgetPreRound(pid, vid)
+    return true
   end
 
   local function decodeObservationPacket(data)
@@ -1283,18 +1399,20 @@ function M.new(ctx)
     return decodePacket(data)
   end
 
-  function clientEvents.cnr_aiVehicles(pid, data)
+  function clientEvents.cnr_aiVehicles(pid, _, bytes, scope)
     local current = game.current
     if not current.test or pid ~= current.issuerId then return end
-    local decoded = decodeObservationPacket(data)
+    local decoded = decodeObservationPacket(bytes)
     if not decoded or type(decoded.ai) ~= "table" then return end
     local owned = cars:vehicles(pid)
-    for _, a in ipairs(decoded.ai) do registerAICar(pid, a, owned) end
+    for _, a in ipairs(decoded.ai) do
+      if registerAICar(pid, a, owned) then ctx.round:receipt("ai", pid, scope) end
+    end
   end
 
-  function clientEvents.cnr_sight(pid, data)
+  function clientEvents.cnr_sight(pid, _, bytes)
     local current = game.current
-    local d = decodeObservationPacket(data)
+    local d = decodeObservationPacket(bytes)
     if not d or type(d.seen) ~= "boolean" then return end
     if not cars:confirmedVid(current.runnerId) and not game.aiCars[current.runnerId] then return end
     if d.aiId ~= nil or d.instance ~= nil then
@@ -1314,7 +1432,7 @@ function M.new(ctx)
     game.current:coverReport(now(), pid, d.covered == true)
   end
 
-  function clientEvents.cnr_stations(pid, data)
+  function clientEvents.cnr_stations(pid, data, _, scope)
     local decoded = decodePacket(data)
     if not decoded or decoded.map ~= game.mapName or #game.stations > 0 then return end
     if type(decoded.stations) ~= "table" then return end
@@ -1326,11 +1444,12 @@ function M.new(ctx)
     local saved = game:saveStations(detected)
     if not saved and stationSnapshot ~= baseline then return end
     game.stations = detected
+    ctx.round:receipt("stations", pid, scope)
     log(string.format("%d gas stations detected for %s", #detected, game.mapName))
   end
 
-  function game:clientEvent(name, pid, data)
-    clientEvents[name](pid, data)
+  function game:clientEvent(name, pid, bytes, scope, packet)
+    clientEvents[name](pid, packet or bytes, bytes, scope)
   end
 
   function game:tick(tickAt)

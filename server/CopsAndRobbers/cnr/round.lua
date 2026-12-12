@@ -173,11 +173,12 @@ function Round:finish(now, reason, copPids)
   local fx = {}
   local survived = self.releasedAt and (now - self.releasedAt) or 0
   local catchers = reason == "caught" and self.catchers or {}
-  fx[#fx + 1] = {
+  local outcome = {
     kind = "roundEnd", runnerId = self.runnerId, runnerName = self:runnerName(),
     survivedSeconds = survived, reason = reason, catchers = catchers,
     explode = self.cfg.explodeOnCatch and reason == "caught",
   }
+  fx[#fx + 1] = outcome
   if reason ~= "cancelled" and not self.test then
     fx[#fx + 1] = { kind = "record", run = {
       player = self:runnerName(), survivedSeconds = survived,
@@ -194,6 +195,7 @@ function Round:finish(now, reason, copPids)
       helicopter = self.heli and helicopter.flew(self.heli) or nil,
     } }
     local run = fx[#fx].run
+    outcome.record = run
     for _, pid in ipairs(copPids or self:copPids()) do
       if not M.isAI(pid) then
         run.copIds[#run.copIds + 1] = pid
@@ -369,6 +371,7 @@ function Round:vehiclePicked(now, pid, model, config, players)
       end
     end
   end
+  if fx[1] then fx[1].advance = self.state end
   return fx
 end
 
@@ -753,7 +756,7 @@ function Round:reroll(now, pid)
   self.state = "picking"
   if not self.test then self.issuerId = pid end
   self.pickStartedAt = now
-  return { { kind = "pickVehicle", pid = self.issuerId } }
+  return { { kind = "pickVehicle", pid = self.issuerId, advance = "picking" } }
 end
 
 function Round:stop(now, issuerId)

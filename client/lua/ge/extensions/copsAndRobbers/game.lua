@@ -2,8 +2,11 @@ local M = {}
 
 local COMPASS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
 
-function M.sendServer(event, payload)
-  if TriggerServerEvent then TriggerServerEvent(event, jsonEncode(payload or {})) end
+function M.sendServer(event, payload, scope)
+  local manager = rawget(_G, "arcade")
+  local net = manager and manager.net
+  if not net then return false end
+  return net.send(event, payload, scope == nil and net.scope() or scope)
 end
 
 function M.ownVehicle()

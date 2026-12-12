@@ -1,10 +1,11 @@
+local net = require("arcade/net")
 local M = {}
 local RETRY_SECONDS = 2
 local REFRESH_SECONDS = 30
 local serial = 0
 
 local function sendProbe(payload)
-  if TriggerServerEvent then TriggerServerEvent("cnr_lightningClock", jsonEncode(payload)) end
+  return net.send("cnr_lightningClock", payload, net.scope())
 end
 
 function M.new(seed)

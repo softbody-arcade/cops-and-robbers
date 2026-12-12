@@ -74,18 +74,24 @@ function stepped(item, current, dir) {
   return item.max === undefined ? value : Math.min(item.max, value)
 }
 
-export function useSettings(state, send, beforeSend, list) {
+export function useSettings(state, send, beforeSend, list, captureScope = () => undefined) {
   const pending = ref({})
   const drafts = ref({})
   let inFlight = []
   let nextRequestId = Date.now() % 1000000000
   let saveTimer = null
+  let saveScope
+  let draftScopes = {}
 
   const settings = () => state.value.settings || {}
   const defaults = () => state.value.defaults || {}
 
+  function isPending(key) {
+    return key in pending.value && same(saveScope, captureScope())
+  }
+
   function valueOf(key) {
-    return key in pending.value ? pending.value[key] : settings()[key]
+    return isPending(key) ? pending.value[key] : settings()[key]
   }
 
   function hasDefault(key) {
@@ -109,11 +115,12 @@ export function useSettings(state, send, beforeSend, list) {
     return { key, label: key, unit: "" }
   }
 
-  function save(values, reset) {
+  function save(values, reset, scope = captureScope()) {
     const id = nextRequestId++
-    inFlight.push({ id, keys: Object.keys(values), values, reset })
+    inFlight = inFlight.filter(req => same(req.scope, captureScope()))
+    inFlight.push({ id, keys: Object.keys(values), values, reset, scope })
     beforeSend()
-    send({ action: "settings", id, values })
+    send({ action: "settings", id, values }, scope)
   }
 
   function flush() {
@@ -121,10 +128,15 @@ export function useSettings(state, send, beforeSend, list) {
     saveTimer = null
     const values = { ...pending.value }
     if (!Object.keys(values).length) return
-    save(values, false)
+    save(values, false, saveScope)
   }
 
-  function change(key, value) {
+  function change(key, value, scope = captureScope()) {
+    if (!same(scope, saveScope)) {
+      if (saveTimer !== null) flush()
+      pending.value = {}
+    }
+    saveScope = scope
     pending.value = { ...pending.value, [key]: value }
     clearTimeout(saveTimer)
     saveTimer = setTimeout(flush, SAVE_DELAY_MS)
@@ -139,6 +151,7 @@ export function useSettings(state, send, beforeSend, list) {
   }
 
   function setDraft(key, text) {
+    if (!(key in drafts.value)) draftScopes[key] = captureScope()
     drafts.value = { ...drafts.value, [key]: text }
   }
 
@@ -147,15 +160,17 @@ export function useSettings(state, send, beforeSend, list) {
     const d = { ...drafts.value }
     delete d[key]
     drafts.value = d
+    delete draftScopes[key]
   }
 
   function commitList(key) {
     const draft = drafts.value[key]
     if (draft === undefined) return
+    const origin = draftScopes[key]
     dropDraft(key)
     const list = draft.split(/[\s,]+/).filter(Boolean)
     if (same(list, valueOf(key))) return
-    pending.value = { ...pending.value, [key]: list }
+    change(key, list, origin)
     flush()
   }
 
@@ -164,26 +179,30 @@ export function useSettings(state, send, beforeSend, list) {
     change(key, defaultOf(key))
   }
 
-  function resetAll() {
+  function resetAll(scope = captureScope()) {
     if (!list.value) return
-    clearTimeout(saveTimer)
-    saveTimer = null
-    pending.value = {}
-    drafts.value = {}
+    if (same(scope, captureScope())) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+      pending.value = {}
+      drafts.value = {}
+      draftScopes = {}
+    }
     const own = new Set(Object.keys(list.value.own || {}))
     const values = {}
     for (const [k, v] of Object.entries(defaults())) {
       if (!own.has(k)) values[k] = v
     }
     if (!Object.keys(values).length) return
-    save(values, true)
+    save(values, true, scope)
   }
 
   function onReply(data) {
     const idx = data.id === undefined ? 0 : inFlight.findIndex(r => r.id === data.id)
     if (idx < 0) return null
     const req = inFlight.splice(idx, 1)[0]
-    if (req) {
+    if (data.ok && req && !same(req.scope, captureScope())) return null
+    if (req && same(req.scope, saveScope)) {
       const p = { ...pending.value }
       for (const k of req.keys) {
         if (k in p && same(p[k], req.values[k])) delete p[k]
@@ -204,6 +223,7 @@ export function useSettings(state, send, beforeSend, list) {
     saveTimer = null
     pending.value = {}
     drafts.value = {}
+    draftScopes = {}
     inFlight = []
   }
 
@@ -218,7 +238,7 @@ export function useSettings(state, send, beforeSend, list) {
   }
 
   return {
-    pending, drafts, valueOf, defaultOf, changed, save, change, step,
+    drafts, isPending, valueOf, defaultOf, changed, save, change, step,
     draftOf, setDraft, commitList, commitDrafts, resetOne, resetAll, onReply, clear, dispose,
   }
 }
