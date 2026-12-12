@@ -37,6 +37,7 @@ return function(h)
       local s = ctx.state
       s.original = s.panel.settings.headStartSeconds
       s.temporary = s.original == 17 and 18 or 17
+      s.restoreNeeded = true
       setHeadStart(SAVE, s.temporary, s.panel)
     end, function(ctx)
       local s = ctx.state
@@ -52,6 +53,7 @@ return function(h)
       if not s.reply or s.reply.id ~= RESTORE then return end
       assert(s.reply.ok, s.reply.text)
       if s.panel.settings.headStartSeconds ~= s.original then return end
+      s.restoreNeeded = false
       ctx.pass(SETTINGS)
       return true
     end),
@@ -77,7 +79,7 @@ return function(h)
       if not s.observe then return end
       if guihooks.trigger == s.observe then guihooks.trigger = s.trigger end
       if not copsAndRobbers then return end
-      if s.original and s.panel.settings.headStartSeconds ~= s.original then
+      if s.restoreNeeded then
         copsAndRobbers.panel({action = "settings", id = RESTORE, values = {headStartSeconds = s.original}, _cnr = s.panel._cnr})
       end
       copsAndRobbers.panel({action = "close"})
