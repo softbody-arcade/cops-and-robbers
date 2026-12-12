@@ -347,15 +347,23 @@ do
     local suite = loadSuite("cnr_75_vehicle_observation", env)
     local steps = {}
     local notes, passes, listeners = {}, {}, {}
+    local panelOpens = 0
     local ctx = {role="you", isOwn=true, t=0, state={},
       note=function(line) notes[#notes+1] = line end,
       pass=function(name, detail) passes[name] = detail or true end,
       listen=function(event, fn) listeners[event] = fn end,
-      send=function() end,
+      send=function(event, payload)
+        if event == "cnr_panel" and payload.action == "open" then panelOpens = panelOpens + 1 end
+      end,
     }
     for _, step in ipairs(suite) do steps[step.name] = step end
     local preflight = assert(steps["Private West Coast fixture"])
     preflight.enter(ctx)
+    assert(not preflight.poll(ctx) and panelOpens == 1)
+    assert(not preflight.poll(ctx) and panelOpens == 1)
+    ctx.t = 1
+    assert(not preflight.poll(ctx) and panelOpens == 2, "observer retries a missed panel open")
+    ctx.t = 0
     local settings = {}
     for _, key in ipairs({"autoNextRound","carMode","trafficPerPlayer","helicopter","weather","weatherChanges",
         "runnerCountdownSeconds","headStartSeconds","catchHoldSeconds","roundTimeLimitSeconds",

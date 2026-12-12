@@ -381,11 +381,15 @@ return function(h)
     ctx.listen("cnr_release", function() s.release = true end)
     ctx.listen("cnr_state", function(d) s.resetAllowed = d.resetAllowed == true end)
     ctx.listen("cnr_rebuild", function(d) s.rebuild = d end)
-    s.panelOpened = true
-    cnr_lib.send(ctx, "cnr_panel", {action="open"})
   end, function(ctx)
     local s = ctx.state
-    if not s.panel then return end
+    if not s.panel then
+      if ctx.t >= (s.panelOpenRetryAt or 0) then
+        s.panelOpened, s.panelOpenRetryAt = true, ctx.t + 1
+        cnr_lib.send(ctx, "cnr_panel", {action="open"})
+      end
+      return
+    end
     assert(s.panel.phase == "idle" and #s.panel.players == 1 and not s.panel.build,
       "requires a fresh lobby with one host and no existing evolving build")
     assert(not s.panel.players[1].sitOut, "host must be participating")
