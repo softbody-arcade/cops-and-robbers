@@ -21,11 +21,15 @@ return function(h)
     step("host panel opened", "Open the host panel and collect its current server view.", function(ctx)
       local s = ctx.state
       s.trigger = guihooks.trigger
-      s.observe = function(event, payload, ...)
+      s.replies = {}
+      s.observe = function(event, ...)
+        local payload = ...
         if event == "CnRPanel" and payload and payload._cnr then s.panel = payload end
-        if event == "CnRPanelReply" and payload and payload.id then s.reply = payload end
+        if event == "CnRPanelReply" and payload and (payload.id == SAVE or payload.id == RESTORE) then
+          s.replies[payload.id] = payload
+        end
         if event == "CnRBoard" and payload and payload._cnr then s.board = payload end
-        return s.trigger(event, payload, ...)
+        return s.trigger(event, ...)
       end
       guihooks.trigger = s.observe
       assert(copsAndRobbers.panel({action = "open"}), "host panel open was not sent")
@@ -41,8 +45,9 @@ return function(h)
       setHeadStart(SAVE, s.temporary, s.panel)
     end, function(ctx)
       local s = ctx.state
-      if not s.reply or s.reply.id ~= SAVE then return end
-      assert(s.reply.ok, s.reply.text)
+      local reply = s.replies[SAVE]
+      if not reply then return end
+      assert(reply.ok, reply.text)
       return s.panel.settings.headStartSeconds == s.temporary
     end),
     step(SETTINGS, "Restore the original value and verify the server acknowledgement.", function(ctx)
@@ -50,14 +55,16 @@ return function(h)
       setHeadStart(RESTORE, s.original, s.panel)
     end, function(ctx)
       local s = ctx.state
-      if not s.reply or s.reply.id ~= RESTORE then return end
-      assert(s.reply.ok, s.reply.text)
+      local reply = s.replies[RESTORE]
+      if not reply then return end
+      assert(reply.ok, reply.text)
       if s.panel.settings.headStartSeconds ~= s.original then return end
       s.restoreNeeded = false
       ctx.pass(SETTINGS)
       return true
     end),
-    step("leaderboard opened", "Open the leaderboard through its client bridge.", function()
+    step("leaderboard opened", "Open the leaderboard through its client bridge.", function(ctx)
+      ctx.state.board = nil
       assert(copsAndRobbers.board({action = "open"}), "leaderboard open was not sent")
     end, function(ctx)
       local b = ctx.state.board
