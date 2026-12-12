@@ -313,6 +313,7 @@ do
   local function carByID(id) if id == 12 then return car end end
   local game = {call=function() end}
   local picker = {pick=function() return "covet", "vehicles/covet/DXi_M.pc" end}
+  local function guiTrigger() return "forwarded" end
   local function setup(hasPriorVehicle, scoped)
     calls, installed, refuseRestore = {}, dispatcher, false
     local spawned = false
@@ -322,6 +323,7 @@ do
       MPConfig={getPlayerServerID=function() return 7 end},
       jsonDecode=function(data) return data end,
       TriggerServerEvent=function() end,
+      guihooks={trigger=guiTrigger},
       MPCoreNetwork={getCurrentServer=function() return {ip="127.0.0.1"} end},
       MPVehicleGE={
         getVehicleByGameID=function(id) if id == 12 then return entry end end,
@@ -346,8 +348,9 @@ do
       end,
     }, {__index=_G})
     env._G = env
+    local scope
     if scoped then
-      env.arcade.net = {observeVehicle=function() end, scope=function() return {} end}
+      env.arcade.net = {observeVehicle=function() end, scope=function() return scope end}
       env.arcade.cars.vehicleRegistrations = function() end
     end
     local suite = loadSuite("cnr_75_vehicle_observation", env)
@@ -362,10 +365,16 @@ do
         if event == "cnr_panel" and payload.action == "open" then panelOpens = panelOpens + 1 end
       end,
     }
-    if scoped then env.arcade.net.send = ctx.send end
+    if scoped then
+      env.copsAndRobbers = {panel=function(payload) return ctx.send("cnr_panel", payload) end}
+    end
     for _, step in ipairs(suite) do steps[step.name] = step end
     local preflight = assert(steps["Private West Coast fixture"])
     preflight.enter(ctx)
+    if scoped then
+      assert(not preflight.poll(ctx) and panelOpens == 0, "observer waits for attachment")
+      scope = {}
+    end
     assert(not preflight.poll(ctx) and panelOpens == 1)
     assert(not preflight.poll(ctx) and panelOpens == 1)
     ctx.t = 1
@@ -376,7 +385,14 @@ do
         "runnerCountdownSeconds","headStartSeconds","catchHoldSeconds","roundTimeLimitSeconds",
         "resetWaitSeconds","stillMaxSpeedKmh"}) do settings[key] = false end
     local panel = {phase="idle", players={{}}, settings=settings}
-    listeners.cnr_panelState(panel)
+    if scoped then
+      assert(env.guihooks.trigger("CnRPanel", panel) == "forwarded")
+      assert(not ctx.state.panel, "observer ignores the unscoped panel")
+      panel._cnr = scope
+      env.guihooks.trigger("CnRPanel", panel)
+    else
+      listeners.cnr_panelState(panel)
+    end
     if hasPriorVehicle then
       local ok, err = pcall(preflight.poll, ctx)
       assert(not ok and tostring(err):find("unrelated owned vehicle", 1, true) and not spawned,
@@ -384,7 +400,8 @@ do
       return
     end
     assert(preflight.poll(ctx))
-    listeners.cnr_panelReply({id="cnr75-random", ok=true})
+    local reply = {id="cnr75-random", ok=true}
+    if scoped then env.guihooks.trigger("CnRPanelReply", reply) else listeners.cnr_panelReply(reply) end
     local placement = assert(steps["default practice placement"])
     placement.enter(ctx)
     assert(not placement.poll(ctx))
@@ -465,7 +482,7 @@ do
     {instance=17, message="expected 1 native reset callbacks and packets"},
     {instance=16, packet=true, message="superseded registration"},
   }) do
-    env, ctx, suite, steps = setup(false, true)
+    env, ctx, suite, steps, notes, passes = setup(false, true)
     ctx.state.resetAllowed = true
     env.arcade.cars.frozen = function() return false end
     ctx.input = function()
@@ -487,6 +504,8 @@ do
       assert(ok and err, "observer accepts a native repair and its current scoped reset report")
     end
     suite.cleanup(ctx)
+    assert(env.guihooks.trigger == guiTrigger and passes["vehicle observer removed"],
+      "scoped observer cleanup should restore GUI hooks and record completion")
   end
 end
 

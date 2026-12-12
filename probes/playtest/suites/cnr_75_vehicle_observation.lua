@@ -29,8 +29,13 @@ local SCENARIO = {
   roundTimeLimitSeconds=0, resetWaitSeconds=0, stillMaxSpeedKmh=20,
 }
 
+local function panelAction(ctx, msg)
+  if ctx.state.viewHook then return copsAndRobbers.panel(msg) end
+  return cnr_lib.send(ctx, "cnr_panel", msg)
+end
+
 local function command(ctx, text)
-  cnr_lib.send(ctx, "cnr_panel", {action="command", text=text})
+  panelAction(ctx, {action="command", text=text})
 end
 
 local function owned(id)
@@ -188,6 +193,7 @@ local function install(ctx)
   checkInstalled(s)
   extensions.hook(HOOK_PROBE)
   assert(s.heartbeat == 1, "extension dispatcher did not reach the observer")
+  s.observerInstalled = true
 end
 
 local function finish(ctx, id, key, extra)
@@ -335,7 +341,8 @@ local function cleanup(ctx)
     attempt(function() restore(hook) end)
   end
   if s.picker then attempt(function() restore(s.picker) end) end
-  if s.hooks and #s.hooks == 5 and #errors == 0 then
+  if s.viewHook then attempt(function() restore(s.viewHook) end) end
+  if s.observerInstalled and #errors == 0 then
     attempt(function()
       local heartbeat = s.heartbeat
       extensions.hook(HOOK_PROBE)
@@ -344,11 +351,11 @@ local function cleanup(ctx)
     end)
   end
   if s.round then attempt(function() command(ctx, "stop") end) end
-  if s.build then attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="build", op="reset"}) end) end
+  if s.build then attempt(function() panelAction(ctx, {action="build", op="reset"}) end) end
   if s.saved then
-    attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-cleanup", values=s.saved}) end)
+    attempt(function() panelAction(ctx, {action="settings", id="cnr75-cleanup", values=s.saved}) end)
   end
-  if s.panelOpened then attempt(function() cnr_lib.send(ctx, "cnr_panel", {action="close"}) end) end
+  if s.panelOpened then attempt(function() panelAction(ctx, {action="close"}) end) end
   if s.autoSyncChanged then attempt(function() settings.setValue("autoSyncVehicles", s.autoSync) end) end
   if s.fixture and not s.round then
     attempt(function()
@@ -408,8 +415,23 @@ return function(h)
     assert(ctx.isOwn and server and server.ip == "127.0.0.1", "requires the managed local own client")
     assert(getMissionFilename():lower():find("/west_coast_usa/", 1, true), "West Coast USA is required")
     s.replies, s.aiReports = {}, {}
-    ctx.listen("cnr_panelState", function(d) s.panel = d end)
-    ctx.listen("cnr_panelReply", function(d) if d.id then s.replies[d.id] = d end end)
+    local function panelReply(d)
+      if d and d.id then s.replies[d.id] = d end
+    end
+    if arcade.net then
+      local prior = guihooks.trigger
+      local function wrapper(event, ...)
+        local payload = ...
+        if event == "CnRPanel" and payload and payload._cnr then s.panel = payload end
+        if event == "CnRPanelReply" then panelReply(payload) end
+        return prior(event, ...)
+      end
+      s.viewHook = {owner=guihooks, name="trigger", prior=prior, wrapper=wrapper}
+      guihooks.trigger = wrapper
+    else
+      ctx.listen("cnr_panelState", function(d) s.panel = d end)
+      ctx.listen("cnr_panelReply", panelReply)
+    end
     ctx.listen("cnr_roundSetup", function(d) s.roundSetup = d end)
     ctx.listen("cnr_release", function() s.release = true end)
     ctx.listen("cnr_state", function(d) s.resetAllowed = d.resetAllowed == true end)
@@ -417,9 +439,11 @@ return function(h)
   end, function(ctx)
     local s = ctx.state
     if not s.panel then
+      if s.viewHook and not arcade.net.scope() then return end
       if ctx.t >= (s.panelOpenRetryAt or 0) then
+        if not s.panelOpenRetryAt then ctx.note("Opening the fixture panel") end
         s.panelOpened, s.panelOpenRetryAt = true, ctx.t + 1
-        cnr_lib.send(ctx, "cnr_panel", {action="open"})
+        panelAction(ctx, {action="open"})
       end
       return
     end
@@ -431,6 +455,7 @@ return function(h)
       local veh = assert(core_vehicles.spawnNewVehicle("covet", {config=CONFIG, autoEnterVehicle=true}),
         "disposable stock Covet did not spawn")
       trackFixture(s, veh, nil, veh:getID())
+      ctx.note("Fixture panel received and stock Covet spawned")
     end
     local veh, key, id = personal()
     if not key or veh ~= s.fixture.veh or veh ~= getPlayerVehicle(0) then return end
@@ -448,7 +473,7 @@ return function(h)
       s.saved[key] = s.panel.settings[key]
       assert(s.saved[key] ~= nil, "missing original setting: " .. key)
     end
-    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-random", values=SCENARIO})
+    panelAction(ctx, {action="settings", id="cnr75-random", values=SCENARIO})
     return true
   end)
 
@@ -614,7 +639,7 @@ return function(h)
     assert(panelIs(ctx, "idle") and not s.panel.build, "synthetic evolving fixture requires an empty build store")
     s.build = true
     copsAndRobbers.newBuild({config=CONFIG})
-    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-evolving", values={carMode="evolving"}})
+    panelAction(ctx, {action="settings", id="cnr75-evolving", values={carMode="evolving"}})
   end, function(ctx)
     local s, p = ctx.state, ctx.state.panel
     local reply = s.replies["cnr75-evolving"]
@@ -655,7 +680,7 @@ return function(h)
     s.round = nil
     if not s.resetBuild then
       s.resetBuild = true
-      cnr_lib.send(ctx, "cnr_panel", {action="build", op="reset"})
+      panelAction(ctx, {action="build", op="reset"})
       return
     end
     if s.panel.build then return end
@@ -676,7 +701,7 @@ return function(h)
   end)
 
   step("Restore host settings", 20, function(ctx)
-    cnr_lib.send(ctx, "cnr_panel", {action="settings", id="cnr75-restore", values=ctx.state.saved})
+    panelAction(ctx, {action="settings", id="cnr75-restore", values=ctx.state.saved})
   end, function(ctx)
     local s = ctx.state
     local reply = s.replies["cnr75-restore"]
