@@ -70,6 +70,7 @@ import { useConfirm } from "./confirm.js"
 
 const props = defineProps({
   state: { type: Object, required: true },
+  scope: Object,
   store: { type: Object, required: true },
   list: { type: [Object, null], required: true },
 })
@@ -99,7 +100,7 @@ const visible = computed(() => props.list
   : [])
 
 function resetAll() {
-  confirm("all", true, () => props.store.resetAll())
+  confirm("all", true, props.scope, origin => props.store.resetAll(origin))
 }
 </script>
 

@@ -97,6 +97,7 @@ import { same } from "./settings.js"
 
 const props = defineProps({
   state: { type: Object, required: true },
+  scope: Object,
   store: { type: Object, required: true },
   filter: Object,
 })
@@ -146,18 +147,18 @@ function setMode(mode) {
 function startChosen() {
   if (!validChoice.value || !props.filter) return
   const config = choice.value.value
-  confirm("choose", !!build.value, () => {
-    emit("newBuild", { ...props.filter, config })
+  confirm("choose", !!build.value, props.scope, origin => {
+    emit("newBuild", { ...props.filter, config }, origin)
     choice.value = null
   })
 }
 
 function random() {
-  confirm("random", !!build.value, () => emit("newBuild", { ...props.filter, random: true }))
+  confirm("random", !!build.value, props.scope, origin => emit("newBuild", { ...props.filter, random: true }, origin))
 }
 
 function reset() {
-  confirm("reset", true, () => emit("resetBuild"))
+  confirm("reset", true, props.scope, origin => emit("resetBuild", origin))
 }
 
 onMounted(() => {

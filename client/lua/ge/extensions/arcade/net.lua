@@ -13,6 +13,9 @@ local CHANGED = "cnr_sessionChanged"
 local MODE = "cnr_mode"
 local RETRY_SECONDS = 1
 
+local definitions, replies, registrations = {}, {}, {}
+local operations, receipts = {}, {}
+
 local state = Session.new()
 local boot, ack, resync, resyncId, blockedAt
 local elapsed, alternate, outgoing = 0, false, 0
@@ -56,18 +59,133 @@ function M.scope()
   if not blockedAt then return state:scope() end
 end
 
-function M.send(event, payload, scope)
+function M.matches(scope, phase)
   local current = M.scope()
-  if not current or type(scope) ~= "table" or current.attachment ~= scope.attachment
-    or current.session ~= scope.session or current.phaseRev ~= scope.phaseRev then return false end
-  if scope.protocol ~= current.protocol or scope.authority ~= current.authority then return false end
+  return current and type(scope) == "table" and scope.protocol == current.protocol
+    and scope.authority == current.authority and scope.attachment == current.attachment
+    and scope.session == current.session and (not phase or scope.phaseRev == current.phaseRev)
+end
+
+local function sendScoped(event, payload, scope, current)
   local tagged = {}
   for key, value in pairs(payload or {}) do tagged[key] = value end
   outgoing = outgoing + 1
   current.seq = outgoing
+  current.phaseRev = scope.phaseRev
   current.operation = scope.operation
   tagged._cnr = current
   return transmit(event, tagged)
+end
+
+function M.send(event, payload, scope)
+  if not M.matches(scope, true) then return false end
+  return sendScoped(event, payload, scope, M.scope())
+end
+
+function M.pending(scope, kind)
+  local record = operations[kind]
+  return record and M.matches(scope) and record.id == scope.operation and record.phaseRev == scope.phaseRev
+end
+
+function M.reply(event, payload, scope)
+  local reply = replies[event]
+  if not reply or reply.continuous or not M.pending(scope, reply.kind) then return false end
+  receipts[event] = receipts[event] or {}
+  receipts[event][scope.operation] = payload
+  return sendScoped(event, payload, scope, M.scope())
+end
+
+function M.registration(event, origin)
+  local current = M.scope()
+  local reply = replies[event]
+  local record = reply and reply.continuous and operations[reply.kind]
+  if not current or not record then return end
+  if origin and (not M.matches(origin) or origin.operation ~= record.id) then return end
+  current.operation = record.id
+  return current
+end
+
+function M.report(event, payload, scope)
+  local current = M.registration(event)
+  if not current or not M.matches(scope, true) or current.operation ~= scope.operation then return false end
+  if replies[event].repeatReport then
+    receipts[event] = receipts[event] or {}
+    receipts[event][scope.operation] = payload
+  end
+  return sendScoped(event, payload, scope, current)
+end
+
+function M.view(event, payload, scope)
+  if scope then
+    payload._cnr = {
+      protocol = scope.protocol, authority = scope.authority, attachment = scope.attachment,
+      session = scope.session, phaseRev = scope.phaseRev,
+    }
+  end
+  guihooks.trigger(event, payload)
+end
+
+local function deliver(event, business, scope, view)
+  local definition = definitions[event]
+  if not definition or type(scope.operation) ~= "number" then return end
+  local kind = definition.kind
+  local existing = operations[kind]
+  if existing and existing.id > scope.operation then return end
+  local alreadyScheduled = existing and existing.id == scope.operation
+  operations[kind] = { id = scope.operation, phaseRev = scope.phaseRev, event = event }
+  local replyEvent = definition.reply
+  local receipt = receipts[replyEvent] and receipts[replyEvent][scope.operation]
+  if receipt then
+    if definition.continuous then
+      return M.report(replyEvent, receipt, M.registration(replyEvent))
+    end
+    return M.reply(replyEvent, receipt, scope)
+  end
+  if alreadyScheduled then return end
+  local replaces = definition.replaces
+  if replaces and operations[replaces] then
+    operations[replaces] = { id = scope.operation, phaseRev = scope.phaseRev }
+  end
+  return definition.handler(jsonEncode(business), scope, view)
+end
+
+local function reconcile(pending, view)
+  if type(pending) ~= "table" then return end
+  local previous = operations
+  operations = {}
+  local delivery = {}
+  for _, record in ipairs(pending) do
+    if type(record) == "table" and type(record.kind) == "string"
+      and type(record.id) == "number" and type(record.phaseRev) == "number" then
+      local kind = record.kind
+      local existing = previous[kind]
+      local definition = definitions[record.event]
+      if definition and definition.kind == kind then
+        if existing and existing.id == record.id then operations[kind] = existing end
+        delivery[#delivery + 1] = record
+      elseif not record.event and registrations[kind] then
+        operations[kind] = record
+      end
+    end
+  end
+  for _, record in ipairs(delivery) do
+    local origin = M.scope()
+    origin.operation, origin.phaseRev = record.id, record.phaseRev
+    deliver(record.event, record.payload, origin, view)
+  end
+end
+
+local function advance(previous, scope, phase)
+  if not previous or previous.attachment ~= scope.attachment or previous.session ~= scope.session then
+    operations, receipts = {}, {}
+  elseif previous.phaseRev ~= scope.phaseRev then
+    for kind, record in pairs(operations) do
+      local definition = definitions[record.event]
+      if definition and (definition.expiresOnPhase or definition.cancelPhase == phase) then
+        operations[kind] = nil
+      end
+    end
+  end
 end
 
 function M.requestState()
@@ -78,6 +196,14 @@ function M.requestState()
   if resync then return transmit(RESYNC, resync) end
 end
 
+local function missedOperation(event, meta)
+  local definition = definitions[event]
+  if not definition or type(meta) ~= "table" or type(meta.operation) ~= "number" or not M.matches(meta) then return false end
+  local record = operations[definition.kind]
+  local cached = receipts[definition.reply]
+  return (not record or record.id < meta.operation) and not (cached and cached[meta.operation])
+end
+
 local function receive(event, data)
   local packet = decode(data)
   if not packet then return end
@@ -86,16 +212,26 @@ local function receive(event, data)
     or packet._cnr.session < blockedAt) then return end
   local business, scope = state:receive(event, packet)
   if not business then
-    if scope == "unseen-session" or scope == "unseen-phase" then M.requestState() end
+    if scope == "unseen-session" or scope == "unseen-phase"
+      or (scope == "sequence" or scope == "phase") and missedOperation(event, packet._cnr) then M.requestState() end
     return
   end
   return business, scope
 end
 
-function M.on(event, handler, owner)
+function M.on(event, handler, owner, operation)
+  if operation then
+    operation.handler = handler
+    definitions[event] = operation
+    replies[operation.reply] = operation
+    if operation.continuous then registrations[operation.kind] = true end
+  end
   AddEventHandler(event, function(data)
     local business, scope = receive(event, data)
-    if business then return handler(jsonEncode(business), scope) end
+    if business then
+      if operation then return deliver(event, business, scope) end
+      return handler(jsonEncode(business), scope)
+    end
     if event == MODE and onVersion then
       local packet = decode(data)
       if packet and packet._cnr == nil and type(packet.version) == "string" and packet.version ~= version then
@@ -152,7 +288,10 @@ function M.start(applySnapshot, retire)
     else
       resync = nil
     end
-    if onSnapshot then onSnapshot(snapshot, scope, retired, not previous or retired) end
+    advance(previous, scope, snapshot.phase)
+    local finish = onSnapshot and onSnapshot(snapshot, scope, retired, not previous or retired)
+    reconcile(snapshot.operations, snapshot.view)
+    if finish then finish() end
   end, OWNER)
   AddEventHandler(CHANGED, function(data)
     local packet = decode(data)
@@ -160,7 +299,9 @@ function M.start(applySnapshot, retire)
       restart({ protocol = packet._cnr.protocol, authority = packet._cnr.authority,
         startup = packet.startup, version = packet.version })
     end
-    receive(CHANGED, data)
+    local previous = state:scope()
+    local transition, scope = receive(CHANGED, data)
+    if transition then advance(previous, scope, transition.phase) end
   end, OWNER)
   restartBootstrap()
 end
@@ -183,6 +324,7 @@ function M.leave()
   state:leave()
   boot, ack, resync, resyncId, blockedAt = nil, nil, nil, nil, nil
   outgoing = 0
+  operations, receipts = {}, {}
   if started then restartBootstrap() end
 end
 

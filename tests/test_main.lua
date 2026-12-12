@@ -5601,6 +5601,7 @@ test("normal and practice strikes are announced ahead around the moving server r
     else
       env.panel(1, "test cop")
       env.call("cnr_vehiclePicked", 1, PICK)
+      env.call("cnr_myVehicle", 1, '{"vid":0}')
       env.vehicles[1][8] = "pickup"
       env.call("cnr_aiVehicles", 1, '{"ai":[{"id":-10,"vid":8,"instance":1}]}')
     end
@@ -5999,17 +6000,14 @@ end)
 test("Practice AI sight survives a fresh client Lua state on the same connection", function()
   dofile("tests/client_stubs.lua")
   local env = boot({config='{"helicopter":false}'})
-  local function freshClientReports(previousClient, previousWire)
+  local function freshClientReports(previousClient)
     env.sent = {}
-    if previousWire then
-      previousWire:send("cnr_panel", { action = "command", text = "test runner" })
-    else
-      env.panel(1, "test runner")
-    end
     local hello = previousClient and previousClient.run(function() return arcadeNetHello end) or 1
     local client = bootWireClient({ previousHello = hello })
     local wire = env.connectClient(client, 1)
     wire:exchange()
+    wire:send("cnr_panel", { action = "command", text = "test runner" })
+    wire:down(function(message) return message.ev ~= "cnr_pickVehicle" end)
     wire:send("cnr_vehiclePicked", decodeJson(PICK))
     wire:down(function(message) return message.ev ~= "cnr_planStart" end)
     if env.lastSent("cnr_planStart") then
@@ -6051,7 +6049,7 @@ test("Practice AI sight survives a fresh client Lua state on the same connection
   assertEq(sendReport(oldSight), true, "first Practice")
   oldWire:send("cnr_panel", { action = "command", text = "end" })
   oldWire:down()
-  local _, _, _, newSight = freshClientReports(oldClient, oldWire)
+  local _, _, _, newSight = freshClientReports(oldClient)
   env.rawCall("cnr_aiVehicles", 1, oldCars)
   assertEq(sendReport(oldSight), nil, "delayed previous Practice")
   assertEq(sendReport(newSight), true, "Practice after Lua reload")

@@ -138,7 +138,7 @@ test("bootstrap retries a lost discovery and ACK and mode immediately sends a ta
   assertEq(ready._cnr.attachment, scope.attachment)
   assertEq(ready._cnr.seq, 1)
   env.sent = {}
-  assert(client.run(client.M.panel, { action = "command", text = "start rein" }))
+  assert(client.run(client.M.panel, { action = "command", text = "start rein", _cnr = scope }))
   wire:up(); wire:down()
   assert(env.lastSent("cnr_sessionChanged"))
   wire:send("cnr_vehiclePicked", { model = "pickup", config = "vehicles/pickup/base.pc" })
@@ -180,15 +180,19 @@ test("live client retires old scope before the reload bootstrap finishes", funct
     client.tick(0.25)
   end)
   assert(client.hud().result.nextIn > 0)
+  client.run(client.manager.ui, { action = "help", open = true })
   local old = assert(client.manager.net.scope())
   env.reload()
   wire:down()
   assertEq(client.manager.net.scope(), nil)
+  assertEq(client.hud().help.open, true)
+  assertEq(client.hud().result, nil)
   assertEq(client.manager.net.send("cnr_panel", { action = "open" }, old), false)
   wire:exchange()
   local new = assert(client.manager.net.scope())
   client.run(client.tick, 0.25)
   assertEq(client.hud().mode, "lobby")
+  assertEq(client.hud().help.open, true)
   assertEq(client.hud().result, nil)
   assertEq(new.authority, old.authority)
   assert(new.session > old.session)
@@ -297,8 +301,10 @@ local function sender(env, pid, scope)
     if not stale then
       scope.session, scope.phaseRev = env.boundary.session, env.boundary.phaseRev
     end
+    local origin = type(stale) == "table" and stale or not stale and env.operationScope(name, pid)
+    if origin then origin.seq = scope.seq else origin = scope end
     local bytes = type(packet) == "table" and serverBoot.encode(packet) or packet
-    raw(env, name, pid, serverBoot.tagBytes(bytes, scope))
+    raw(env, name, pid, serverBoot.tagBytes(bytes, origin))
   end
   scope.seq = 0
   return event
@@ -451,5 +457,439 @@ test("an attached runner refreshes prep and reroll without replacing or thawing 
   assert(client.run(client.manager.cars.frozen), "a reroll snapshot thawed the placed car")
   assertEq(#client.spawned, placements)
   assertEq(#client.replaced, replacements)
+  env.cleanup()
+end)
+
+test("GO uses the prep occurrence rendered before the click", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local scope = attach(env, 1, 1)
+  local act = sender(env, 1, scope)
+  local pickup = { model = "pickup", config = "vehicles/pickup/base.pc" }
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  local first = env.boundary.phaseRev
+  act("cnr_panel", { action = "command", text = "reroll" })
+  act("cnr_vehiclePicked", pickup)
+  assert(env.boundary.phaseRev > first)
+  scope.phaseRev = first
+  act("cnr_panel", { action = "command", text = "go" }, true)
+  assertEq(env.lastSent("cnr_countdown"), nil)
+  act("cnr_panel", { action = "command", text = "go" })
+  assert(env.lastSent("cnr_countdown"))
+  env.cleanup()
+end)
+
+test("a snapshot delivers a missed placement once and repeats only a lost receipt", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  for _ = 1, 4 do
+    wire:up(function(message) return message.ev ~= "cnr_startGridReady" end)
+    wire:down()
+  end
+  local act = sender(env, 2, attach(env, 2, 1))
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", { model = "pickup", config = "vehicles/pickup/base.pc" })
+  local start = client.manager.net.scope().session
+  wire:down(function(message) return message.ev == "cnr_roundSetup" end)
+  assertEq(client.manager.net.scope().session, start)
+  assert(client.lastSent("cnr_sessionResync"))
+  wire:exchange()
+  local count = #client.spawned + #client.replaced
+  assertEq(count, 1)
+  client.run(client.tick, 0.6)
+  local first = decodeJson(assert(client.lastSent("cnr_myVehicle")))
+  assert(first._cnr.operation)
+  env.vehicles[1][first.vid] = "pickup"
+  wire:up(function(message) return message.ev ~= "cnr_myVehicle" end)
+  assert(client.run(client.manager.net.requestState))
+  wire:exchange()
+  local again = decodeJson(assert(client.lastSent("cnr_myVehicle")))
+  assertEq(again.vid, first.vid)
+  assertEq(again._cnr.operation, first._cnr.operation)
+  assert(again._cnr.seq > first._cnr.seq)
+  assertEq(#client.spawned + #client.replaced, count)
+  assert(env.logHas("Reinder placed the round car"))
+  env.cleanup()
+end)
+
+local pickup = { model = "pickup", config = "vehicles/pickup/base.pc" }
+
+local function advance(env, seconds)
+  env.clock = env.clock + seconds
+  env.rawCall("cnr_tick")
+end
+
+local function messages(env, event, pid)
+  local result = {}
+  for _, item in ipairs(env.sent) do
+    if item.ev == event and (not pid or item.pid == pid) then
+      result[#result + 1] = decodeJson(item.data)
+    end
+  end
+  return result
+end
+
+test("a rejected Start keeps its session and a practice takeover ends before the new pick", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local scope = attach(env, 1, 1)
+  local act = sender(env, 1, scope)
+  attach(env, 2, 1)
+  env.sent = {}
+  act("cnr_panel", { action = "command", text = "start someone-else" })
+  assertEq(#messages(env, "cnr_sessionChanged"), 0)
+  assertEq(env.boundary.session, scope.session)
+  act("cnr_panel", { action = "command", text = "test runner" })
+  act("cnr_vehiclePicked", pickup)
+  local practice = env.boundary.session
+  env.sent = {}
+  act("cnr_panel", { action = "command", text = "start rein" })
+  local result, picking = table.unpack(messages(env, "cnr_sessionChanged"))
+  assertEq(#messages(env, "cnr_sessionChanged"), 2)
+  assertEq(result._cnr.session, practice + 1)
+  assertEq(last(env, "cnr_roundEnd")._cnr.session, result._cnr.session)
+  assertEq(picking._cnr.session, practice + 2)
+  assertEq(last(env, "cnr_pickVehicle")._cnr.session, picking._cnr.session)
+  env.cleanup()
+end)
+
+test("zero head start still advances runner release and cop release in effect order", function()
+  local env = serverBoot.boot({ rawTransport = true, config = '{"headStartSeconds":0,"helicopter":false}' })
+  local act = sender(env, 1, attach(env, 1, 1))
+  attach(env, 2, 1)
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  act("cnr_panel", { action = "command", text = "go" })
+  local countdown = last(env, "cnr_countdown")
+  env.sent = {}
+  advance(env, countdown.seconds)
+  local headStart, running = table.unpack(messages(env, "cnr_sessionChanged"))
+  local runner, cops = last(env, "cnr_runnerGo"), last(env, "cnr_release")
+  assertEq(#messages(env, "cnr_sessionChanged"), 2)
+  assertEq(headStart.phase, "headstart")
+  assertEq(running.phase, "running")
+  assertEq(headStart._cnr.phaseRev, countdown._cnr.phaseRev + 1)
+  assertEq(runner._cnr.phaseRev, headStart._cnr.phaseRev)
+  assertEq(cops._cnr.phaseRev, running._cnr.phaseRev)
+  assert(headStart._cnr.seq < runner._cnr.seq and runner._cnr.seq < running._cnr.seq and running._cnr.seq < cops._cnr.seq)
+  env.cleanup()
+end)
+
+test("a saved settings view cannot be replayed across lobby, prep and results", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local host, ack = attach(env, 1, 1)
+  attach(env, 2, 1)
+  local act = sender(env, 1, host)
+  act("cnr_panel", { action = "open" })
+  local lobby = last(env, "cnr_panelState")._cnr
+  act("cnr_panel", { action = "settings", values = { headStartSeconds = 12 } }, lobby)
+  assertEq(last(env, "cnr_panelReply").ok, true)
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  local settings = { action = "settings", values = { headStartSeconds = 18 } }
+  env.sent = {}
+  act("cnr_panel", settings, lobby)
+  assertEq(env.lastSent("cnr_panelReply"), nil)
+  act("cnr_panel", { action = "command", text = "stop" })
+  env.sent = {}
+  act("cnr_panel", settings, lobby)
+  assertEq(env.lastSent("cnr_panelReply"), nil)
+  raw(env, "cnr_sessionAck", 1, ack)
+  local snapshot = last(env, "cnr_sessionSnapshot")
+  assertEq(snapshot.view.role, "result")
+  assertEq(snapshot.view.settings.headStartSeconds, 12)
+  env.cleanup()
+end)
+
+test("old pick and placement IDs cannot complete reroll requests with fresh phase and sequence", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local host, ack = attach(env, 1, 1)
+  local act = sender(env, 1, host)
+  attach(env, 2, 1)
+  act("cnr_panel", { action = "command", text = "start rein" })
+  local pick = last(env, "cnr_pickVehicle")._cnr
+  act("cnr_vehiclePicked", pickup)
+  local place = messages(env, "cnr_roundSetup", 1)[1]._cnr
+  act("cnr_panel", { action = "command", text = "reroll" })
+  local newPick = last(env, "cnr_pickVehicle")._cnr
+  assert(newPick.operation ~= pick.operation)
+  pick.phaseRev = newPick.phaseRev
+  env.sent = {}
+  pick.seq = 1000
+  raw(env, "cnr_vehiclePicked", 1, { _cnr = pick, model = pickup.model, config = pickup.config })
+  assertEq(env.lastSent("cnr_roundSetup"), nil)
+  act("cnr_vehiclePicked", pickup)
+  local newPlace = messages(env, "cnr_roundSetup", 1)[1]._cnr
+  assert(newPlace.operation ~= place.operation)
+  place.phaseRev = newPlace.phaseRev
+  env.sent = {}
+  act("cnr_myVehicle", { vid = 0 }, place)
+  assertEq(env.lastSent("cnr_roundCars"), nil)
+  act("cnr_myVehicle", { vid = 0 })
+  raw(env, "cnr_sessionAck", 1, ack)
+  assertEq(last(env, "cnr_sessionSnapshot").view.roundCars.keys[1], "1-0")
+  env.cleanup()
+end)
+
+test("grid retries reuse the issued operation and a reply cannot borrow a new request id", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local act = sender(env, 1, attach(env, 1, 1))
+  attach(env, 2, 1)
+  act("cnr_startGridReady", {})
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  local old = last(env, "cnr_planStart")
+  advance(env, 1)
+  local retry = last(env, "cnr_planStart")
+  assertEq(retry.id, old.id)
+  assertEq(retry._cnr.operation, old._cnr.operation)
+  assert(retry._cnr.seq > old._cnr.seq)
+  act("cnr_panel", { action = "command", text = "stop" })
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  local new = last(env, "cnr_planStart")
+  old._cnr.session, old._cnr.phaseRev = new._cnr.session, new._cnr.phaseRev
+  env.sent = {}
+  act("cnr_startGrid", { id = new.id, slots = { false, false } }, old._cnr)
+  assertEq(env.lastSent("cnr_roundSetup"), nil)
+  act("cnr_startGrid", { id = new.id, slots = { false, false } })
+  assert(env.lastSent("cnr_roundSetup"))
+  env.cleanup()
+end)
+
+test("evolving setup timeout replaces the request and a spent receipt cannot finish a rebuild", function()
+  local env = serverBoot.boot({ rawTransport = true, config = '{"carMode":"evolving"}',
+    files = { ["data/build.json"] = '{"model":"pickup","name":"Pickup","parts":{"pickup_engine":"v8"},"step":0}' },
+  })
+  local runner = sender(env, 1, attach(env, 1, 1))
+  local cop = sender(env, 2, attach(env, 2, 1))
+  runner("cnr_panel", { action = "command", text = "start rein" })
+  local placed = messages(env, "cnr_roundSetup", 1)[1]._cnr
+  runner("cnr_myVehicle", { vid = 0 })
+  cop("cnr_myVehicle", { vid = 0 })
+  runner("cnr_panel", { action = "apply" })
+  local setup = last(env, "cnr_requestSetup")._cnr
+  advance(env, 5)
+  local rebuild = messages(env, "cnr_rebuild", 1)[1]
+  assert(rebuild._cnr.operation ~= setup.operation)
+  runner("cnr_setup", { model = "pickup", parts = { pickup_engine = "v12" } }, setup)
+  assertEq(#messages(env, "cnr_rebuild"), 2)
+  placed.phaseRev = rebuild._cnr.phaseRev
+  runner("cnr_myVehicle", { vid = 0, rebuild = rebuild.rebuild }, placed)
+  cop("cnr_myVehicle", { vid = 0, rebuild = rebuild.rebuild })
+  assertEq(env.lastSent("cnr_applied"), nil)
+  runner("cnr_myVehicle", { vid = 0, rebuild = rebuild.rebuild })
+  assert(env.lastSent("cnr_applied"))
+  env.cleanup()
+end)
+
+test("unanswered pick cancels and unanswered placement keeps the runner and cop outcomes", function()
+  for _, missing in ipairs({ "pick", "runner", "cop" }) do
+    local env = serverBoot.boot({ rawTransport = true })
+    local host, ack = attach(env, 1, 1)
+    local runner = sender(env, 1, host)
+    local cop = sender(env, 2, attach(env, 2, 1))
+    runner("cnr_panel", { action = "command", text = "start rein" })
+    if missing == "pick" then
+      advance(env, 10)
+      assertEq(last(env, "cnr_roundEnd").reason, "cancelled")
+    else
+      runner("cnr_vehiclePicked", pickup)
+      if missing == "runner" then cop("cnr_myVehicle", { vid = 0 }) else runner("cnr_myVehicle", { vid = 0 }) end
+      advance(env, 20)
+      if missing == "runner" then
+        assertEq(last(env, "cnr_roundEnd").reason, "cancelled")
+      else
+        local _, target = last(env, "cnr_spectate")
+        assertEq(target, 2)
+        local copView = discover(env, 2, 1)
+        raw(env, "cnr_sessionAck", 2, copView)
+        assertEq(last(env, "cnr_sessionSnapshot").view.role, "spectator")
+        assertEq(env.lastSent("cnr_roundEnd").pid, -1)
+        raw(env, "cnr_sessionAck", 1, ack)
+        assertEq(last(env, "cnr_sessionSnapshot").view.role, "runner")
+      end
+    end
+    env.cleanup()
+  end
+end)
+
+test("an old station reply cannot install discovery on a replacement connection", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  raw(env, "onPlayerJoin", 1)
+  local old = attach(env, 1, 1)
+  local first = last(env, "cnr_requestStations")
+  raw(env, "onPlayerDisconnect", 1)
+  raw(env, "onPlayerJoin", 1)
+  local host = attach(env, 1, 2)
+  local second = last(env, "cnr_requestStations")
+  assert(second._cnr.operation ~= first._cnr.operation)
+  assert(second._cnr.attachment ~= old.attachment)
+  local act = sender(env, 1, host)
+  local stations = { map = second.map, requestId = second.requestId, stations = {{ x = 25, y = 30, z = 0, r = 10 }} }
+  local bytes = assert(Util.JsonEncode(stations))
+  first._cnr.seq = 1
+  raw(env, "cnr_stations", 1, serverBoot.tagBytes(bytes, first._cnr))
+  assertEq(env.logHas("gas stations detected"), false)
+  first._cnr.attachment = host.attachment
+  act("cnr_stations", stations, first._cnr)
+  assertEq(env.logHas("gas stations detected"), false)
+  act("cnr_stations", stations)
+  assert(env.logHas("gas stations detected"))
+  env.cleanup()
+end)
+
+test("only the current Practice AI registration can confirm an owned car", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local scope, ack = attach(env, 1, 1)
+  local act = sender(env, 1, scope)
+  act("cnr_sitOut", { on = true })
+  act("cnr_panel", { action = "command", text = "test runner" })
+  act("cnr_vehiclePicked", pickup)
+  local first = last(env, "cnr_setupAI")._cnr
+  act("cnr_panel", { action = "command", text = "reroll" })
+  act("cnr_vehiclePicked", pickup)
+  local second = last(env, "cnr_setupAI")._cnr
+  assert(second.operation ~= first.operation)
+  env.vehicles[1][1] = "pickup"
+  local report = { ai = {{ id = -10, vid = 1, instance = 1 }} }
+  first.phaseRev = second.phaseRev
+  act("cnr_aiVehicles", report, first)
+  raw(env, "cnr_sessionAck", 1, ack)
+  assertEq(next(last(env, "cnr_sessionSnapshot").view.ai), nil)
+  act("cnr_aiVehicles", report)
+  raw(env, "cnr_sessionAck", 1, ack)
+  assertEq(last(env, "cnr_sessionSnapshot").view.ai["-10"].vid, 1)
+  env.cleanup()
+end)
+
+test("the same connection recovers a Practice bystander and genuine rejoin becomes a spectator", function()
+  local env = serverBoot.boot({ rawTransport = true, config = '{"weather":"thunderstorm","helicopter":false}' })
+  local host = sender(env, 1, attach(env, 1, 1))
+  local copScope, copAck = attach(env, 2, 1)
+  local cop = sender(env, 2, copScope)
+  cop("cnr_panel", { action = "open" })
+  cop("cnr_board", { action = "filter", map = "all" })
+  cop("cnr_sitOut", { on = true })
+  host("cnr_panel", { action = "command", text = "test runner" })
+  host("cnr_vehiclePicked", pickup)
+  host("cnr_myVehicle", { vid = 0 })
+  env.sent = {}
+  raw(env, "cnr_sessionAck", 2, copAck)
+  local practice = last(env, "cnr_sessionSnapshot")
+  assertEq(#env.sent, 1)
+  assertEq(practice.view.role, "bystander")
+  assertEq(practice.view.panel.phase, "prep")
+  assertEq(practice.view.board.filter, "all")
+  assertEq(practice.view.sitOut, true)
+  assertEq(practice.view.roundCars.keys[1], "1-0")
+  host("cnr_panel", { action = "command", text = "stop" })
+  cop("cnr_sitOut", { on = false })
+  host("cnr_panel", { action = "command", text = "start rein" })
+  host("cnr_vehiclePicked", pickup)
+  host("cnr_myVehicle", { vid = 0 })
+  cop("cnr_myVehicle", { vid = 0 })
+  host("cnr_panel", { action = "command", text = "go" })
+  env.sent = {}
+  raw(env, "cnr_sessionAck", 2, copAck)
+  local chase = last(env, "cnr_sessionSnapshot")
+  assertEq(#env.sent, 1)
+  assertEq(chase.view.role, "cop")
+  assertEq(chase.view.round.phase, "countdown")
+  assertEq(chase.view.lightning.lightningSeed, chase.view.round.sky.lightningSeed)
+  assertEq(#chase.view.roundCars.keys, 2)
+  raw(env, "onPlayerDisconnect", 2)
+  raw(env, "onPlayerJoin", 2)
+  local rejoined = attach(env, 2, 2)
+  assert(rejoined.attachment ~= copScope.attachment)
+  assertEq(last(env, "cnr_sessionSnapshot").view.role, "spectator")
+  local _, recipient = last(env, "cnr_spectate")
+  assertEq(recipient, 2)
+  env.cleanup()
+end)
+
+test("an overtaken setup recovers on the original phase while the current countdown stays visible", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  for _ = 1, 4 do
+    wire:up(function(message) return message.ev ~= "cnr_startGridReady" end)
+    wire:down()
+  end
+  local act = sender(env, 2, attach(env, 2, 1))
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  local late
+  wire:down(function(message)
+    if message.ev == "cnr_roundSetup" then late = message return false end
+    return true
+  end)
+  act("cnr_panel", { action = "command", text = "go" })
+  wire:down()
+  local current = client.manager.net.scope()
+  local setup = decodeJson(late.data)
+  assert(current.phaseRev > setup._cnr.phaseRev)
+  client.run(client.rawFire, late.ev, late.data)
+  assert(client.lastSent("cnr_sessionResync"))
+  wire:exchange()
+  client.run(client.tick, 0.6)
+  assertEq(client.hud().center.label, "RUNNER STARTS IN")
+  local placement = decodeJson(assert(client.lastSent("cnr_myVehicle")))
+  assertEq(placement._cnr.operation, setup._cnr.operation)
+  assertEq(placement._cnr.phaseRev, setup._cnr.phaseRev)
+  env.vehicles[1][placement.vid] = "pickup"
+  wire:exchange()
+  assert(env.logHas("Reinder placed the round car"))
+  env.cleanup()
+end)
+
+test("panel bridge sends the displayed scope after notices and refuses earlier prep on reroll", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  for _ = 1, 4 do
+    wire:up(function(message) return message.ev ~= "cnr_startGridReady" end)
+    wire:down()
+  end
+  local act = sender(env, 2, attach(env, 2, 1))
+  assert(client.run(client.M.panel, { action = "open" }))
+  wire:exchange()
+  act("cnr_panel", { action = "command", text = "start rein" })
+  act("cnr_vehiclePicked", pickup)
+  advance(env, 0.25)
+  wire:down()
+  local first = client.lastTrigger("CnRPanel")._cnr
+  act("cnr_panel", { action = "command", text = "reroll" })
+  act("cnr_vehiclePicked", pickup)
+  advance(env, 0.25)
+  wire:down()
+  local second = client.lastTrigger("CnRPanel")._cnr
+  assert(second.phaseRev > first.phaseRev)
+  assertEq(client.run(client.M.panel, { action = "command", text = "go", _cnr = first }), false)
+  wire:exchange()
+  assertEq(env.lastSent("cnr_countdown"), nil)
+  act("cnr_panel", { action = "command", text = "test runner" })
+  wire:down()
+  assert(client.lastTrigger("CnRPanelReply") or env.lastSent("cnr_panelReply"))
+  assert(client.run(client.M.panel, { action = "command", text = "go", _cnr = second }))
+  wire:up()
+  assert(env.lastSent("cnr_countdown"))
+  env.cleanup()
+end)
+
+test("the Lua app entry points open the board and save scoped settings through the wire", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  wire:exchange()
+  assert(client.run(client.M.board, { action = "open" }))
+  assert(client.run(client.M.panel, { action = "open" }))
+  wire:exchange()
+  local board = client.lastTrigger("CnRBoard")
+  local panel = client.lastTrigger("CnRPanel")
+  assertEq(board.filter, "west_coast_usa")
+  assertEq(board._cnr.attachment, panel._cnr.attachment)
+  assert(client.run(client.M.panel, { action = "settings", _cnr = panel._cnr, id = "view-settings",
+    values = { headStartSeconds = 12 } }))
+  wire:exchange()
+  assertEq(client.lastTrigger("CnRPanelReply").id, "view-settings")
+  assertEq(client.lastTrigger("CnRPanelReply").ok, true)
+  assertEq(client.lastTrigger("CnRPanel").settings.headStartSeconds, 12)
   env.cleanup()
 end)

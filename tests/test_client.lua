@@ -1392,6 +1392,7 @@ end)
 test("starting a build reads the chosen config and sends its parts", function()
   local env = bootClient({ configs = CONFIGS, origins = ORIGINS,
     files = { ["/vehicles/pickup/base.pc"] = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = { gear1 = 3.1 } } } })
+  env.fire("cnr_panelState", { phase = "idle" })
   env.M.newBuild({ config = "vehicles/pickup/base.pc" })
   local msg = env.lastSent("cnr_panel")
   assertEq(msg.action, "build"); assertEq(msg.op, "new"); assertEq(msg.model, "pickup")
@@ -1594,6 +1595,7 @@ test("a random new build skips cars that can't start a build", function()
     ["/vehicles/pickup/old.pc"] = { format = 4, partsTree = {} },
     ["/vehicles/pickup/base.pc"] = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = {} },
   } })
+  env.fire("cnr_panelState", { phase = "idle" })
   for _ = 1, 5 do
     env.sent = {}
     env.M.newBuild({ random = true })
@@ -1886,6 +1888,7 @@ end)
 
 test("Apply from the HUD sends the apply action", function()
   local env = bootClient()
+  env.fire("cnr_roundSetup", copy(EVOLVING_RUNNER))
   arcade.ui({ action = "apply" })
   assertEq(env.lastSent("cnr_panel").action, "apply")
 end)

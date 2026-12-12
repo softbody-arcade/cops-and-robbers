@@ -126,6 +126,7 @@ const RESULT_LEAD = {
 
 const props = defineProps({
   state: { type: Object, required: true },
+  scope: Object,
   mapLabel: String,
   pick: String,
 })
@@ -253,7 +254,7 @@ function stateTone(p) {
 }
 
 function cancelChase() {
-  confirm("cancel", true, () => emit("command", "stop"))
+  confirm("cancel", true, props.scope, origin => emit("command", "stop", origin))
 }
 </script>
 

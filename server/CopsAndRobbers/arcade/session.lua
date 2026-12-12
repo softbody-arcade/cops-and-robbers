@@ -34,6 +34,8 @@ function Session.new(authority, previousSession)
     seq = 0,
     phaseRev = 0,
     ordinal = 0,
+    nextOperation = 0,
+    operations = {},
     players = {},
   }, State)
 end
@@ -44,6 +46,7 @@ function State:begin(phase)
   self.seq = 0
   self.phaseRev = 1
   self.phaseName = phase
+  self.operations = {}
   return self.session
 end
 
@@ -52,6 +55,32 @@ function State:phase(phase)
   self.phaseRev = nextCounter(self.phaseRev)
   self.phaseName = phase
   return self.phaseRev
+end
+
+function State:operation(kind, pid, shared)
+  local player = self.players[pid]
+  local slots = self.operations[pid] or {}
+  self.operations[pid] = slots
+  if not shared then self.nextOperation = nextCounter(self.nextOperation) end
+  local record = {
+    id = shared or self.nextOperation, kind = kind, pid = pid,
+    attachment = player and player.attachment, phaseRev = self.phaseRev,
+  }
+  slots[kind] = record
+  return record
+end
+
+function State:pending(kind, pid)
+  local slots = self.operations[pid]
+  return slots and slots[kind]
+end
+
+function State:forget(kind, pid, id)
+  local record = self:pending(kind, pid)
+  if record and (id == nil or record.id == id) then
+    self.operations[pid][kind] = nil
+    return record
+  end
 end
 
 function State:tag(payload, scope)
@@ -139,7 +168,13 @@ function State:accept(pid, meta, policy)
   if not policy.resync then
     if meta.session ~= self.session then return nil, "session" end
     if policy.phase and meta.phaseRev ~= self.phaseRev then return nil, "phase" end
-    if policy.operation ~= nil and meta.operation ~= policy.operation then return nil, "operation" end
+    if policy.operation ~= nil then
+      local expected = policy.operation
+      if type(expected) ~= "table" then
+        if expected == false or meta.operation ~= expected then return nil, "operation" end
+      elseif expected.id ~= meta.operation or expected.attachment ~= meta.attachment
+        or (not expected.continuous and meta.phaseRev ~= expected.phaseRev) then return nil, "operation" end
+    end
     if meta.seq <= player.seq then return nil, "sequence" end
     player.seq = meta.seq
   end
@@ -155,7 +190,7 @@ function State:accept(pid, meta, policy)
 end
 
 function State:leave(pid)
-  self.players[pid] = nil
+  self.players[pid], self.operations[pid] = nil, nil
 end
 
 return Session

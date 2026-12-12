@@ -18,14 +18,14 @@ function messages.new(options)
     return MP.TriggerClientEvent(pid, event, Util.JsonEncode(payload or {}))
   end
 
-  function m.send(pid, event, payload)
+  function m.send(pid, event, payload, operation)
     if not validRecipient(pid) then return end
     if options.channel then
       local session = options.channel()
       if not session then return false, "session authority unavailable" end
       local player = session.players[pid]
       if pid ~= -1 and not (player and player.attachment) then return false, "client not attached" end
-      payload = session:tag(payload, { attachment = player and player.attachment })
+      payload = session:tag(payload, { attachment = player and player.attachment, operation = operation })
     end
     return MP.TriggerClientEvent(pid, event, Util.JsonEncode(payload or {}))
   end

@@ -1,3 +1,4 @@
+local net = require("arcade/net")
 local carModes = require("arcade/carModes")
 local carUtil = require("arcade/carUtil")
 local clock = require("arcade/clock")
@@ -212,7 +213,7 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   newRound(id, opts and opts.practice)
   retired = nil
   if initialGrid then pos, rot = nil, nil end
-  placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name }
+  placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name, scope = opts and opts.scope }
   return id
 end
 
@@ -246,14 +247,14 @@ function M.roundCarsChanged()
   if retired and ownKey() ~= retired.key then retired = nil end
 end
 
-function M.adoptReplacement()
+function M.adoptReplacement(practice)
   local key = ownKey()
   local entry = key and MPVehicleGE.getVehicles()[key]
   local id = entry and not entry.isDeleted and entry.isSpawned ~= false and tonumber(entry.gameVehicleID)
   round = nil
   if retired and retired.id == id and retired.key == key then return nil end
   if id and getObjectByID(id) and MPVehicleGE.isOwn(id) then
-    newRound(id)
+    newRound(id, practice)
     return id
   end
 end
@@ -281,7 +282,12 @@ end
 function M.placementStep()
   local p, now = placement, clock.now()
   local events = {}
-  if not p or (p.at and now < p.at) then return events end
+  if not p then return events end
+  if p.scope and not net.pending(p.scope, "car") then
+    placement = nil
+    return events
+  end
+  if p.at and now < p.at then return events end
   local veh = getObjectByID(p.id)
   if not veh then
     M.retire(p.id)
@@ -299,7 +305,7 @@ function M.placementStep()
   local vid = carUtil.serverVid(veh)
   if vid then
     placement = nil
-    events[#events + 1] = { kind = "registered", id = p.id, vid = vid }
+    events[#events + 1] = { kind = "registered", id = p.id, vid = vid, scope = p.scope }
   end
   return events
 end

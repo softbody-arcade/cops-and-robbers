@@ -141,11 +141,22 @@ local function installFixtureTransport(env)
     }, { attachment = attachment }))
   end
 
+  local operation = 0
+  local operationEvents = {
+    cnr_pickVehicle = true, cnr_planStart = true, cnr_requestSetup = true,
+    cnr_roundSetup = true, cnr_rebuild = true, cnr_paint = true, cnr_requestStations = true,
+    cnr_setupAI = true, cnr_trafficStart = true,
+  }
   function env.fire(event, data)
     local manager = rawget(_G, "arcade")
     if manager and manager.net and not manager.net.scope() then env.attach() end
     local packet = type(data) == "table" and data or jsonDecode(data) or {}
-    return env.rawFire(event, server:tag(packet, { attachment = attachment }))
+    local id
+    if operationEvents[event] then
+      operation = operation + 1
+      id = operation
+    end
+    return env.rawFire(event, server:tag(packet, { attachment = attachment, operation = id }))
   end
 end
 

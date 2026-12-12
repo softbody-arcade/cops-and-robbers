@@ -2,15 +2,24 @@ import { ref, onMounted, onErrorCaptured } from "vue"
 import { useEvents } from "@/services/events"
 import { useBridge } from "@/bridge"
 
+export function viewScope(data) {
+  const scope = data?._cnr
+  if (!scope || typeof scope !== "object") return
+  const { protocol, authority, session, phaseRev, attachment } = scope
+  return Object.freeze({ protocol, authority, session, phaseRev, attachment })
+}
+
 export function useCnrHud(app) {
   const { api } = useBridge()
   const events = useEvents()
   const hud = ref({ visible: false })
   const prefsRows = ref([])
+  let scope
   let lastReport = ""
   let lastReportAt = 0
 
   function ui(msg) {
+    if (scope && ["apply", "sitOut", "color"].includes(msg.action)) msg = { ...msg, _cnr: scope }
     api.engineLua(`if arcade then arcade.ui(${api.serializeToLua(msg)}) end`)
   }
 
@@ -40,7 +49,9 @@ export function useCnrHud(app) {
   events.on("CnRHud", data => {
     const state = data && typeof data === "object" ? data : { visible: false }
     if (!state.visible) prefsRows.value = []
-    hud.value = state
+    scope = state.visible ? viewScope(state) : undefined
+    const { _cnr, ...view } = state
+    hud.value = view
   })
 
   events.on("ArcadePrefsList", data => {

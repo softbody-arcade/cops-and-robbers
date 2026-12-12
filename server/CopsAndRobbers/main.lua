@@ -93,7 +93,7 @@ local function ingress(pid, bytes, handler, policy)
   if not live(pid) then return end
   local packet = decode(bytes)
   if not packet then return end
-  local scope = session:accept(pid, packet._cnr, policy)
+  local scope = session:accept(pid, packet._cnr, type(policy) == "string" and cycle:policy(policy, pid, packet) or policy)
   if not scope then return end
   packet._cnr = nil
   return handler(packet, scope)
@@ -117,6 +117,7 @@ end
 local function snapshot(pid, correlation)
   correlation.phase = session.phaseName
   correlation.view = cycle:snapshot(pid)
+  correlation.operations = cycle:operations(pid)
   return send(pid, "cnr_sessionSnapshot", correlation)
 end
 
@@ -136,12 +137,14 @@ end
 function cnrOnSessionAck(pid, bytes)
   local packet = control(pid, bytes)
   if not packet or packet.authority ~= process.authority then return end
-  local attachment = session:acknowledge(pid, packet.challenge, packet.hello, packet.attachment)
+  local attachment, installed = session:acknowledge(pid, packet.challenge, packet.hello, packet.attachment)
   if not attachment then return end
+  if installed then cycle:attachmentChanged(pid) end
   local initial = awaitingJoin[pid] == true
   local delivered = snapshot(pid, { challenge = packet.challenge, hello = packet.hello, initial = initial })
   if initial and delivered ~= false then
     awaitingJoin[pid] = nil
+    session.players[pid].joined = true
     cycle:onPlayerJoin(pid)
   end
 end
@@ -155,13 +158,13 @@ function cnrOnSessionResync(pid, bytes)
 end
 
 function cnrOnLightningClock(pid, bytes)
-  return ingress(pid, bytes, function(packet) return ctx.conditions:onClockRequest(pid, packet) end)
+  return ingress(pid, bytes, function(packet) return ctx.conditions:onClockRequest(pid, packet) end, "cnr_lightningClock")
 end
 function cnrOnBoard(pid, bytes)
-  return ingress(pid, bytes, function(packet) return leaderboardService:onBoard(pid, packet) end)
+  return ingress(pid, bytes, function(packet) return leaderboardService:onBoard(pid, packet) end, "cnr_board")
 end
 function cnrOnPanel(pid, bytes)
-  return ingress(pid, bytes, function(packet, scope) return cycle:onPanel(pid, packet, scope) end)
+  return ingress(pid, bytes, function(packet, scope) return cycle:onPanel(pid, packet, scope) end, "cnr_panel")
 end
 function cnrOnVehicleSpawn(pid, vid, data) if session then return cycle:onVehicleSpawn(pid, vid, data) end end
 function cnrOnVehicleEdited(pid, vid, data) if session then return cycle:onVehicleEdited(pid, vid, data) end end
@@ -170,8 +173,8 @@ function cnrOnVehicleReset(pid, vid) if session then return cycle:onVehicleReset
 
 function cnrOnPlayerJoin(pid)
   if session then
-    session:join(pid)
-    awaitingJoin[pid] = true
+    if not session.players[pid] then session:join(pid) end
+    if not session.players[pid].joined then awaitingJoin[pid] = true end
   end
   compatibility(pid)
 end
@@ -205,7 +208,7 @@ for _, event in ipairs(manifest.clientEvents) do
   _G[handler] = function(pid, bytes)
     return ingress(pid, bytes, function(packet, scope)
       return cycle:onClientEvent(event, pid, bytes, scope, packet)
-    end)
+    end, event)
   end
   MP.RegisterEvent(event, handler)
 end

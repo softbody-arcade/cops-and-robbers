@@ -369,6 +369,7 @@ function Round:vehiclePicked(now, pid, model, config, players)
       end
     end
   end
+  if fx[1] then fx[1].advance = self.state end
   return fx
 end
 
@@ -753,7 +754,7 @@ function Round:reroll(now, pid)
   self.state = "picking"
   if not self.test then self.issuerId = pid end
   self.pickStartedAt = now
-  return { { kind = "pickVehicle", pid = self.issuerId } }
+  return { { kind = "pickVehicle", pid = self.issuerId, advance = "picking" } }
 end
 
 function Round:stop(now, issuerId)

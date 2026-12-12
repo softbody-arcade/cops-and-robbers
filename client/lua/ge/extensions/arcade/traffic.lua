@@ -209,6 +209,10 @@ function M.start(n, hold, clock)
   lastHold, lastReport, lastLights, reportKey = -math.huge, -math.huge, -math.huge, nil
 end
 
+function M.running()
+  return running
+end
+
 function M.removeOwn()
   deleteTraffic()
 end
@@ -282,10 +286,9 @@ local function tick(clock)
 end
 
 function M.step()
+  local scope = net.registration("cnr_trafficCars")
   local vids = tick(clock.now())
-  if vids then
-    net.send("cnr_trafficCars", { vids = vids }, net.scope())
-  end
+  if vids then net.report("cnr_trafficCars", { vids = vids }, scope) end
 end
 
 M.leave = M.stop

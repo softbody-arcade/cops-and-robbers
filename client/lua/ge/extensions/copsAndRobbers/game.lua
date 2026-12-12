@@ -6,7 +6,7 @@ function M.sendServer(event, payload, scope)
   local manager = rawget(_G, "arcade")
   local net = manager and manager.net
   if not net then return false end
-  return net.send(event, payload, scope or net.scope())
+  return net.send(event, payload, scope == nil and net.scope() or scope)
 end
 
 function M.ownVehicle()

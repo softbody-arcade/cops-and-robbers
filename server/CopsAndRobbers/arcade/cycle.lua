@@ -2,6 +2,15 @@ local panel = require("arcade.panel")
 local autoRounds = require("arcade.autoRounds")
 local M = {}
 
+local replies = {
+  cnr_vehiclePicked = "pick", cnr_startGrid = "grid", cnr_setup = "setup",
+  cnr_myVehicle = "car", cnr_stations = "stations", cnr_aiVehicles = "ai",
+  cnr_trafficCars = "traffic",
+}
+
+local phaseBound = { pick = true, grid = true, setup = true }
+
+
 function M.parseVehicleData(data)
   if type(data) ~= "string" then return nil end
   local start = data:find("{", 1, true)
@@ -17,7 +26,7 @@ function M.new(services, manifest)
   for key, service in pairs(services) do ctx[key] = service end
   local game, lastIssuer, roundIssuer, roundDelay
   local state = "lobby"
-  local transport = services.panel
+  local transport, session = services.panel, services.session
   local now = ctx.clock.now
   local refusalLoggedAt = ctx.roster:perPlayer("refusalLoggedAt", "early")
   local allow = panel.allowList(manifest.commands)
@@ -51,6 +60,23 @@ function M.new(services, manifest)
 
   local actions = declaredNames(manifest.actions)
   local clientEvents = declaredNames(manifest.clientEvents)
+
+  function y:policy(event, pid, packet)
+    local kind = replies[event]
+    if kind then
+      local pending = session:pending(kind, pid)
+      if kind == "car" and not pending and packet._cnr and type(packet._cnr) == "table"
+        and packet._cnr.operation == nil and packet.rebuild == nil and ctx.cars:confirmed(pid) then
+        return { phase = true }
+      end
+      return { operation = pending or false, phase = pending and pending.continuous == true }
+    end
+    if event == "cnr_panel" or event == "cnr_board" then
+      local action = packet.action
+      return { phase = action ~= "open" and action ~= "close" and action ~= "snapshot" }
+    end
+    return { phase = true }
+  end
 
   function y:onClientEvent(name, pid, bytes, scope, packet)
     if clientEvents[name] then self:dispatch("clientEvent", name, pid, bytes, scope, packet) end
@@ -153,12 +179,87 @@ function M.new(services, manifest)
     self:dispatch("onVehicle", "reset", pid, vid, nil, vehicleFacts(pid, vid), now())
   end
 
-  function ctx.round:phase(name)
-    local session = ctx.session
-    if session and session.phaseName ~= name then
-      session:phase(name)
-      ctx.messages.send(-1, "cnr_sessionChanged", { phase = name })
+  function ctx.round:operation(kind, pid, shared)
+    if not session then return end
+    local record = session:operation(kind, pid, shared)
+    record.continuous = kind == "ai" or kind == "traffic"
+    return record.id
+  end
+
+  function ctx.round:pending(kind, pid)
+    return session and session:pending(kind, pid)
+  end
+
+  function ctx.round:deliver(kind, pid, id, event, payload, deadline)
+    if not session then return ctx.messages.send(pid, event, payload) end
+    local record = session:pending(kind, pid)
+    if not record or record.id ~= id then return false, "operation expired" end
+    record.event, record.payload = event, payload
+    record.deadline = deadline
+    return ctx.messages.send(pid, event, payload, id)
+  end
+
+  function ctx.round:receipt(kind, pid, scope)
+    if session and scope then
+      local record = session:pending(kind, pid)
+      if record and record.id == scope.operation then
+        if record.continuous then
+          record.event, record.payload = nil, nil
+        else
+          session:forget(kind, pid, scope.operation)
+        end
+      end
     end
+  end
+
+  function ctx.round:cancelOperation(kind, pid)
+    if session then session:forget(kind, pid) end
+  end
+
+  function y:operations(pid)
+    local pending = {}
+    local slots = session.operations[pid] or {}
+    for kind, record in pairs(slots) do
+      if record.attachment == session.players[pid].attachment then
+        pending[#pending + 1] = {
+          id = record.id, kind = kind, phaseRev = record.phaseRev,
+          event = record.event, payload = record.payload,
+        }
+      end
+    end
+    table.sort(pending, function(a, b) return a.id < b.id end)
+    return pending
+  end
+
+  function y:attachmentChanged(pid)
+    local slots = session.operations[pid]
+    if not slots then return end
+    local attachment = session.players[pid].attachment
+    for kind, record in pairs(slots) do
+      if record.attachment ~= attachment then
+        if record.continuous and not record.event then
+          record.attachment = attachment
+        else
+          session:forget(kind, pid)
+          self:dispatch("operationExpired", kind, pid, record.event)
+        end
+      end
+    end
+  end
+
+  function ctx.round:phase(name)
+    if not session then return end
+    session:phase(name)
+    for pid, slots in pairs(session.operations) do
+      for kind, record in pairs(slots) do
+        if phaseBound[kind] or (kind == "car" and (name == "picking" or record.event == "cnr_rebuild")) then
+          session:forget(kind, pid)
+        elseif kind == "car" then
+          record.deadline = nil
+        end
+      end
+    end
+    ctx.messages.send(-1, "cnr_sessionChanged", { phase = name })
   end
 
   function ctx.round:start(request)
@@ -181,7 +282,9 @@ function M.new(services, manifest)
     return true
   end
 
-  local lastResult, resultAudience
+  local lastResult, resultAudience, resultRows, resultAt
+
+  function ctx.round:resultRows(pid, rows) resultRows[pid] = rows end
 
   function ctx.round:finish(result, audience, scheduleNext)
     if ctx.beginSession then ctx.beginSession("results") end
@@ -190,7 +293,7 @@ function M.new(services, manifest)
     local payload = {}
     for key, value in pairs(result) do payload[key] = value end
     if delay then payload.autoNextSeconds = delay end
-    lastResult, resultAudience = payload, audience
+    lastResult, resultAudience, resultRows, resultAt = payload, audience, {}, now()
     ctx.messages.send(audience, "cnr_roundEnd", payload)
     ctx.cars:clearRound()
     ctx.traffic:clearRound()
@@ -231,7 +334,10 @@ function M.new(services, manifest)
     view.roundCars = ctx.cars:snapshot()
     view.lightning = ctx.conditions:snapshot(pid)
     if state == "results" and (resultAudience == -1 or resultAudience == pid) then
+      view.role = "result"
       view.result = lastResult
+      view.resultRows = resultRows[pid]
+      view.resultAge = now() - resultAt
       local nextAt = ctx.autoRounds:pending()
       view.autoNextSeconds = nextAt and math.max(0, nextAt - now())
     end
@@ -253,6 +359,17 @@ function M.new(services, manifest)
     transport:tick(panelState, lobbyState)
     if ctx.autoRounds:due(now()) then startScheduled() end
     if state == "round" then self:dispatch("tick", now()) end
+    if session then
+      local at = now()
+      for pid, slots in pairs(session.operations) do
+        for kind, record in pairs(slots) do
+          if record.deadline and at >= record.deadline and session:forget(kind, pid, record.id) then
+            self:dispatch("operationExpired", kind, pid, record.event)
+          end
+        end
+        if state ~= "round" then break end
+      end
+    end
   end
 
   return y

@@ -179,8 +179,8 @@ local function onParkBystanderCars(data)
   end
 end
 
-local function registerEvent(name, handler)
-  net.on(name, handler, "arcade")
+local function registerEvent(name, handler, operation)
+  net.on(name, handler, "arcade", operation)
   registeredEvents[#registeredEvents + 1] = name
 end
 
@@ -223,7 +223,7 @@ function M.onExtensionLoaded()
   if not staleGame then protectedCleanup(cars.leave) end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
-    registerEvent("cnr_trafficStart", onTrafficStart)
+    registerEvent("cnr_trafficStart", onTrafficStart, { kind = "traffic", reply = "cnr_trafficCars", continuous = true })
     registerEvent("cnr_roundCars", onRoundCars)
     registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
@@ -234,13 +234,20 @@ function M.onExtensionLoaded()
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
   net.start(function(snapshot, scope, _, announce)
-    if snapshot.initial or type(snapshot.view) ~= "table" then return end
+    if type(snapshot.view) ~= "table" or (snapshot.initial and not next(snapshot.operations or {})) then return end
     local view = snapshot.view
     game.call("snapshot", view, scope, announce)
     if view.roundCars then onRoundCars(jsonEncode(view.roundCars)) end
-    if view.lightning then sky.setLightningPositions(view.lightning) end
-    if view.role == "bystander" or spectate.bystanderParking() then
-      onParkBystanderCars(jsonEncode({ on = view.role == "bystander" }))
+    if view.round and not cars.roundCar() then
+      local ok, driving = game.call("active")
+      if ok and driving and cars.adoptReplacement(view.round.practice) then cars.freeze(cars.frozen(), true) end
+    end
+    return function()
+      if view.trafficCount and not traffic.running() then onTrafficStart(jsonEncode({ count = view.trafficCount })) end
+      if view.lightning then sky.setLightningPositions(view.lightning) end
+      if view.role == "bystander" or spectate.bystanderParking() then
+        onParkBystanderCars(jsonEncode({ on = view.role == "bystander" }))
+      end
     end
   end, function()
     game.call("serverRestart")

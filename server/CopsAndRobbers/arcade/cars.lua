@@ -92,11 +92,12 @@ function cars.new(roster, messages, traffic)
     if preRound then preRound[vid] = nil end
   end
 
-  function c:setup(pid, payload)
+  function c:setup(pid, payload, deliver)
     local entry = entryFor(pid)
     entry.participant = true
-    local delivered, reason = messages.send(pid, "cnr_roundSetup", payload)
+    local delivered, reason = (deliver or messages.send)(pid, "cnr_roundSetup", payload)
     if delivered ~= false then
+      entry.rebuild = nil
       entry.permitted = true
       entry.placementPending = true
       self:rememberPreRound(pid)
@@ -104,14 +105,10 @@ function cars.new(roster, messages, traffic)
     return delivered, reason
   end
 
-  function c:requestPick(pid, payload)
-    return messages.send(pid, "cnr_pickVehicle", payload)
-  end
-
-  function c:rebuild(targets, payload, id)
+  function c:rebuild(targets, payload, id, deliver)
     local delivery = {}
     for _, pid in ipairs(targets) do
-      delivery[pid] = messages.send(pid, "cnr_rebuild", payload) ~= false
+      delivery[pid] = (deliver or messages.send)(pid, "cnr_rebuild", payload) ~= false
       if delivery[pid] then entryFor(pid).rebuild = id end
     end
     return delivery
@@ -121,6 +118,11 @@ function cars.new(roster, messages, traffic)
     if id == nil or not entries[pid] or entries[pid].rebuild ~= id then return false end
     entries[pid].rebuild = nil
     return true
+  end
+
+  function c:matchesPlacement(pid, rebuild)
+    local entry = entries[pid]
+    return entry ~= nil and entry.rebuild == rebuild
   end
 
   function c:pendingRebuild(pid)

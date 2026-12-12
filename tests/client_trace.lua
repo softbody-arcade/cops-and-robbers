@@ -220,7 +220,16 @@ function clientTraceRun(scenario)
       end
       return send(event, packet)
     end
-    wrap(guihooks, "trigger", "guihooks.trigger", 1)
+    local trigger = guihooks.trigger
+    function guihooks.trigger(event, packet, ...)
+      local business = packet
+      if type(packet) == "table" and packet._cnr then
+        business = {}
+        for key, value in pairs(packet) do if key ~= "_cnr" then business[key] = value end end
+      end
+      record("guihooks.trigger", event, business, ...)
+      return trigger(event, packet, ...)
+    end
     wrap(_G, "ui_message", "ui_message", 1)
 
     local create, add = createObject, scenetree.MissionGroup.addObject

@@ -161,7 +161,7 @@ async function mountApp(t, initialState) {
     events.emit(name, data)
     await Vue.nextTick()
   }
-  return { root, requests, emit }
+  return { root, requests, emit, calls }
 }
 
 const connected = {
@@ -291,4 +291,23 @@ test("the HUD treats non-array preference rows and choices as empty", async t =>
   await Vue.nextTick()
   assert.deepEqual(names(), [route.label])
   assert.equal(buttonFor(root, "Out of sight"), undefined)
+})
+
+test("a deferred settings save and an armed reset retain their original panel scope", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { root, emit, calls } = await mountApp(t)
+  const lobby = { protocol: 1, authority: "host", session: 8, attachment: "attached", phaseRev: 1 }
+  const results = { ...lobby, session: 10 }
+  await emit("CnRPanel", { ...connected, defaults: connected.settings, _cnr: lobby })
+  await emit("ArcadeSettingsList", list)
+  const step = descendants(root).find(node => node.type === "button" && node.props.class?.includes("p-icon-btn"))
+  assert.ok(step)
+  step.props.onClick()
+  buttonFor(root, "Reset to default").props.onClick()
+  await emit("CnRPanel", { ...connected, defaults: connected.settings, _cnr: results })
+  t.mock.timers.tick(500)
+  const settingsCall = () => JSON.parse(calls.findLast(call => call.includes('"action":"settings"')).match(/\.panel\((.*)\) end$/)[1])
+  assert.deepEqual(settingsCall()._cnr, lobby)
+  buttonFor(root, "Click again to reset").props.onClick()
+  assert.deepEqual(settingsCall()._cnr, lobby)
 })

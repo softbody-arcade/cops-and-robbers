@@ -308,7 +308,7 @@ local function initialize(env, opts)
 
   local src = assert(io.open("server/CopsAndRobbers/main.lua")):read("*a")
   local chunk = assert(load(src, env.dir .. "main.lua"))
-  local scopes, hellos = {}, {}
+  local scopes, hellos, acknowledgements = {}, {}, {}
   local process
   function env.reload()
     local outer = print
@@ -358,16 +358,51 @@ local function initialize(env, opts)
     local offer = wireSince(offset, "cnr_sessionOffer", pid)
     if not offer then return end
     control("cnr_sessionAck", offer)
+    acknowledgements[pid] = offer
     local snapshot = wireSince(offset, "cnr_sessionSnapshot", pid)
     if not snapshot then return end
     scopes[pid] = snapshot._cnr
     scopes[pid].seq = 0
     return scopes[pid]
   end
-  function env.packet(pid, bytes)
+  local requests = {
+    cnr_vehiclePicked = { cnr_pickVehicle = true }, cnr_startGrid = { cnr_planStart = true },
+    cnr_setup = { cnr_requestSetup = true }, cnr_stations = { cnr_requestStations = true },
+    cnr_myVehicle = { cnr_roundSetup = true, cnr_rebuild = true, cnr_paint = true },
+    cnr_aiVehicles = { cnr_setupAI = true, cnr_rebuild = true },
+    cnr_trafficCars = { cnr_trafficStart = true },
+  }
+  function env.operationScope(event, pid)
+    local names = requests[event]
+    if not names then return end
+    for i = #env.wire, 1, -1 do
+      local item = env.wire[i]
+      if item.pid == pid and names[item.ev] then
+        local packet = decodeJson(item.data)
+        if packet._cnr.session == env.boundary.session then
+          if event == "cnr_aiVehicles" or event == "cnr_trafficCars" then packet._cnr.phaseRev = env.boundary.phaseRev end
+          return packet._cnr, item.ev, packet
+        end
+        return
+      elseif event == "cnr_myVehicle" and item.ev == "cnr_roundCars" then
+        local packet = decodeJson(item.data)
+        if packet._cnr.session == env.boundary.session then
+          for _, key in ipairs(packet.keys or {}) do
+            if key:match("^(%d+)%-") == tostring(pid) then return end
+          end
+        end
+      end
+    end
+  end
+  function env.packet(pid, bytes, event)
     local scope = scopes[pid] or env.attach(pid)
     if not scope then return bytes end
     scope.seq = scope.seq + 1
+    local origin = env.operationScope(event, pid)
+    if origin and origin.attachment == scope.attachment then
+      origin.seq = scope.seq
+      return tagBytes(bytes, origin)
+    end
     scope.session = env.boundary.session
     scope.phaseRev = env.boundary.phaseRev
     return tagBytes(bytes, scope)
@@ -382,15 +417,18 @@ local function initialize(env, opts)
       local result = table.pack(env.rawCall(event, ...))
       local pid = ...
       if not opts.rawTransport and event == "onPlayerJoin" then
-        scopes[pid] = nil
-        env.attach(pid)
+        if scopes[pid] then
+          env.rawCall("cnr_sessionAck", pid, encode(acknowledgements[pid]))
+        else
+          env.attach(pid)
+        end
       elseif event == "onPlayerDisconnect" then
-        scopes[pid] = nil
+        scopes[pid], acknowledgements[pid] = nil, nil
       end
       return table.unpack(result, 1, result.n)
     end
     local pid, bytes = ...
-    return env.rawCall(event, pid, env.packet(pid, bytes))
+    return env.rawCall(event, pid, env.packet(pid, bytes, event))
   end
   function env.connectClient(client, pid)
     local fromServer, fromClient = #env.wire, 0
@@ -420,10 +458,10 @@ local function initialize(env, opts)
       for _ = 1, 4 do self:up(); self:down() end
     end
 
-    function wire:send(event, payload)
+    function wire:send(event, payload, origin)
       local net = client.manager.net
       assert(client.run(function()
-        return net.send(event, payload, net.scope())
+        return net.send(event, payload, origin or env.operationScope(event, pid) or net.scope())
       end), event .. " was not sent by the attached client")
       self:up()
     end
