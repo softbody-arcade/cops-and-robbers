@@ -112,6 +112,11 @@ return function(h)
     end)
   end
 
+  step("you", "host session attached", "Wait for the host to be able to send Cops and Robbers requests.", nil, function()
+    local net = arcade and arcade.net
+    return not net or net.scope() ~= nil
+  end)
+
   for _, role in ipairs({"runner", "you"}) do
     step(role, role .. " listens", "Listen for round setup and release before starting the round.", function(ctx)
       local s = ctx.state
