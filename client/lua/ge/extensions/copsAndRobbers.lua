@@ -739,7 +739,8 @@ local function endRound(leaving, managerWillCleanUp)
   if locks and not managerWillCleanUp then locks.unlockAll() end
 end
 
-local function onRoundEnd(d)
+local function onRoundEnd(data)
+  local d = jsonDecode(data) or {}
   local wasRunner = MPConfig and MPConfig.getPlayerServerID() == d.runnerId
   local wasActive = active or spectating
   local caughtCar
@@ -1132,15 +1133,15 @@ local function protectedCleanup(fn, ...)
   end
 end
 
-local function leaveServer(managerWillCleanUp)
-  protectedCleanup(endRound, true, managerWillCleanUp)
+local function clearServerSession(leaving, managerWillCleanUp)
+  protectedCleanup(endRound, leaving, managerWillCleanUp)
   protectedCleanup(groundSight.leaveMission)
   sirensAllowed, heliOn = true, false
   protectedCleanup(hudfeed.clearResult)
   protectedCleanup(hudfeed.leave)
   protectedCleanup(hudfeed.connect, false)
   local m = manager()
-  if m and m.apps then protectedCleanup(m.apps.leave) end
+  if leaving and m and m.apps then protectedCleanup(m.apps.leave) end
   protectedCleanup(guihooks.trigger, "CnRPanel", {})
   protectedCleanup(guihooks.trigger, "CnRBoard", {})
 end
@@ -1148,16 +1149,20 @@ end
 local function missionEnd()
   local m = manager()
   if m then protectedCleanup(m.conditions.drop) end
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
   protectedCleanup(places.reset)
 end
 
 local function serverLeave()
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
+end
+
+local function serverRestart()
+  protectedCleanup(clearServerSession, false)
 end
 
 local function leaveAfterFailure()
-  protectedCleanup(leaveServer, true)
+  protectedCleanup(clearServerSession, true, true)
 end
 
 local registeredEvents = {}
@@ -1328,7 +1333,7 @@ local function attachGame(arcade)
     settingsDisplay = function() return settingsGame end,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
-    serverRestart = function() onRoundEnd({ reason = "cancelled" }) end,
+    serverRestart = serverRestart,
     leaveAfterFailure = leaveAfterFailure,
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
@@ -1431,7 +1436,7 @@ local function onExtensionLoaded()
   registerEvent("cnr_queued", onQueued)
   registerEvent("cnr_penaltyEnd", onPenaltyEnd)
   registerEvent("cnr_state", onState)
-  registerEvent("cnr_roundEnd", function(data) onRoundEnd(jsonDecode(data) or {}) end)
+  registerEvent("cnr_roundEnd", onRoundEnd)
   registerEvent("cnr_requestStations", onRequestStations)
   registerEvent("cnr_boardState", onBoardState)
   registerEvent("cnr_panelState", onPanelState)
@@ -1491,7 +1496,7 @@ M.onExtensionUnloaded = function()
   registeredEvents = {}
   local m = manager()
   if m and m.tags then protectedCleanup(m.tags.unload) end
-  protectedCleanup(leaveServer)
+  protectedCleanup(clearServerSession, true)
   protectedCleanup(clearGameModules)
   if m and m.game then
     pcall(m.game.unloaded)
