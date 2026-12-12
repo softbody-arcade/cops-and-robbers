@@ -190,6 +190,26 @@ test("live client retires old scope before the reload bootstrap finishes", funct
   env.cleanup()
 end)
 
+test("server reload restores a parked car and trailer while the client remains connected", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  wire:exchange()
+  client.run(function()
+    client.addObject(120, vec3(0, -4, 0)).model = "cargotrailer"
+    client.ownCars = { [120] = true }
+    client.manager.spectate.park()
+    assertEq(client.objects[100], nil)
+    assertEq(client.objects[120], nil)
+  end)
+  env.reload()
+  wire:exchange()
+  assert(client.manager.net.scope())
+  assertEq(#client.spawned, 2)
+  assertEq(client.spawned[1].model, "pickup")
+  assertEq(client.spawned[2].model, "cargotrailer")
+  env.cleanup()
+end)
+
 test("an advertised version stays readable without attaching an incompatible client", function()
   local env = serverBoot.boot({ rawTransport = true })
   env.sent = {}
@@ -382,7 +402,7 @@ test("a missing round transition requests current state through the existing att
   env.cleanup()
 end)
 
-test("an attached runner refreshes the prep view without repeating vehicle placement", function()
+test("an attached runner refreshes prep and reroll without replacing or thawing the car", function()
   local env = serverBoot.boot({ rawTransport = true })
   local client, wire = link(env, 1)
   wire:exchange()
@@ -406,5 +426,14 @@ test("an attached runner refreshes the prep view without repeating vehicle place
     assertEq(#client.spawned, placements)
     assertEq(#client.replaced, replacements)
   end
+  other("cnr_panel", { action = "command", text = "reroll" })
+  wire:down()
+  assert(client.run(client.manager.cars.frozen))
+  assert(client.run(client.manager.net.requestState))
+  wire:exchange()
+  assertEq(last(env, "cnr_sessionSnapshot").view.round.phase, "picking")
+  assert(client.run(client.manager.cars.frozen), "a reroll snapshot thawed the placed car")
+  assertEq(#client.spawned, placements)
+  assertEq(#client.replaced, replacements)
   env.cleanup()
 end)

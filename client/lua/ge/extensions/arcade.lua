@@ -243,8 +243,7 @@ function M.onExtensionLoaded()
       onParkBystanderCars(jsonEncode({ on = view.role == "bystander" }))
     end
   end, function()
-    game.call("serverLeave")
-    resets.leave()
+    game.call("serverRestart")
     protectedCleanup(conditions.reset)
   end)
 end

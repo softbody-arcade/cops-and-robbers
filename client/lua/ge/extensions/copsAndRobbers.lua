@@ -739,8 +739,7 @@ local function endRound(leaving, managerWillCleanUp)
   if locks and not managerWillCleanUp then locks.unlockAll() end
 end
 
-local function onRoundEnd(data)
-  local d = jsonDecode(data) or {}
+local function onRoundEnd(d)
   local wasRunner = MPConfig and MPConfig.getPlayerServerID() == d.runnerId
   local wasActive = active or spectating
   local caughtCar
@@ -1270,7 +1269,8 @@ local function restoreRoundView(view)
   evolving, rebuildId = round.evolving == true, tonumber(round.rebuild)
   roundModel = round.model
   roundConfig = role == "cop" and vehicles.copConfig(round.model, round.config) or round.config
-  local preparing = phase == "prep" or phase == "applying" or phase == "ready"
+  -- Picking carries a round view only when a reroll still has a placed car.
+  local preparing = phase == "picking" or phase == "prep" or phase == "applying" or phase == "ready"
   local mayChange = phase == "prep" and evolving and role == "runner"
   local locks = locksService()
   if locks then
@@ -1328,6 +1328,7 @@ local function attachGame(arcade)
     settingsDisplay = function() return settingsGame end,
     missionEnd = missionEnd,
     serverLeave = serverLeave,
+    serverRestart = function() onRoundEnd({ reason = "cancelled" }) end,
     leaveAfterFailure = leaveAfterFailure,
     vehicleDestroyed = vehicleDestroyed,
     watchable = roundCarIds,
@@ -1430,7 +1431,7 @@ local function onExtensionLoaded()
   registerEvent("cnr_queued", onQueued)
   registerEvent("cnr_penaltyEnd", onPenaltyEnd)
   registerEvent("cnr_state", onState)
-  registerEvent("cnr_roundEnd", onRoundEnd)
+  registerEvent("cnr_roundEnd", function(data) onRoundEnd(jsonDecode(data) or {}) end)
   registerEvent("cnr_requestStations", onRequestStations)
   registerEvent("cnr_boardState", onBoardState)
   registerEvent("cnr_panelState", onPanelState)
