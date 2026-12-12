@@ -352,4 +352,6 @@ test("typing into an existing list draft keeps its first scope", t => {
   store.commitList("excludedModels")
   assert.deepEqual(sent[0].msg.values, { excludedModels: ["pickup", "pessima"] })
   assert.deepEqual(sent[0].origin, lobby)
+  const text = "The round changed before the settings could be saved"
+  assert.deepEqual(store.onReply({ id: sent[0].msg.id, ok: false, text }), { text, tone: "warn" })
 })

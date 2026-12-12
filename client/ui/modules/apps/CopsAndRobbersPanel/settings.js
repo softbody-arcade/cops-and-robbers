@@ -201,7 +201,7 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
     const idx = data.id === undefined ? 0 : inFlight.findIndex(r => r.id === data.id)
     if (idx < 0) return null
     const req = inFlight.splice(idx, 1)[0]
-    if (req && !same(req.scope, captureScope())) return null
+    if (data.ok && req && !same(req.scope, captureScope())) return null
     if (req && same(req.scope, saveScope)) {
       const p = { ...pending.value }
       for (const k of req.keys) {
