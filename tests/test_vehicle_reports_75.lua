@@ -225,24 +225,31 @@ withRound("a running driver can confirm a different owned car with the current r
   assertEq(game.current.state, "running")
 end)
 
-withRound("a same-ID replacement awaits matching native data without borrowing old setup", function(env, game)
-  local old = registration(env, 1)
-  local before = #env.wire
-  local packet = decodeJson(env.packet(1, encode({ vid = 0, instance = old.instance, data = tuned }), "cnr_myVehicle"))
-  packet._cnr.vehicleController = 5
-  env.rawCall("cnr_myVehicle", 1, encode(packet))
-  assertEq(#env.wire, before)
-  env.rawCall("onVehicleEdited", 1, 0, encode(tuned))
-  assertEq(registration(env, 1).instance, old.instance)
-  env.vehicles[1][0] = encode(tuned)
-  env.rawCall("postVehicleEdited", true, 1, 0, encode(tuned))
-  local fresh = registration(env, 1)
-  assert(fresh.instance ~= old.instance)
-  assertEq(fresh.controller, 5)
-  env.rawCall("cnr_myVehicle", 1, env.setupReceipt)
-  assertEq(registration(env, 1).instance, fresh.instance)
-  assertEq(game.current.state, "running")
-end)
+for _, reportedVid in ipairs({ 0, "0" }) do
+  withRound("a same-ID replacement awaits matching native data with a " .. type(reportedVid) .. " ID", function(env, game)
+    local old = registration(env, 1)
+    local before = #env.wire
+    env.clock = env.clock + 5
+    local packet = decodeJson(env.packet(1, encode({ vid = reportedVid, instance = old.instance, data = tuned }), "cnr_myVehicle"))
+    packet._cnr.vehicleController = 5
+    env.rawCall("cnr_myVehicle", 1, encode(packet))
+    assertEq(#env.wire, before)
+    env.rawCall("onVehicleEdited", 1, 0, encode(tuned))
+    assertEq(registration(env, 1).instance, old.instance)
+    assertEq(game.partsBaseline[1].parts.engine, "base")
+    env.vehicles[1][0] = encode(tuned)
+    env.rawCall("postVehicleEdited", true, 1, 0, encode(tuned))
+    local fresh = registration(env, 1)
+    assert(fresh.instance ~= old.instance)
+    assertEq(fresh.controller, 5)
+    assertEq(game.partsBaseline[1].parts.engine, "tuned")
+    assertEq(notes(game, "partsChanged"), 1)
+    env.rawCall("cnr_myVehicle", 1, env.setupReceipt)
+    assertEq(registration(env, 1).instance, fresh.instance)
+    assertEq(notes(game, "partsChanged"), 1)
+    assertEq(game.current.state, "running")
+  end)
+end
 
 withRound("only the Practice controller can report the registered AI slot", function(env, game)
   local ai = registration(env, 1, env.aiSlot)

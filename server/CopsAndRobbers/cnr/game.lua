@@ -1377,6 +1377,7 @@ function M.new(ctx, checkpoint)
         if not controller or (confirmation.report.controller and controller <= confirmation.report.controller)
           or not decoded.data then return end
         if not ctx.round:matchesVehicleData(decoded.data, observed) then
+          decoded.vid = vid
           return ctx.round:awaitReplacement(pid, decoded, scope, confirmation)
         end
       elseif not matchesRoundVehicle(current, observed) then
@@ -1393,7 +1394,9 @@ function M.new(ctx, checkpoint)
       current:forgetCrashSamples(pid)
     end
     local baseline = game.partsBaseline[pid]
-    if not baseline or baseline.placing then checkParts(pid, ctx.round:vehicleData(owned[vid]), now()) end
+    if not baseline or baseline.placing or (replacement and confirmation.vid == vid) then
+      checkParts(pid, ctx.round:vehicleData(owned[vid]), now())
+    end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
     cars:acknowledgeRebuild(pid, rebuildId)
