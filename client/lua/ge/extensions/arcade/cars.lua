@@ -474,8 +474,13 @@ end
 
 local function finishNativeReset(reset)
   if getObjectByID(reset.id) ~= reset.vehicle then return end
+  local move = resetMoves[reset.id]
+  -- An in-flight repair or newer movement supersedes this correction.
+  local pendingMove = move and move.vehicle == reset.vehicle and move.lifetime == reset.lifetime
+    and (move.repair or move ~= reset.move)
+  if move == reset.move and not pendingMove then resetMoves[reset.id] = nil end
   sendObservation(reset.report)
-  if reset.pose and reset.lifetime == round and carUtil.ownVehicle() == reset.vehicle then
+  if not pendingMove and reset.pose and reset.lifetime == round and carUtil.ownVehicle() == reset.vehicle then
     M.teleport(reset.vehicle, reset.pose.pos, reset.pose.rot, "correction")
   end
 end
@@ -484,10 +489,7 @@ function M.vehicleReportStep()
   local callbacks = resetFrame
   resetFrame = {}
   for _, reset in ipairs(callbacks) do
-    if not reset.moved then
-      if resetMoves[reset.id] == reset.move then resetMoves[reset.id] = nil end
-      finishNativeReset(reset)
-    end
+    if not reset.moved then finishNativeReset(reset) end
   end
   frame = frame + 1
   for id, move in pairs(resetMoves) do

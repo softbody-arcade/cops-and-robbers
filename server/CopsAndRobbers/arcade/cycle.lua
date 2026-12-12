@@ -388,12 +388,12 @@ function M.new(services, manifest)
     return self:run("vehicle edit", checkVehicle, "edit", pid, vid, data) or 0
   end
 
-  function y:postVehicleSpawn(allowed, pid, vid, data)
+  function y:postVehicleSpawn(allowed, pid, vid, data, operationKind)
     self:run("verify vehicle spawn", function()
       local slots = currentAdmissions(pid)
       local candidates = slots[vid]
       local record = candidates and candidates[data]
-      if not record then return end
+      if not record or (operationKind and record.operationKind ~= operationKind) then return end
       if not allowed then
         candidates[data] = nil
         if not next(candidates) then slots[vid] = nil end
@@ -560,6 +560,10 @@ function M.new(services, manifest)
 
   function ctx.round:vehicleData(raw) return M.parseVehicleData(raw) end
   function ctx.round:matchesVehicleData(a, b) return sameVehicleData(a, b) end
+  function ctx.round:confirmAISpawn(pid, vid, observed)
+    -- The scoped controller can confirm the committed spawn before BeamMP dispatches its post callback.
+    y:postVehicleSpawn(true, pid, vid, observed, "ai")
+  end
 
   function ctx.round:compatiblePlayers()
     local players = ctx.roster:compatible()

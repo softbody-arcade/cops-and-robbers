@@ -1437,6 +1437,7 @@ function M.new(ctx, checkpoint)
     elseif game.aiSlotSerial[id] or game.aiVidSerial[vid] or (game.aiCars[id] and game.aiCars[id].vid == vid) then
       return
     end
+    ctx.round:confirmAISpawn(pid, vid, owned[vid])
     game:removeAICar(id)
     game:removeAICar(game:aiSlotForVid(vid))
     local registration = cars:registerReported(pid, vid, true)

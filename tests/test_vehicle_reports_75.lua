@@ -505,6 +505,30 @@ withRound("an unrelated clustered reset cannot complete a dropped repair", funct
   assertEq(#resetReports(client), 0)
 end, { client = true })
 
+for _, resetFirst in ipairs({ true, false }) do
+  local order = resetFirst and "before" or "after"
+  withRound("an independent reset " .. order .. " a repair request preserves its completion", function(env, game)
+    local client = env.client
+    env.bridge:down()
+    allowRepair(env, game)
+    local function nativeReset()
+      client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+    end
+    if resetFirst then nativeReset() end
+    local teleports = client.teleported or 0
+    client.run(client.pressReset, "place")
+    assertEq(client.teleported, teleports + 1)
+    if not resetFirst then nativeReset() end
+    client.run(client.tick, 0.1)
+    assertEq(#resetReports(client), 1, "the independent reset reports")
+    nativeReset()
+    client.run(client.engineHook, "onSetClusterPosRelRot", client.veh.id, 0)
+    client.run(client.tick, 0.1)
+    assertEq(#resetReports(client), 2, "the subsequent repair completion reports")
+    assertEq(client.teleported, teleports + 1, "no correction overwrites the repair movement")
+  end, { client = true })
+end
+
 withRound("an unrelated pre-spawn callback cannot replace the matching reservation", function(env)
   local old = registration(env, 1)
   env.vehicles[1][0] = nil
@@ -516,6 +540,33 @@ withRound("an unrelated pre-spawn callback cannot replace the matching reservati
   env.vehicles[1][0] = currentPacket
   env.rawCall("postVehicleSpawn", true, 1, 0, currentPacket)
   assert(registration(env, 1).instance ~= old.instance)
+end)
+
+test("Practice AI registration can confirm an admission before its native post", function()
+  local env = serverBoot.boot({ maxCars = 7, rawVehicleEvents = true })
+  local ok, err = xpcall(function()
+    env.call("cnr_sitOut", 1, '{"on":true}')
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, encode({ model = model, config = config }))
+    local setup = decodeJson(assert(env.lastSent("cnr_setupAI")).data)
+    assertEq(setup.aiOnly, true)
+    assertEq(#setup.ai, 3)
+    local packet, ai = encode(base), {}
+    for vid, row in ipairs(setup.ai) do
+      assertEq(env.rawCall("onVehicleSpawn", 1, vid, packet), 0)
+      env.vehicles[1][vid] = packet
+      ai[vid] = { vid = vid, id = row.id, instance = 1 }
+    end
+    env.call("cnr_aiVehicles", 1, encode({ ai = ai }))
+    local current = registration(env, 1, ai[1].id)
+    for vid in ipairs(ai) do env.rawCall("postVehicleSpawn", true, 1, vid, packet) end
+    assertEq(registration(env, 1, ai[1].id).instance, current.instance)
+    env.vehicles[1][1] = nil
+    env.rawCall("onVehicleDeleted", 1, 1)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 1, packet), 1, "a completed admission uses the lifetime allowance")
+  end, debug.traceback)
+  env.cleanup()
+  assert(ok, err)
 end)
 
 test("AI-only admission reserves at most three pending native spawns", function()
