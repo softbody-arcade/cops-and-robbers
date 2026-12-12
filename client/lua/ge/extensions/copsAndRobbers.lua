@@ -41,7 +41,7 @@ local chaseStart
 local infoParts
 local lastSighting
 local livePlace
-local pendingAISetup, drivingPractice, aiRegistration
+local pendingAISetup, drivingPractice, aiRegistration, confirmedAI
 local rebuildId, pendingRebuild
 local runnerId
 local runnerName
@@ -61,7 +61,7 @@ local sirensAllowed = true
 local heliOn = false
 local routeDrawn = false
 
-local owner, panelScope, boardScope
+local owner, panelScope, boardScope, boardClosed
 local endRound
 
 local function manager()
@@ -640,6 +640,7 @@ local function onMode(data)
   local d = jsonDecode(data) or {}
   if d.startGrid then sendServer("cnr_startGridReady", {}) end
   hudfeed.sitOut(false)
+  boardScope = nil
   guihooks.trigger("CnRPanel", {})
   guihooks.trigger("CnRBoard", {})
   onVersion(d.version)
@@ -695,7 +696,7 @@ endRound = function(leaving, managerWillCleanUp)
   local cars = carsService()
   active, spectating, role, runnerOut, statusActive = false, false, nil, false, false
   local spectate = spectateService()
-  pendingAISetup, aiRegistration = nil, nil
+  pendingAISetup, aiRegistration, confirmedAI = nil, nil, nil
   if cars then cars.cancelCleanup() end
   evolving, rebuildId, pendingRebuild = false, nil, nil
   buildBaselineAt, buildBaseline, lastChangeKey, lastChanges, lastChangeCheck = nil, nil, "", {}, 0
@@ -1071,8 +1072,11 @@ local function onUpdate(dtReal, dtSim)
   updateResetLock()
   if cars then cars.ownCarStep() end
   local aiScope = aiRegistration and owner.net.registration("cnr_aiVehicles", aiRegistration)
-  local report = ai.tick(clock)
-  if #report > 0 and aiScope then owner.net.report("cnr_aiVehicles", { ai = report }, aiScope) end
+  local report = ai.tick(clock, aiScope and confirmedAI)
+  if aiScope then
+    confirmedAI = nil
+    if #report > 0 then owner.net.report("cnr_aiVehicles", { ai = report }, aiScope) end
+  end
   if traffic then traffic.step() end
   updateLightsAndPatch()
   if m then
@@ -1153,7 +1157,7 @@ local function clearServerSession(leaving, managerWillCleanUp)
   sirensAllowed, heliOn = true, false
   protectedCleanup(hudfeed.clearResult)
   protectedCleanup(hudfeed.leave, not leaving)
-  panelScope, boardScope = nil, nil
+  panelScope, boardScope, boardClosed = nil, nil, nil
   protectedCleanup(hudfeed.connect, false)
   local m = manager()
   if leaving and m and m.apps then protectedCleanup(m.apps.leave) end
@@ -1191,7 +1195,7 @@ local operationEvents = {
   cnr_paint = { kind = "car", reply = "cnr_myVehicle", cancelPhase = "picking" },
   cnr_rebuild = { kind = "car", reply = "cnr_myVehicle", expiresOnPhase = true, replaces = "ai" },
   cnr_requestStations = { kind = "stations", reply = "cnr_stations" },
-  cnr_setupAI = { kind = "ai", reply = "cnr_aiVehicles", continuous = true, repeatReport = true },
+  cnr_setupAI = { kind = "ai", reply = "cnr_aiVehicles", continuous = true },
 }
 
 local function registerEvent(name, handler, updatesHud)
@@ -1333,6 +1337,7 @@ local function applySnapshot(view, scope, announce)
   if aiRegistration and aiRegistration.session == scope.session then
     aiRegistration.attachment = scope.attachment
   end
+  confirmedAI = type(view.ai) == "table" and view.ai or nil
   if view.rules then applyRules(view.rules) end
   hudfeed.color(view.color)
   if view.lobby then hudfeed.lobby(view.lobby) end
@@ -1351,6 +1356,12 @@ local function applySnapshot(view, scope, announce)
     if view.resultRows then hudfeed.top(view.resultRows) end
   end
   checkBinding()
+end
+
+local function refreshBoard(scope)
+  if not boardClosed and boardScope and not owner.net.matches(boardScope, true) then
+    sendServer("cnr_board", { action = "open" }, scope)
+  end
 end
 
 local function attachGame(arcade)
@@ -1372,6 +1383,7 @@ local function attachGame(arcade)
     watchable = roundCarIds,
     carName = ai.nameOf,
     snapshot = applySnapshot,
+    scopeChanged = refreshBoard,
   })
 end
 
@@ -1522,7 +1534,13 @@ local function sendViewAction(event, msg, viewScope)
 end
 
 function M.board(msg)
-  return sendViewAction("cnr_board", msg, boardScope)
+  if not sendViewAction("cnr_board", msg, boardScope) then return false end
+  if msg.action == "open" then
+    boardClosed = false
+  elseif msg.action == "close" then
+    boardClosed, boardScope = true, nil
+  end
+  return true
 end
 
 function M.panel(msg)

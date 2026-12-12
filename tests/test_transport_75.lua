@@ -893,3 +893,108 @@ test("the Lua app entry points open the board and save scoped settings through t
   assertEq(client.lastTrigger("CnRPanel").settings.headStartSeconds, 12)
   env.cleanup()
 end)
+
+test("Practice snapshot repairs any missing AI registration batch without spawning again", function()
+  for _, lostBatch in ipairs({ 1, 3 }) do
+    local env = serverBoot.boot({ rawTransport = true, maxCars = 6 })
+    local client, wire = link(env, 1)
+    for _ = 1, 4 do
+      wire:up(function(message) return message.ev ~= "cnr_startGridReady" end)
+      wire:down()
+    end
+    wire:send("cnr_sitOut", { on = true })
+    wire:send("cnr_panel", { action = "command", text = "test runner" })
+    wire:down(function(message) return message.ev ~= "cnr_pickVehicle" end)
+    wire:send("cnr_vehiclePicked", pickup)
+
+    local registrable = {}
+    client.run(function()
+      local lookup = MPVehicleGE.getVehicleByGameID
+      MPVehicleGE.getVehicleByGameID = function(id)
+        if registrable[id] then return lookup(id) end
+      end
+    end)
+    wire:down()
+    assertEq(#client.spawned, 3)
+
+    local dropped, slots = nil, {}
+    for batch, spawn in ipairs(client.spawned) do
+      local vid = spawn.veh.id
+      env.vehicles[1][vid] = "pickup"
+      registrable[vid] = true
+      client.run(client.tick, 0.25)
+      wire:up(function(message)
+        if message.ev ~= "cnr_aiVehicles" then return true end
+        local packet = decodeJson(message.data)
+        assertEq(#packet.ai, 1)
+        slots[tostring(packet.ai[1].id)] = packet.ai[1].vid
+        if batch == lostBatch then dropped = packet.ai[1] return false end
+        return true
+      end)
+    end
+    assert(dropped)
+    assert(client.run(client.manager.net.requestState))
+    wire:exchange()
+    local snapshot = last(env, "cnr_sessionSnapshot")
+    assertEq(snapshot.view.ai[tostring(dropped.id)], nil)
+    client.run(client.tick, 0.25)
+    local replay = decodeJson(assert(client.lastSent("cnr_aiVehicles")))
+    assertEq(#replay.ai, 1)
+    assertEq(replay.ai[1].id, dropped.id)
+    assertEq(replay.ai[1].instance, dropped.instance)
+    wire:exchange()
+
+    assert(client.run(client.manager.net.requestState))
+    wire:exchange()
+    local repaired = last(env, "cnr_sessionSnapshot")
+    for id, vid in pairs(slots) do
+      assert(repaired.view.ai[id], "the dropped AI slot stayed unregistered")
+      assertEq(repaired.view.ai[id].vid, vid)
+    end
+    assertEq(repaired.view.ai[tostring(dropped.id)].instance, dropped.instance)
+    assertEq(#client.spawned, 3)
+    env.cleanup()
+  end
+end)
+
+test("an open leaderboard can change filters on its first click after a change of phase", function()
+  local env = serverBoot.boot({ rawTransport = true })
+  local client, wire = link(env, 1)
+  wire:exchange()
+  assert(client.run(client.M.board, { action = "open" }))
+  wire:exchange()
+  local open = client.lastTrigger("CnRBoard")
+  local host = sender(env, 2, attach(env, 2, 1))
+  host("cnr_panel", { action = "command", text = "start rein" })
+  wire:down()
+  local refresh = decodeJson(assert(client.lastSent("cnr_board")))
+  assertEq(refresh.action, "open")
+  assertEq(refresh._cnr.session, env.boundary.session)
+  wire:exchange()
+  local picking = client.lastTrigger("CnRBoard")
+  assert(picking._cnr.session > open._cnr.session, "the open board kept its lobby scope")
+  assertEq(picking.filter, open.filter)
+  assert(client.run(client.M.board, { action = "filter", map = "all", _cnr = picking._cnr }))
+  wire:exchange()
+  assertEq(client.lastTrigger("CnRBoard").filter, "all")
+
+  host("cnr_vehiclePicked", pickup)
+  local grid = last(env, "cnr_planStart")
+  wire:down(function(message) return message.ev ~= "cnr_planStart" end)
+  wire:send("cnr_startGrid", { id = grid.id, slots = { false, false } })
+  wire:exchange()
+  local prep = client.lastTrigger("CnRBoard")
+  assert(prep._cnr.phaseRev > picking._cnr.phaseRev)
+  assertEq(prep.filter, "all")
+  assertEq(client.run(client.M.board, { action = "filter", map = "west_coast_usa", _cnr = picking._cnr }), false)
+  assert(client.run(client.M.board, { action = "filter", map = "west_coast_usa", _cnr = prep._cnr }))
+  wire:exchange()
+  assertEq(client.lastTrigger("CnRBoard").filter, "west_coast_usa")
+  assert(client.run(client.M.board, { action = "close" }))
+  wire:exchange()
+  local closed = client.lastSent("cnr_board")
+  host("cnr_panel", { action = "command", text = "go" })
+  wire:exchange()
+  assertEq(client.lastSent("cnr_board"), closed)
+  env.cleanup()
+end)

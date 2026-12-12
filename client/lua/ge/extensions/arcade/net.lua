@@ -108,10 +108,6 @@ end
 function M.report(event, payload, scope)
   local current = M.registration(event)
   if not current or not M.matches(scope, true) or current.operation ~= scope.operation then return false end
-  if replies[event].repeatReport then
-    receipts[event] = receipts[event] or {}
-    receipts[event][scope.operation] = payload
-  end
   return sendScoped(event, payload, scope, current)
 end
 
@@ -135,12 +131,7 @@ local function deliver(event, business, scope, view)
   operations[kind] = { id = scope.operation, phaseRev = scope.phaseRev, event = event }
   local replyEvent = definition.reply
   local receipt = receipts[replyEvent] and receipts[replyEvent][scope.operation]
-  if receipt then
-    if definition.continuous then
-      return M.report(replyEvent, receipt, M.registration(replyEvent))
-    end
-    return M.reply(replyEvent, receipt, scope)
-  end
+  if receipt then return M.reply(replyEvent, receipt, scope) end
   if alreadyScheduled then return end
   local replaces = definition.replaces
   if replaces and operations[replaces] then
@@ -241,7 +232,7 @@ function M.on(event, handler, owner, operation)
   end, owner)
 end
 
-function M.start(applySnapshot, retire)
+function M.start(applySnapshot, retire, scopeChanged)
   if started or not AddEventHandler then return end
   started = true
   onSnapshot = applySnapshot
@@ -301,7 +292,10 @@ function M.start(applySnapshot, retire)
     end
     local previous = state:scope()
     local transition, scope = receive(CHANGED, data)
-    if transition then advance(previous, scope, transition.phase) end
+    if transition then
+      advance(previous, scope, transition.phase)
+      if scopeChanged then scopeChanged(scope) end
+    end
   end, OWNER)
   restartBootstrap()
 end

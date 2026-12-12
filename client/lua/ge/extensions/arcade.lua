@@ -252,6 +252,8 @@ function M.onExtensionLoaded()
   end, function()
     game.call("serverRestart")
     protectedCleanup(conditions.reset)
+  end, function(scope)
+    game.call("scopeChanged", scope)
   end)
 end
 
