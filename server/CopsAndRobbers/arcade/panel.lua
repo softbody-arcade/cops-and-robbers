@@ -61,7 +61,8 @@ function M.new(m, r)
     local state = lobbyState()
     if pid then return m.send(pid, "cnr_lobby", state) end
     local sig = M.signature(state)
-    if (force or sig ~= lastLobbySig) and m.send(-1, "cnr_lobby", state) ~= false then
+    if force then lastLobbySig = nil end
+    if sig ~= lastLobbySig and m.send(-1, "cnr_lobby", state) ~= false then
       lastLobbySig = sig
     end
   end

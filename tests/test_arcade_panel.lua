@@ -62,6 +62,26 @@ test("targeted lobby updates leave the broadcast signature alone", function()
   end
 end)
 
+test("an identical forced lobby update is still retried after delivery fails", function()
+  local attempts, failure = 0, nil
+  local p = panel.new({ send = function()
+    attempts = attempts + 1
+    if failure == "throw" then error("transport interrupted", 0) end
+    if failure == "refuse" then return false end
+  end }, roster.new())
+  local function recovering() return { recovering = true } end
+
+  p:pushLobby(recovering)
+  failure = "throw"
+  assertEq(pcall(p.pushLobby, p, recovering, nil, true), false)
+  failure = "refuse"
+  p:pushLobby(recovering)
+  failure = nil
+  p:pushLobby(recovering)
+  p:pushLobby(recovering)
+  assertEq(attempts, 4)
+end)
+
 test("tick logs changed panel and lobby errors independently and resets after recovery", function()
   local p, _, logs = setup()
   local function good() return {} end
