@@ -440,7 +440,7 @@ do
   suite.cleanup(ctx)
 end
 
-local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke", "cnr_75_vehicle_observation"}
+local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke", "cnr_75_vehicle_observation", "cnr_75_scope"}
 for _, name in ipairs(areaSuites) do suiteNames[#suiteNames + 1] = name end
 
 local listing = io.popen('ls probes/playtest/suites')
