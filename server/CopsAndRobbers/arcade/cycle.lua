@@ -267,6 +267,12 @@ function M.new(services, manifest)
       end
       ctx.cars:forgetPreRound(pid, vid)
     end
+    if session and state == "round" and ctx.spectators:isParked(pid) and not ctx.roster:faulted(pid, session.session)
+      and not verdict.roundCar and not facts.confirmed and not facts.trafficOpen then
+      if not ctx.cars:recordBystanderVehicle(pid, session.session, vid, kind, decoded) then
+        return refuseVehicle(kind, pid, vid, decoded and decoded.jbm, "Too many parked vehicles", at)
+      end
+    end
     if verdict.notify then y:dispatch("onVehicle", kind, pid, vid, decoded, facts, at) end
     if kind == "spawn" then
       ctx.cars:retireCleanup(prior)
@@ -320,8 +326,10 @@ function M.new(services, manifest)
     if type(parkedSession) ~= "number" or parkedSession > scope.session then return end
     if state == "round" and self:dispatch("clientParticipant", pid) then return end
     if parkedSession == scope.session and not ctx.roster:faulted(pid, parkedSession) then return end
-    if ctx.cars:requestPersonalRestore(pid, parkedSession, packet.vid, packet.restoredVid, scope, M.parseVehicleData) then
-      ctx.messages.send(pid, "cnr_restorePersonalReady", { parkedSession = parkedSession, vid = packet.vid, restoredVid = packet.restoredVid })
+    if ctx.cars:requestPersonalRestore(pid, parkedSession, packet.slot, packet.vid, packet.restoredVid, scope, M.parseVehicleData) then
+      ctx.messages.send(pid, "cnr_restorePersonalReady", {
+        parkedSession = parkedSession, slot = packet.slot, vid = packet.vid, restoredVid = packet.restoredVid,
+      })
     end
   end
 

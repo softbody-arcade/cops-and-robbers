@@ -137,7 +137,8 @@ function M.park()
     if veh:getJBeamFilename() ~= "unicycle" then
       local car = snapshot(veh)
       car.original, car.oldId, car.vid = veh, veh:getID(), carUtil.serverVid(veh)
-      parked[#parked + 1] = car
+      car.slot = #parked + 1
+      parked[car.slot] = car
       byId[veh:getID()] = car
     end
   end
@@ -386,7 +387,7 @@ local function restoreCar(car, parkScope, scope, enter)
     local vid = carUtil.serverVid(car.object)
     if not (vid and MPVehicleGE.isOwn(car.id)) then return false end
     if not car.admitted then
-      net.send("cnr_restorePersonal", { vid = car.vid, parkedSession = parkScope.session, restoredVid = vid }, scope)
+      net.send("cnr_restorePersonal", { slot = car.slot, vid = car.vid, parkedSession = parkScope.session, restoredVid = vid }, scope)
       return false
     end
     car.couplerCache = car.couplerCache or (core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[car.id])
@@ -398,7 +399,7 @@ local function restoreCar(car, parkScope, scope, enter)
   else
     if not parkScope or parkScope.authority ~= scope.authority or not car.vid then return false end
     if not car.ready or not net.matches(car.ready) then
-      net.send("cnr_restorePersonal", { vid = car.vid, parkedSession = parkScope.session }, scope)
+      net.send("cnr_restorePersonal", { slot = car.slot, vid = car.vid, parkedSession = parkScope.session }, scope)
       return false
     end
     car.ready = nil
@@ -414,14 +415,13 @@ end
 
 function M.restoreReady(data, scope)
   if not pendingRestore or not pendingRestore.scope or pendingRestore.scope.session ~= data.parkedSession then return end
-  for _, car in ipairs(pendingRestore.cars) do
-    if car.vid == data.vid then
-      if data.restoredVid == nil and not car.object then
-        car.ready, retryIn = scope, 0
-      elseif car.object and car.object == getObjectByID(car.id) and carUtil.serverVid(car.object) == data.restoredVid then
-        car.admitted, retryIn = true, 0
-      end
-      return
+  local car = pendingRestore.cars[data.slot]
+  if car and car.vid == data.vid then
+    if data.restoredVid == nil and not car.object then
+      car.ready, retryIn = scope, 0
+    elseif data.restoredVid ~= nil and car.object and car.object == getObjectByID(car.id)
+      and carUtil.serverVid(car.object) == data.restoredVid then
+      car.admitted, retryIn = true, 0
     end
   end
 end

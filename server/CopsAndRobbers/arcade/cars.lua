@@ -1,6 +1,7 @@
 local vec = require("arcade.vec")
 local tables = require("arcade.tables")
 local cars = {}
+local PARKED_LIMIT = 128
 
 function cars.new(roster, messages, traffic)
   local c = {}
@@ -46,10 +47,28 @@ function cars.new(roster, messages, traffic)
     recovering[key], prior[key] = nil, nil
   end
 
-  function c:vehicleGone(pid, vid)
+  local function parkVehicle(records, vid)
+    local record = records.live[vid]
+    if not record then return end
+    records.live[vid] = nil
+    local saved = records.vehicles[vid] or {}
+    saved[#saved + 1] = record
+    records.vehicles[vid] = saved
+  end
+
+  local function liveParkingRecord(pid, vid)
     for _, records in pairs(parked[pid] or {}) do
-      local record = records.vehicles[vid]
-      if record then record.removed = true end
+      if records.live[vid] then return records, records.live[vid] end
+    end
+  end
+
+  function c:vehicleGone(pid, vid)
+    local records = liveParkingRecord(pid, vid)
+    if records then parkVehicle(records, vid) end
+    for _, history in pairs(parked[pid] or {}) do
+      for _, claimed in pairs(history.claims) do
+        if not claimed.complete and claimed.restoredVid == vid then claimed.attemptDeleted = true end
+      end
     end
     self:forgetRecoveryVehicle(pid, vid)
     roundOwned[vehicleKey(pid, vid)] = nil
@@ -75,6 +94,23 @@ function cars.new(roster, messages, traffic)
     return roundOwned[key]
   end
 
+  local function personalConfig(data)
+    local config = data and data.vcf
+    if type(data and data.jbm) == "string" and type(config) == "table"
+      and (type(config.parts) == "table" or type(config.partConfigFilename) == "string") then
+      return config
+    end
+  end
+
+  local function recordPersonal(records, vid, data, present)
+    local config = personalConfig(data)
+    if not config then return true end
+    if records.count >= records.limit then return false end
+    records.live[vid] = { vid = vid, model = data.jbm, config = config, present = present }
+    records.count = records.count + 1
+    return true
+  end
+
   function c:rememberParked(pid, session, decode)
     parked[pid] = parked[pid] or {}
     local history = parked[pid]
@@ -82,22 +118,50 @@ function cars.new(roster, messages, traffic)
     for oldSession, records in pairs(history) do
       if not records.recovering then history[oldSession] = nil end
     end
-    local records = { vehicles = {} }
-    for vid, raw in pairs(self:vehicles(pid)) do
-      local data = decode(raw)
-      local config = data and data.vcf
-      if type(data and data.jbm) == "string" and type(config) == "table"
-        and (type(config.parts) == "table" or type(config.partConfigFilename) == "string")
-        and not self:cleanupRegistration(pid, vid) then
-        records.vehicles[vid] = { vid = vid, model = data.jbm, config = config }
+    local vehicles = self:vehicles(pid)
+    local ownedCount = 0
+    for _ in pairs(vehicles) do ownedCount = ownedCount + 1 end
+    local records = { vehicles = {}, live = {}, claims = {}, count = 0, limit = math.max(PARKED_LIMIT, ownedCount) }
+    for vid, raw in pairs(vehicles) do
+      if not self:cleanupRegistration(pid, vid) and not liveParkingRecord(pid, vid) then
+        recordPersonal(records, vid, decode(raw), true)
       end
     end
     history[session] = records
   end
 
+  function c:recordBystanderVehicle(pid, session, vid, kind, data)
+    local records = parked[pid] and parked[pid][session]
+    if not records or self:cleanupRegistration(pid, vid) then return true end
+    local oldRecords, previous = liveParkingRecord(pid, vid)
+    local present = self:vehicles(pid)[vid] ~= nil
+    if kind == "edit" then
+      if not present then return true end
+      if previous then
+        local config = personalConfig(data)
+        if config then previous.model, previous.config, previous.present = data.jbm, config, true end
+        return true
+      end
+      recordPersonal(records, vid, data, true)
+      return true
+    end
+    if previous then
+      if present then return false end
+      if previous.present then
+        parkVehicle(oldRecords, vid)
+      else
+        oldRecords.live[vid] = nil
+        oldRecords.count = oldRecords.count - 1
+      end
+    end
+    -- Admission provides candidate data. The native delete callback will
+    -- establish that a late spawn was actually owned before it was parked.
+    return recordPersonal(records, vid, data, false)
+  end
+
   function c:recoverParked(pid, session)
     local records = parked[pid] and parked[pid][session]
-    if records and next(records.vehicles) then records.recovering = true end
+    if records and records.count > 0 then records.recovering = true end
   end
 
   local function matchesPersonal(record, data)
@@ -109,37 +173,67 @@ function cars.new(roster, messages, traffic)
     return saved.partConfigFilename == incoming.partConfigFilename
   end
 
-  function c:requestPersonalRestore(pid, parkedSession, vid, restoredVid, scope, decode)
-    if type(vid) ~= "number" or vid < 0 or vid % 1 ~= 0 then return end
-    local records = parked[pid] and parked[pid][parkedSession]
-    local record = records and records.vehicles[vid]
-    if not record then return end
-    local live = self:vehicles(pid)
-    local restored = record.restoredVid and matchesPersonal(record, decode(live[record.restoredVid]))
-    if restoredVid ~= nil then
-      if record.restoredVid == restoredVid and restored then
-        record.complete = true
-        for _, saved in pairs(records.vehicles) do
-          if not saved.complete then return true end
+  local function completeRestore(records, record)
+    if record.complete then return end
+    record.complete = true
+    if not next(records.live) then
+      for _, saved in pairs(records.vehicles) do
+        for _, lifetime in ipairs(saved) do
+          if not lifetime.complete then return end
         end
-        records.recovering = nil
+      end
+      records.recovering = nil
+    end
+  end
+
+  function c:requestPersonalRestore(pid, parkedSession, slot, vid, restoredVid, scope, decode)
+    if type(vid) ~= "number" or vid < 0 or vid % 1 ~= 0 then return end
+    if type(slot) ~= "number" or slot < 1 or slot % 1 ~= 0 then return end
+    local records = parked[pid] and parked[pid][parkedSession]
+    if not records or slot > records.limit then return end
+    local live = self:vehicles(pid)
+    if records.live[vid] and records.live[vid].present and not live[vid] then parkVehicle(records, vid) end
+    local claimed = records.claims[slot]
+    if claimed and claimed.vid ~= vid then return end
+    if claimed then
+      local restored = claimed.restoredVid and matchesPersonal(claimed, decode(live[claimed.restoredVid]))
+      if restoredVid ~= nil then
+        if claimed.restoredVid == restoredVid and restored then
+          completeRestore(records, claimed)
+          return true
+        end
+        return
+      end
+      -- The native callback may approve a spawn before the inventory shows it.
+      if claimed.complete or restored or (claimed.restoredVid and not claimed.attemptDeleted) then return end
+    elseif restoredVid ~= nil then
+      return
+    end
+
+    for _, record in ipairs(records.vehicles[vid] or {}) do
+      if record == claimed or (not claimed and not record.slot) then
+        records.recovering = true
+        permits[pid] = { records = records, vid = vid, slot = slot, session = scope.session, attachment = scope.attachment }
         return true
       end
-    elseif not restored and not record.complete and (record.removed or not live[vid]) then
-      record.removed, records.recovering = true, true
-      permits[pid] = { record = record, session = scope.session, attachment = scope.attachment }
-      return true
     end
   end
 
   function c:admitPersonalRestore(pid, vid, data, session, attachment)
     local permit = permits[pid]
     if not permit or permit.session ~= session or permit.attachment ~= attachment then return false end
-    local record = permit.record
-    if record.complete or not matchesPersonal(record, data) or self:vehicles(pid)[vid] then return false end
-    permits[pid], record.restoredVid = nil, vid
-    self:forgetRecoveryVehicle(pid, vid)
-    return true
+    local records, slot = permit.records, permit.slot
+    local claimed = records.claims[slot]
+    if self:vehicles(pid)[vid] then return false end
+    for _, record in ipairs(records.vehicles[permit.vid] or {}) do
+      if (record == claimed or (not claimed and not record.slot)) and not record.complete and matchesPersonal(record, data) then
+        record.restoredVid, record.slot, record.attemptDeleted = vid, slot, nil
+        permits[pid], records.claims[slot] = nil, record
+        self:forgetRecoveryVehicle(pid, vid)
+        return true
+      end
+    end
+    return false
   end
 
   function c:captureParticipant(pid)

@@ -111,6 +111,7 @@ end
 local function protectedCleanup(fn, ...)
   local ok, err = pcall(fn, ...)
   if not ok then log("E", "arcade", errorText(err)) end
+  return ok, err
 end
 
 function conditions.reset()
@@ -314,6 +315,7 @@ end
 
 function M.onUpdate(dtReal, dtSim)
   net.update(dtReal)
+  protectedCleanup(cars.recoveryStep, dtReal)
   protectedCleanup(traffic.recoveryStep, dtReal)
   protectedCleanup(locks.recoveryStep, dtReal)
   protectedCleanup(spectate.recoveryStep, dtReal or 0)
@@ -342,7 +344,7 @@ end
 
 local function runEngine(operation, fn, ...)
   if game.attached() then return game.run(operation, fn, nil, ...) end
-  protectedCleanup(fn, ...)
+  return protectedCleanup(fn, ...)
 end
 
 local function vehicleSpawned(id)
@@ -354,19 +356,26 @@ function M.onVehicleSpawned(id)
   return runEngine("vehicleSpawned", vehicleSpawned, id)
 end
 
-function M.onBeforeVehicleReplaced(id)
+local function vehicleReplaced(id)
   spectate.forgetVehicle(id)
   cars.vehicleReplaced(id)
   locks.forget(id)
   world.vehicleGone(id)
 end
 
-function M.onVehicleDestroyed(id)
+function M.onBeforeVehicleReplaced(id)
+  runEngine("vehicleReplaced", vehicleReplaced, id)
+end
+
+local function beginVehicleDestroyed(id)
   local managerDeleted, stale = cars.forget(id)
   if stale then return end
   local placement = id == cars.roundCar() and cars.roundPlacement()
   spectate.forgetVehicle(id)
-  if not managerDeleted then game.call("vehicleDestroyed", id) end
+  return { managerDeleted = managerDeleted, placement = placement }
+end
+
+local function finishVehicleDestroyed(id, placement)
   if id == cars.roundCar() then
     if cars.roundPlacement() ~= placement then return end
     cars.retire(id)
@@ -375,11 +384,24 @@ function M.onVehicleDestroyed(id)
   world.vehicleGone(id)
 end
 
+function M.onVehicleDestroyed(id)
+  local ok, destruction = runEngine("vehicleDestroyed", beginVehicleDestroyed, id)
+  if not ok or not destruction then return end
+  if not destruction.managerDeleted then
+    local called, err = pcall(game.call, "vehicleDestroyed", id)
+    if not called then
+      protectedCleanup(finishVehicleDestroyed, id, destruction.placement)
+      error(err, 0)
+    end
+  end
+  runEngine("vehicleDestroyed", finishVehicleDestroyed, id, destruction.placement)
+end
+
 function M.onVehicleResetted(id)
   runEngine("nativeReset", cars.nativeReset, id)
 end
 
-function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
+local function vehicleCycleSwitch(dir, player, vehId)
   if (player or 0) ~= 0 then return end
   local spectatingOK, spectating = game.call("spectating")
   if not spectatingOK or spectating ~= true then return end
@@ -394,6 +416,10 @@ function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
   local target = id and getObjectByID(id)
   if target and be and be.enterVehicle then be:enterVehicle(0, target) end
   if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
+end
+
+function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
+  runEngine("vehicleCycleSwitch", vehicleCycleSwitch, dir, player, vehId)
 end
 
 function M.onGameStateUpdate()

@@ -8,6 +8,7 @@ local traffic = require("arcade/traffic")
 
 local M = {}
 local SETUP_DELAY = 0.5
+local RECOVERY_RETRY_SECONDS = 0.5
 local FREEZE_REASSERT = 0.5
 local POSE_JUMP = 30
 local MODES_INTERVAL = 3
@@ -26,6 +27,7 @@ local deleting = {}
 local pendingDeletions = package.loaded[PENDING_DESTROYS] or {}
 package.loaded[PENDING_DESTROYS] = nil
 local nextCleanup
+local recovering, recoveryDelay = {}, 0
 
 local function active()
   local ok, value = game.call("active")
@@ -47,10 +49,26 @@ function M.roundPlacement()
   return round and round.placement
 end
 
+local function spawnCache(id)
+  return core_vehicles and core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[id]
+end
+
+local function ownershipOf(veh, id)
+  return { vehicle = veh, mission = scenetree and scenetree.MissionGroup, spawnCache = spawnCache(id) }
+end
+
+local function forgetRecovery(id)
+  for owned in pairs(recovering) do
+    if owned.id == id then recovering[owned] = nil end
+  end
+end
+
 local function newRound(id, practice)
+  forgetRecovery(id)
   local serial = (tonumber(package.loaded[PLACEMENTS]) or 0) + 1
   package.loaded[PLACEMENTS] = serial
-  round = { id = id, vehicle = getObjectByID(id), lifetime = "round", practice = practice, placement = serial }
+  round = ownershipOf(getObjectByID(id), id)
+  round.id, round.lifetime, round.practice, round.placement = id, "round", practice, serial
 end
 
 local function roundVehicle()
@@ -82,16 +100,14 @@ function M.enter(veh)
   return veh
 end
 
-local function spawnCache(id)
-  return core_vehicles and core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[id]
-end
 
 function M.spawn(name, opt, lifetime)
   local veh = core_vehicles.spawnNewVehicle(name, opt)
   if veh then
     if lifetime == "disposable" then
       local id = veh:getID()
-      local ownership = { vehicle = veh, mission = scenetree and scenetree.MissionGroup, spawnCache = spawnCache(id) }
+      forgetRecovery(id)
+      local ownership = ownershipOf(veh, id)
       disposable[id] = ownership
       return veh, ownership
     elseif lifetime == "round" then
@@ -102,11 +118,10 @@ function M.spawn(name, opt, lifetime)
   return veh
 end
 
-local function deleteVehicle(id, vehicle, byManager)
+local function deleteVehicle(id, vehicle, byManager, recoveredRound)
   local previous = deleting[id]
   local ownership = disposable[id]
-  local deletion = { vehicle = vehicle, byManager = byManager, ownership = ownership,
-    placement = round and round.id == id and round.placement }
+  local deletion = { vehicle = vehicle, byManager = byManager, ownership = ownership, recoveredRound = recoveredRound }
   deleting[id] = deletion
   local ok, err = pcall(function() vehicle:delete() end)
   deleting[id] = previous
@@ -141,6 +156,7 @@ function M.isDisposable(veh, ownership)
 end
 
 function M.vehicleReplaced(id)
+  forgetRecovery(id)
   if round and round.id == id then round.replacing = true end
   disposable[id] = nil
 end
@@ -153,6 +169,9 @@ function M.vehicleSpawned(id)
       roundModel = veh:getJBeamFilename()
       if placement then placement.model = roundModel end
     end
+  elseif round and round.id == id and not round.spawnCache and round.vehicle == getObjectByID(id)
+    and round.mission == (scenetree and scenetree.MissionGroup) then
+    round.spawnCache = spawnCache(id)
   end
   local ownership = disposable[id]
   if not ownership then return end
@@ -175,6 +194,12 @@ function M.forget(id)
   end
   if deletion then
     local current = getObjectByID(id)
+    local recovered = deletion.recoveredRound
+    if recovered then
+      if round and round.id == id and round ~= recovered then return false, true end
+      if current and (recovered.spawnCache ~= spawnCache(id)
+        or recovered.mission ~= (scenetree and scenetree.MissionGroup)) then return false, true end
+    end
     if (disposable[id] and disposable[id] ~= deletion.ownership)
       or (current and current ~= deletion.vehicle) then return false, true end
     return deletion.byManager, false
@@ -367,12 +392,14 @@ function M.vehicleModes(data, id, placement)
 end
 
 local function stillOwned(id, ownership)
-  return (not ownership.mission or (scenetree and scenetree.MissionGroup == ownership.mission))
-    and (not ownership.spawnCache or ownership.spawnCache == spawnCache(id))
+  local strict = ownership.lifetime == "round"
+  return ((not strict and not ownership.mission) or (scenetree and scenetree.MissionGroup) == ownership.mission)
+    and ((not strict and not ownership.spawnCache) or ownership.spawnCache == spawnCache(id))
     and getObjectByID(id) == ownership.vehicle
 end
 
-function M.leave()
+function M.leave(retainRecovery)
+  if not retainRecovery then recovering, recoveryDelay = {}, 0 end
   M.cancelCleanup()
   local thawed, thawError = pcall(M.endRound)
   for id, ownership in pairs(disposable) do
@@ -391,14 +418,41 @@ function M.leave()
   if not thawed then error(thawError, 0) end
 end
 
+local function releaseRound(owned)
+  if not stillOwned(owned.id, owned) then return true end
+  if owned.thaw then
+    local ok = pcall(owned.vehicle.queueLuaCommand, owned.vehicle, "controller.setFreeze(0)")
+    owned.thaw = not ok
+    if not recovering[owned] or not stillOwned(owned.id, owned) then return true end
+  end
+  local _, _, removed = deleteVehicle(owned.id, owned.vehicle, true, owned)
+  return removed
+end
+
+function M.recoveryStep(dt)
+  if not next(recovering) then return end
+  recoveryDelay = recoveryDelay - math.max(dt or 0, 0)
+  if recoveryDelay > 0 then return end
+  recoveryDelay = RECOVERY_RETRY_SECONDS
+  for owned in pairs(recovering) do
+    local ok, removed = pcall(releaseRound, owned)
+    if ok and removed then
+      recovering[owned] = nil
+    elseif not owned.warned then
+      owned.warned = true
+      log("E", "arcade", "could not remove owned round vehicle " .. owned.id)
+    end
+  end
+end
+
 function M.recoverRound()
-  local owned = round
-  local ok, err = pcall(M.leave)
+  local owned, thaw = round, frozen
   frozen = false
   round, placement, lastPose, retired, roundModel = nil, nil, nil, nil, nil
-  if owned and owned.vehicle and getObjectByID(owned.id) == owned.vehicle then
-    local removed, why = deleteVehicle(owned.id, owned.vehicle, true)
-    if not removed then error(why, 0) end
+  local ok, err = pcall(M.leave, true)
+  if owned and owned.vehicle and not owned.replacing then
+    owned.thaw, recovering[owned], recoveryDelay = thaw, true, 0
+    M.recoveryStep(0)
   end
   if not ok then error(err, 0) end
 end

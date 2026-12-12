@@ -728,7 +728,7 @@ failureTest("only the owner's pre-parking vehicle can use a current scoped permi
   env.call("onVehicleDeleted", 3, 8)
   env.call("onVehicleDeleted", 3, 9)
   local function permit(vid, restoredVid)
-    env.call("cnr_restorePersonal", 3, encode({ parkedSession = parkedSession, vid = vid, restoredVid = restoredVid }))
+    env.call("cnr_restorePersonal", 3, encode({ parkedSession = parkedSession, slot = vid, vid = vid, restoredVid = restoredVid }))
   end
   permit(8)
   assertEq(#sent(env, "cnr_restorePersonalReady"), 0)
@@ -800,4 +800,62 @@ failureTest("the attached client bridge reports a fault and reloads a spectator 
   wire:down()
   cop.run(cop.tick, 0.2)
   assertEq(cop.hud().mode, "result")
+end)
+
+failureTest("late Practice bystander parking preserves two admitted lifetimes of the same vehicle ID", function(f)
+  local env, cars = f.env, f.ctx.cars
+  local tow = '{"jbm":"pickup","vcf":{"parts":{"frame":"tow"}}}'
+  local editedTow = '{"jbm":"pickup","vcf":{"parts":{"frame":"edited"}}}'
+  local utility = '{"jbm":"pickup","vcf":{"parts":{"frame":"utility"}}}'
+  env.vehicles[2] = {}
+  env.panel(1, "test runner")
+  env.call("cnr_vehiclePicked", 1, pick)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  assertEq(f.ctx.spectators:isParked(2), true)
+  local session = env.boundary.session
+  for _, data in ipairs({ tow, utility }) do
+    assertEq(env.call("onVehicleSpawn", 2, 8, data), 0)
+    env.vehicles[2][8] = data
+    if data == tow then
+      assertEq(env.call("onVehicleEdited", 2, 8, editedTow), 0)
+      env.vehicles[2][8] = editedTow
+    end
+    env.vehicles[2][8] = nil
+    env.call("onVehicleDeleted", 2, 8)
+  end
+  -- A candidate that never becomes an owned parked vehicle cannot grant a restore.
+  assertEq(env.call("onVehicleSpawn", 2, 9, tow), 0)
+  report(env, 2)
+  local function permit(slot, vid, restoredVid)
+    local n = #sent(env, "cnr_restorePersonalReady")
+    env.call("cnr_restorePersonal", 2, encode({ parkedSession = session, slot = slot, vid = vid, restoredVid = restoredVid }))
+    return #sent(env, "cnr_restorePersonalReady") > n
+  end
+  assertEq(permit(99, 9), false)
+  assertEq(permit(129, 8), false)
+  for i, data in ipairs({ utility, editedTow }) do
+    local vid = 20 + i
+    assertEq(permit(i, 8), true)
+    assertEq(decodeJson(assert(env.lastSent("cnr_restorePersonalReady")).data).slot, i)
+    assertEq(env.call("onVehicleSpawn", 2, 19, tow), 0)
+    env.vehicles[2][19] = tow
+    assertEq(permit(i, 8, 19), false)
+    env.vehicles[2][19] = nil
+    assertEq(env.call("onVehicleSpawn", 2, vid, data), 0)
+    assertEq(permit(i, 8), false, "an accepted spawn can still be entering the native inventory")
+    env.vehicles[2][vid] = data
+    if i == 1 then
+      env.vehicles[2][vid] = nil
+      env.call("onVehicleDeleted", 2, vid)
+      assertEq(permit(i, 8), true)
+      assertEq(env.call("onVehicleSpawn", 2, vid, data), 0)
+      env.vehicles[2][vid] = data
+    end
+    assertEq(permit(i, 8, vid), true)
+    assertEq(permit(i, 8, vid), true)
+    assertEq(permit(i, 8), false)
+    assertEq(cars:cleanupRegistration(2, vid), nil)
+    assertEq(f.ctx.traffic:openCount(2), nil)
+  end
+  assertEq(permit(3, 8), false)
 end)
