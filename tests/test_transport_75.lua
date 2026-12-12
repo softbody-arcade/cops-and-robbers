@@ -937,6 +937,15 @@ test("Practice snapshot repairs any missing AI registration batch without spawni
     wire:exchange()
     local snapshot = last(env, "cnr_sessionSnapshot")
     assertEq(snapshot.view.ai[tostring(dropped.id)], nil)
+    if lostBatch == 1 then
+      registrable[dropped.vid] = nil
+      client.run(client.tick, 0.25)
+      wire:up(function(message)
+        assert(message.ev ~= "cnr_aiVehicles", "the missing slot has no current BeamMP vehicle ID yet")
+        return true
+      end)
+      registrable[dropped.vid] = true
+    end
     client.run(client.tick, 0.25)
     local replay = decodeJson(assert(client.lastSent("cnr_aiVehicles")))
     assertEq(#replay.ai, 1)

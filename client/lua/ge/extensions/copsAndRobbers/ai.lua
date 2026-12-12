@@ -215,11 +215,9 @@ function M.tick(clock, confirmed)
       if not car.reported or confirmed then
         local vid = game.serverVid(obj)
         local entry = confirmed and confirmed[tostring(car.id)]
-        if vid then
-          car.reported = true
-          if not entry or entry.vid ~= vid or entry.instance ~= car.instance then
-            report[#report + 1] = { id = car.id, vid = vid, instance = car.instance }
-          end
+        car.reported = vid ~= nil
+        if vid and (not entry or entry.vid ~= vid or entry.instance ~= car.instance) then
+          report[#report + 1] = { id = car.id, vid = vid, instance = car.instance }
         end
       end
       if car.frozen and clock - (car.lastFreeze or 0) >= FREEZE_REASSERT then
