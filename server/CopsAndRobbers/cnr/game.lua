@@ -20,7 +20,7 @@ function M.manifest(version)
     id = "cnr", name = "Cops and Robbers", version = version, minPlayers = 2,
     commands = panel.commands(), actions = { "build", "apply", "station", "stations" },
     clientEvents = {
-      "cnr_startGridReady", "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
+      "cnr_startGrid", "cnr_vehiclePicked", "cnr_stations", "cnr_myVehicle",
       "cnr_aiVehicles", "cnr_trafficCars", "cnr_color", "cnr_sitOut", "cnr_sight", "cnr_cover",
       "cnr_setup", "cnr_change", "cnr_missing",
     },
@@ -62,10 +62,16 @@ local function vehicleVerdict(allow, reason, roundCar)
   return { allow = allow, reason = reason, roundCar = roundCar, notify = allow }
 end
 
-function M.new(ctx)
+local function copyRunCounts(counts)
+  local copy = {}
+  for key, count in pairs(counts or {}) do copy[key] = count end
+  return copy
+end
+
+function M.new(ctx, checkpoint)
   local game = {
     current = round.new(ctx.settings:effective()), mapName = ctx.map,
-    stations = {}, partsBaseline = {}, missingCount = {}, runCounts = {},
+    stations = {}, partsBaseline = {}, missingCount = {}, runCounts = copyRunCounts(checkpoint),
     aiCars = {}, aiSlotSerial = {}, aiVidSerial = {}, previousRoundSerial = 0, aiSpawnsLeft = 0,
     connectionSerial = ctx.roster:perPlayer("connectionSerial", "early"),
   }
@@ -76,6 +82,7 @@ function M.new(ctx)
   local stationSnapshot, discoveryEpoch
   local discoverySerial = 0
   local stationsRequested = roster:perPlayer("stationsRequested", "early")
+  roster:clear("stationsRequested")
   local refuse, reply = ctx.messages.refuse, ctx.messages.reply
   local buildPath = ctx.dataDir .. "build.json"
   local sharedRulesSignature
@@ -240,6 +247,36 @@ function M.new(ctx)
 
   local lastGridRequest
 
+  function game:prepareSettlement(run)
+    if not run then return end
+    assert(type(run.player) == "string" and type(run.survivedSeconds) == "number"
+      and run.survivedSeconds >= 0 and run.survivedSeconds < math.huge, "invalid completed run")
+    local endedAt = ctx.clock.unixTime()
+    run.map = self.mapName
+    run.releasedAt = endedAt - math.floor(run.survivedSeconds + 0.5)
+    run.endedAt = endedAt
+    run.key = self.currentRunnerKey
+    run.cops, run.copNames, run.copSightSeconds = {}, {}, {}
+    for i, pid in ipairs(run.copIds or {}) do
+      run.cops[i] = roster:key(pid)
+      run.copNames[i] = roster:name(pid) or tostring(pid)
+      run.copSightSeconds[i] = math.floor((run.copSight[i] or 0) * 10 + 0.5) / 10
+    end
+    run.copIds, run.copSight = nil, nil
+    if type(run.catchers) == "table" and #run.catchers > 0 then
+      local byName = {}
+      for pid, name in pairs(roster:players()) do byName[name] = pid end
+      run.catcherKeys = {}
+      for i, name in ipairs(run.catchers) do
+        local pid = byName[name]
+        run.catcherKeys[i] = pid and roster:key(pid) or ("name:" .. name)
+      end
+    end
+    local counts = copyRunCounts(self.runCounts)
+    if run.key then counts[run.key] = (counts[run.key] or 0) + 1 end
+    return { record = run, checkpoint = counts }
+  end
+
   function game:applyEffects(effects)
     local current = self.current
     for _, e in ipairs(effects) do
@@ -359,10 +396,15 @@ function M.new(ctx)
         send(e.pid, "cnr_state", { resetAllowed = e.resetAllowed, resetHint = e.resetHint, catchProgress = e.catchProgress })
       elseif e.kind == "roundEnd" then
         local hasResult = not current.test and not e.to and e.reason ~= "cancelled"
-        ctx.round:finish({
+        local settlement = self:prepareSettlement(e.record)
+        if not ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
           reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
-        }, e.to or -1, hasResult)
+        }, e.to or -1, hasResult, settlement) then return end
+        if settlement then
+          self.runCounts = copyRunCounts(settlement.checkpoint)
+          self.plannedRunnerKey = nil
+        end
         self.crashFixtureTick = nil
         self.aiSpawnsLeft = 0
         self.pendingAISetup = nil
@@ -431,31 +473,6 @@ function M.new(ctx)
           send(current.runnerId, "cnr_nearestCop", { dist = e.dist })
         end
       elseif e.kind == "record" then
-        local run = e.run
-        local endedAt = ctx.clock.unixTime()
-        run.map = self.mapName
-        run.releasedAt = endedAt - math.floor(run.survivedSeconds + 0.5)
-        run.endedAt = endedAt
-        run.key = self.currentRunnerKey
-        run.cops, run.copNames, run.copSightSeconds = {}, {}, {}
-        for i, pid in ipairs(run.copIds or {}) do
-          run.cops[i] = roster:key(pid)
-          run.copNames[i] = roster:name(pid) or tostring(pid)
-          run.copSightSeconds[i] = math.floor((run.copSight[i] or 0) * 10 + 0.5) / 10
-        end
-        run.copIds, run.copSight = nil, nil
-        if type(run.catchers) == "table" and #run.catchers > 0 then
-          local byName = {}
-          for pid, name in pairs(roster:players()) do byName[name] = pid end
-          run.catcherKeys = {}
-          for i, name in ipairs(run.catchers) do
-            local pid = byName[name]
-            run.catcherKeys[i] = pid and roster:key(pid) or ("name:" .. name)
-          end
-        end
-        if self.currentRunnerKey then self.runCounts[self.currentRunnerKey] = (self.runCounts[self.currentRunnerKey] or 0) + 1 end
-        self.plannedRunnerKey = nil
-        ctx.leaderboard:add(run)
         ctx.leaderboard:push()
         local top = leaderboard.runners(ctx.leaderboard:document(), self.mapName, 3)
         for pid in pairs(roster:players()) do
@@ -1033,8 +1050,8 @@ function M.new(ctx)
     elseif action == "station" then
       if msg.op ~= "add" and msg.op ~= "remove" then return end
       local ran, err = ctx.messages.mirrored(pid, gameCommands[msg.op .. "station"], pid)
-      ctx.panel:push()
       if not ran then error(err, 0) end
+      ctx.panel:push()
     elseif action == "stations" then
       local list = {}
       for _, st in ipairs(game.stations) do
@@ -1047,8 +1064,8 @@ function M.new(ctx)
       local current = game.current
       if pid ~= current.runnerId then return send(pid, "cnr_panelReply", { text = "Only the runner can apply the change", tone = "warn" }) end
       local ran, err = ctx.messages.mirrored(pid, function() game:applyEffects(current:apply(now(), pid)) end)
-      ctx.panel:push()
       if not ran then error(err, 0) end
+      ctx.panel:push()
     end
   end
 
@@ -1238,10 +1255,6 @@ function M.new(ctx)
     end
   end
 
-  function clientEvents.cnr_startGridReady(pid)
-    gridClients[pid] = true
-  end
-
   local function finite(n)
     return type(n) == "number" and math.abs(n) < math.huge
   end
@@ -1343,9 +1356,13 @@ function M.new(ctx)
     if not ctx.traffic:openCount(pid) then return end
     local d = decodePacket(data)
     if not d or type(d.vids) ~= "table" then return end
-    ctx.traffic:report(pid, d.vids, cars:activeVid(pid), function(vid)
+    local reported = ctx.traffic:report(pid, d.vids, cars:activeVid(pid), function(vid)
       return current.test and pid == current.issuerId and game:aiSlotForVid(vid)
     end)
+    local owned = cars:vehicles(pid)
+    for vid in pairs(reported) do
+      if owned[vid] then cars:registerReported(pid, vid) end
+    end
   end
 
   local function registerAICar(pid, a, owned)
@@ -1364,6 +1381,7 @@ function M.new(ctx)
     game:removeAICar(id)
     game:removeAICar(game:aiSlotForVid(vid))
     game.aiCars[id] = {vid=vid, instance=serial}
+    cars:registerReported(pid, vid, true)
     cars:forgetPreRound(pid, vid)
     return true
   end

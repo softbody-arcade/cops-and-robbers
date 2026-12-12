@@ -42,25 +42,26 @@ function M.new(m, r)
   local lastPanelError, lastLobbyError
 
   function p:push(panelState, opener)
-    if opener then subs[opener] = nil end
-    if not next(subs) and not opener then return end
+    if opener then subs[opener] = true end
+    if not next(subs) then return end
     local state = panelState()
     local sig = M.signature(state)
     if sig ~= lastPanelSig then
-      for pid in pairs(subs) do m.send(pid, "cnr_panelState", state) end
+      for pid in pairs(subs) do
+        if pid ~= opener then m.send(pid, "cnr_panelState", state) end
+      end
       lastPanelSig = sig
     end
     if opener then
-      subs[opener] = true
       m.send(opener, "cnr_panelState", state)
     end
   end
 
-  function p:pushLobby(lobbyState, pid)
+  function p:pushLobby(lobbyState, pid, force)
     local state = lobbyState()
     if pid then return m.send(pid, "cnr_lobby", state) end
     local sig = M.signature(state)
-    if sig ~= lastLobbySig then
+    if force or sig ~= lastLobbySig then
       lastLobbySig = sig
       m.send(-1, "cnr_lobby", state)
     end
@@ -82,17 +83,18 @@ function M.new(m, r)
     if handler then handler(pid, cmd, m) end
   end
 
-  local function update(push, stateFn, name, previousError)
+  local function update(push, stateFn, name, previousError, rethrow)
     local ok, err = pcall(push, p, stateFn)
     if not ok then
+      if rethrow then rethrow(err) end
       if err ~= previousError then m.log(name .. " update failed: " .. tostring(err)) end
       return err or nil
     end
   end
 
-  function p:tick(panelStateFn, lobbyStateFn)
-    lastPanelError = update(self.push, panelStateFn, "panel", lastPanelError)
-    lastLobbyError = update(self.pushLobby, lobbyStateFn, "lobby", lastLobbyError)
+  function p:tick(panelStateFn, lobbyStateFn, rethrow)
+    lastPanelError = update(self.push, panelStateFn, "panel", lastPanelError, rethrow)
+    lastLobbyError = update(self.pushLobby, lobbyStateFn, "lobby", lastLobbyError, rethrow)
   end
 
   return p

@@ -220,7 +220,9 @@ function meta(p) {
 }
 
 const practiceStart = computed(() => props.state.test === true && can.value.start === true)
-const startBlocked = computed(() => (evolvingMode.value && !build.value ? "Start a new build first, on the Car tab" : ""))
+const startBlocked = computed(() => (
+  evolvingMode.value && !build.value && !props.state.recovering ? "Start a new build first, on the Car tab" : ""
+))
 const canStart = computed(() => can.value.start === true && !startBlocked.value)
 const startLabel = computed(() => {
   if (randomPicked.value) return "Start round with a random runner"

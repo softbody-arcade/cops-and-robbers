@@ -1326,6 +1326,15 @@ local function restoreRoundView(view)
   if round.status then onState(jsonEncode(round.status)) end
 end
 
+local function applyLobby(lobby)
+  if type(lobby) == "table" and lobby.recovering == true then
+    local spectate = spectateService()
+    if active or spectating or (spectate and spectate.bystanderParking()) then endRound() end
+    hudfeed.cancelNext()
+  end
+  hudfeed.lobby(lobby)
+end
+
 local function applySnapshot(view, scope, announce)
   hudfeed.scope(scope)
   local wasRound = active or spectating
@@ -1340,14 +1349,14 @@ local function applySnapshot(view, scope, announce)
   confirmedAI = type(view.ai) == "table" and view.ai or nil
   if view.rules then applyRules(view.rules) end
   hudfeed.color(view.color)
-  if view.lobby then hudfeed.lobby(view.lobby) end
+  if view.lobby then applyLobby(view.lobby) end
   if view.sitOut ~= nil then hudfeed.sitOut(view.sitOut) end
   if view.panel then onPanelState(jsonEncode(view.panel), scope) end
   if view.board then onBoardState(jsonEncode(view.board), scope) end
 
   if view.round then
     restoreRoundView(view)
-  elseif wasRound then
+  elseif wasRound and (active or spectating) then
     endRound()
   end
   if view.result and hudfeed.isResultReason(view.result.reason) then
@@ -1457,8 +1466,8 @@ local function onExtensionLoaded()
   registerEvent("cnr_mode", onMode, true)
   registerEvent("cnr_rules", function(data) applyRules(jsonDecode(data)) end)
   registerEvent("cnr_lobby", function(data, scope)
+    applyLobby(jsonDecode(data))
     if not active and not spectating then hudfeed.scope(scope) end
-    hudfeed.lobby(jsonDecode(data))
     checkBinding()
   end)
   registerEvent("cnr_myColor", onMyColor)

@@ -51,9 +51,11 @@ function messages.new(options)
   end
 
   function m.mirrored(pid, fn, ...)
+    local previous = panelMirror
     panelMirror = pid
     local ok, err = pcall(fn, ...)
-    panelMirror = nil
+    panelMirror = previous
+    if not ok and m.rethrowFault then m.rethrowFault(err) end
     return ok, err
   end
 

@@ -63,6 +63,7 @@ function traffic.new(r, m)
       end
     end
     trafficVids[pid] = set
+    return set
   end
 
   function t:extraCars(pid, ownVid)
