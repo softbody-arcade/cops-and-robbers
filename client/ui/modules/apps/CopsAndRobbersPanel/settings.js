@@ -86,8 +86,12 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
   const settings = () => state.value.settings || {}
   const defaults = () => state.value.defaults || {}
 
+  function isPending(key) {
+    return key in pending.value && same(saveScope, captureScope())
+  }
+
   function valueOf(key) {
-    return key in pending.value ? pending.value[key] : settings()[key]
+    return isPending(key) ? pending.value[key] : settings()[key]
   }
 
   function hasDefault(key) {
@@ -113,7 +117,8 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
 
   function save(values, reset, scope = captureScope()) {
     const id = nextRequestId++
-    inFlight.push({ id, keys: Object.keys(values), values, reset })
+    inFlight = inFlight.filter(req => same(req.scope, captureScope()))
+    inFlight.push({ id, keys: Object.keys(values), values, reset, scope })
     beforeSend()
     send({ action: "settings", id, values }, scope)
   }
@@ -127,8 +132,8 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
   }
 
   function change(key, value, scope = captureScope()) {
-    if (saveTimer && !same(scope, saveScope)) {
-      flush()
+    if (!same(scope, saveScope)) {
+      if (saveTimer !== null) flush()
       pending.value = {}
     }
     saveScope = scope
@@ -146,7 +151,7 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
   }
 
   function setDraft(key, text) {
-    draftScopes[key] = captureScope()
+    if (!(key in drafts.value)) draftScopes[key] = captureScope()
     drafts.value = { ...drafts.value, [key]: text }
   }
 
@@ -176,11 +181,13 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
 
   function resetAll(scope = captureScope()) {
     if (!list.value) return
-    clearTimeout(saveTimer)
-    saveTimer = null
-    pending.value = {}
-    drafts.value = {}
-    draftScopes = {}
+    if (same(scope, captureScope())) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+      pending.value = {}
+      drafts.value = {}
+      draftScopes = {}
+    }
     const own = new Set(Object.keys(list.value.own || {}))
     const values = {}
     for (const [k, v] of Object.entries(defaults())) {
@@ -194,7 +201,8 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
     const idx = data.id === undefined ? 0 : inFlight.findIndex(r => r.id === data.id)
     if (idx < 0) return null
     const req = inFlight.splice(idx, 1)[0]
-    if (req) {
+    if (req && !same(req.scope, captureScope())) return null
+    if (req && same(req.scope, saveScope)) {
       const p = { ...pending.value }
       for (const k of req.keys) {
         if (k in p && same(p[k], req.values[k])) delete p[k]
@@ -230,7 +238,7 @@ export function useSettings(state, send, beforeSend, list, captureScope = () => 
   }
 
   return {
-    pending, drafts, valueOf, defaultOf, changed, save, change, step,
+    drafts, isPending, valueOf, defaultOf, changed, save, change, step,
     draftOf, setDraft, commitList, commitDrafts, resetOne, resetAll, onReply, clear, dispose,
   }
 }
