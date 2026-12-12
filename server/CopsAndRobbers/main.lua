@@ -11,7 +11,11 @@ local messages = require("arcade.messages").new({
   prefix = "[CnR] ",
   channel = function() return session end,
 })
-local roster = require("arcade.roster").new()
+local awaitingJoin, leaving = {}, {}
+local roster = require("arcade.roster").new(function(pid)
+  local player = session and session.players[pid]
+  return player ~= nil and player.attachment ~= nil and player.ready == player.attachment and not leaving[pid]
+end)
 local gridClients = roster:perPlayer("gridClients", "early")
 
 local VERSION = "2.21.0"
@@ -90,7 +94,6 @@ math.randomseed(os.time())
 leaderboardService:load()
 playerColors:load()
 
-local awaitingJoin, leaving = {}, {}
 local function live(pid)
   return session and not leaving[pid] and roster:players()[pid] ~= nil
 end
@@ -102,7 +105,7 @@ local function decode(data)
 end
 
 local function ingress(pid, bytes, handler, policy)
-  if not live(pid) then return end
+  if not live(pid) or not roster:attached(pid) then return end
   local packet = decode(bytes)
   if not packet then return end
   local scope = session:accept(pid, packet._cnr, type(policy) == "string" and cycle:policy(policy, pid, packet) or policy)
@@ -155,9 +158,12 @@ function cnrOnSessionAck(pid, bytes)
     if installed then cycle:attachmentChanged(pid) end
     local initial = awaitingJoin[pid] == true
     local delivered = snapshot(pid, { challenge = packet.challenge, hello = packet.hello, initial = initial })
-    if initial and delivered ~= false then
+    if delivered == false then return end
+    local player = session.players[pid]
+    player.ready = attachment
+    if initial then
       awaitingJoin[pid] = nil
-      session.players[pid].joined = true
+      player.joined = true
       cycle:onPlayerJoin(pid)
     end
   end)
@@ -180,6 +186,12 @@ end
 function cnrOnPanel(pid, bytes)
   return ingress(pid, bytes, function(packet, scope) return cycle:onPanel(pid, packet, scope) end, "cnr_panel")
 end
+function cnrOnClientFault(pid, bytes)
+  return ingress(pid, bytes, function(packet, scope) return cycle:onClientFault(pid, packet, scope) end, "cnr_clientFault")
+end
+function cnrOnRestorePersonal(pid, bytes)
+  return ingress(pid, bytes, function(packet, scope) return cycle:onRestorePersonal(pid, packet, scope) end, "cnr_restorePersonal")
+end
 function cnrOnStartGridReady(pid, bytes)
   return ingress(pid, bytes, function() gridClients[pid] = true end, "cnr_startGridReady")
 end
@@ -197,7 +209,7 @@ function cnrOnPlayerJoin(pid)
 end
 
 function cnrOnPlayerDisconnect(pid)
-  if not session then return end
+  if not session or not session.players[pid] or leaving[pid] then return end
   leaving[pid] = true
   local ok, err = pcall(cycle.onPlayerDisconnect, cycle, pid)
   session:leave(pid)
@@ -220,6 +232,8 @@ MP.RegisterEvent("cnr_sessionHello", "cnrOnSessionHello")
 MP.RegisterEvent("cnr_sessionAck", "cnrOnSessionAck")
 MP.RegisterEvent("cnr_sessionResync", "cnrOnSessionResync")
 MP.RegisterEvent("cnr_startGridReady", "cnrOnStartGridReady")
+MP.RegisterEvent("cnr_clientFault", "cnrOnClientFault")
+MP.RegisterEvent("cnr_restorePersonal", "cnrOnRestorePersonal")
 local installedEvents = {}
 installEvents = function(events)
   for _, event in ipairs(events) do

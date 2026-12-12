@@ -228,6 +228,8 @@ local function releaseGroup(name)
   blockedGroups[name] = nil
 end
 
+local recoveryClock
+
 local function retryGroupReleases(now)
   if now - lastGroupRetry < GROUP_RELEASE_RETRY_INTERVAL then return end
   lastGroupRetry = now
@@ -319,7 +321,25 @@ function M.leave()
   end
 end
 
+function M.recoverRound()
+  recoveryClock = clock.now()
+  M.leave()
+end
+
+function M.recoveryStep(dt)
+  if not recoveryClock then return end
+  for _, status in pairs(blockedGroups) do
+    if status == "pending release" then
+      recoveryClock = recoveryClock + math.max(dt or 0, 0)
+      retryGroupReleases(recoveryClock)
+      return
+    end
+  end
+  recoveryClock = nil
+end
+
 function M.reset()
+  recoveryClock = nil
   lastVehiclePatch = -math.huge
   lastGroupRetry = -math.huge
   M.leave()

@@ -64,6 +64,7 @@ end)
 
 test("panel ingress rejects raw and replayed commands and board rejects a stale session", function()
   local env = serverBoot.boot({ rawTransport = true })
+  attach(env, 2, 1)
   env.sent = {}
   command(env, 1, nil, "auto on")
   assertEq(env.lastSent("cnr_panelReply"), nil)
@@ -123,6 +124,7 @@ end
 
 test("bootstrap retries a lost discovery and ACK and mode immediately sends a tagged grid registration", function()
   local env = serverBoot.boot({ rawTransport = true })
+  attach(env, 2, 1)
   raw(env, "onPlayerJoin", 1)
   local client, wire = link(env, 1)
   wire:up(function() return false end)
@@ -403,6 +405,7 @@ end)
 
 test("a missing round transition requests current state through the existing attachment", function()
   local env = serverBoot.boot({ rawTransport = true })
+  attach(env, 2, 1)
   local client, wire = link(env, 1)
   wire:exchange()
   local old = assert(client.manager.net.scope())
@@ -462,6 +465,7 @@ end)
 
 test("GO uses the prep occurrence rendered before the click", function()
   local env = serverBoot.boot({ rawTransport = true })
+  attach(env, 2, 1)
   local scope = attach(env, 1, 1)
   local act = sender(env, 1, scope)
   local pickup = { model = "pickup", config = "vehicles/pickup/base.pc" }

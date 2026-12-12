@@ -2602,13 +2602,13 @@ test("a cop still loading at the initial pick joins as a spectator and earns no 
   env.cleanup()
 end)
 
-test("an unreachable runner cancels prep before any other player replaces their car", function()
+test("an unattached runner cannot start prep before another player replaces their car", function()
   local env = boot()
   env.names = { "Kim", "Bob", "Reinder" }
   env.loading = { [3] = true }
   env.sent = {}
   env.startRound()
-  assertEq(decodeJson(env.lastSent("cnr_roundEnd").data).reason, "cancelled")
+  assertEq(env.lastSent("cnr_roundEnd"), nil)
   assertEq(countSent(env, "cnr_roundSetup"), 0)
   env.loading[3] = nil
   env.call("onPlayerJoin", 3)

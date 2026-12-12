@@ -73,6 +73,8 @@ local function civilianGroup(n)
   return group
 end
 
+local recovering, spawning
+
 local function trafficCars()
   local list = {}
   local gt = gameplay_traffic
@@ -199,6 +201,7 @@ function M.start(n, hold, clock)
     game.notify("Traffic could not spawn", "warn")
     return
   end
+  spawning, recovering = true, nil
   local ok = pcall(gt.spawnTraffic, #group, group)
   if not ok then
     game.notify("Traffic could not spawn", "warn")
@@ -225,13 +228,32 @@ end
 function M.stop()
   if running then
     deleteTraffic()
-    running = false
+    running, spawning = false, nil
     cleanupUntil = clock.now() + LATE_CLEANUP_SECONDS
   end
   held = false
   clearTags()
   roundCars, ownerCar = {}, {}
   weather, cleared = nil, nil
+end
+
+function M.recoverRound()
+  if running or spawning or clock.now() < cleanupUntil then
+    recovering = LATE_CLEANUP_SECONDS
+    running, spawning = false, nil
+    held = false
+    deleteTraffic()
+  end
+  clearTags()
+  roundCars, ownerCar = {}, {}
+  weather, cleared = nil, nil
+end
+
+function M.recoveryStep(dt)
+  if not recovering then return end
+  if #trafficCars() > 0 then deleteTraffic() end
+  recovering = recovering - math.max(dt or 0, 0)
+  if recovering <= 0 then recovering = nil end
 end
 
 local function tick(clock)
@@ -296,7 +318,7 @@ M.leave = M.stop
 function M.reset()
   M.leave()
   lastHold, lastReport, lastLights, lastTags = -math.huge, -math.huge, -math.huge, -math.huge
-  startedAt, cleanupUntil = 0, -math.huge
+  startedAt, cleanupUntil, recovering, spawning = 0, -math.huge, nil, nil
 end
 
 return M

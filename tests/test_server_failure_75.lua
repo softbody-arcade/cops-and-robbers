@@ -9,7 +9,7 @@ local pick = '{"model":"pickup","config":"vehicles/pickup/base.pc"}'
 local spawn = '{"jbm":"pickup"}'
 local config = '{"autoNextRound":true,"autoNextDelaySeconds":5,"runnerCountdownSeconds":0,"headStartSeconds":0,"trafficPerPlayer":1}'
 
-local function failureTest(name, check, beforeBoot)
+local function failureTest(name, check, beforeBoot, rawTransport)
   test(name, function()
     local fixture, restores, env = { games = {} }, {}
     function fixture.replace(owner, key, replacement)
@@ -32,7 +32,7 @@ local function failureTest(name, check, beforeBoot)
         return game
       end)
       if beforeBoot then beforeBoot(fixture) end
-      env = serverBoot.boot({ config = config, maxCars = 4,
+      env = serverBoot.boot({ config = config, maxCars = 4, rawTransport = rawTransport,
         vehicles = { [1] = { [0] = "runner", [9] = "personal" }, [2] = { [0] = "cop" } },
         leaderboard = '{"format":2,"runs":[{"player":"Earlier","survivedSeconds":12,"endedAt":1,"map":"west_coast_usa"}]}' })
       fixture.env = env
@@ -552,4 +552,252 @@ failureTest("dispatch preserves nils and all healthy hook return values", functi
   assertEq(actual.n, 5)
   assertEq(actual[2], "value")
   assertEq(actual[4], false)
+end)
+
+failureTest("a client fault removes one cop and keeps the remaining chase and connection usable", function(f)
+  local env, game = f.env, f.games[1]
+  run(f)
+  local session = env.boundary.session
+  local report = env.packet(2, '{"operation":"frame","pid":1}')
+  env.rawCall("cnr_clientFault", 2, report)
+  env.rawCall("cnr_clientFault", 2, report)
+  env.call("cnr_clientFault", 2, '{"operation":"frame"}')
+  assertEq(game.current.players[2], nil)
+  assertEq(game.current.players[1], "Reinder")
+  assertEq(f.ctx.roster:players()[2], "Bob")
+  assertEq(env.boundary.session, session)
+  assertEq(#sent(env, "cnr_roundEnd"), 0)
+  env.panel(1, "end")
+  assertEq(decodeJson(assert(env.lastSent("cnr_roundEnd")).data).reason, "called")
+end)
+
+for _, phase in ipairs({ "preparation", "chase" }) do
+  failureTest("a runner fault in " .. phase .. " follows the current loss rule", function(f)
+    local env = f.env
+    if phase == "preparation" then env.startRound() else run(f) end
+    env.wire, env.sent = {}, {}
+    env.call("cnr_clientFault", 1, '{"operation":"frame"}')
+    assertEq(#sent(env, "cnr_roundEnd"), 1)
+    assertEq(decodeJson(assert(env.lastSent("cnr_roundEnd")).data).reason,
+      phase == "preparation" and "cancelled" or "disconnect")
+    env.call("onPlayerDisconnect", 1)
+    assertEq(#sent(env, "cnr_roundEnd"), 1)
+  end)
+end
+
+local function report(env, pid)
+  env.call("cnr_clientFault", pid, '{"operation":"frame"}')
+end
+
+local function reloadCars(env)
+  env.vehicles[1][0], env.vehicles[2][0] = "runner", "cop"
+end
+
+for _, first in ipairs({ "fault", "disconnect" }) do
+  failureTest("a cop leaves once when " .. first .. " wins the disconnect race", function(f)
+    local env, game = f.env, f.games[1]
+    run(f)
+    local calls, leave = 0, game.leave
+    game.leave = function(self, pid, at)
+      if pid == 2 then calls = calls + 1 end
+      return leave(self, pid, at)
+    end
+    local bytes = env.packet(2, '{"operation":"frame"}')
+    if first == "fault" then env.rawCall("cnr_clientFault", 2, bytes) end
+    env.call("onPlayerDisconnect", 2)
+    env.names = { "Reinder" }
+    env.rawCall("cnr_clientFault", 2, bytes)
+    assertEq(calls, 1)
+    assertEq(game.current.players[2], nil)
+    assertEq(#sent(env, "cnr_roundEnd"), 0)
+  end)
+end
+
+failureTest("lobby and practice bystander reports leave the participant and strike state alone", function(f)
+  local env, game = f.env, f.games[1]
+  local calls, leave = 0, game.leave
+  game.leave = function(...)
+    calls = calls + 1
+    return leave(...)
+  end
+  report(env, 2)
+  env.panel(1, "test runner")
+  env.call("cnr_vehiclePicked", 1, pick)
+  assertEq(game.current.test, true)
+  assertEq(game.current.players[2], nil)
+  local session = env.boundary.session
+  report(env, 2)
+  assertEq(calls, 0)
+  assertEq(env.boundary.session, session)
+  assertEq(f.ctx.roster:sittingOut(2), false)
+  env.panel(1, "cancel")
+  reloadCars(env)
+  run(f)
+  report(env, 2)
+  assertEq(calls, 1)
+  assertEq(f.ctx.roster:sittingOut(2), false)
+end)
+
+failureTest("a connection keeps its failure sit-out through a panel remount, attachment refresh and Play", function(f)
+  local env = f.env
+  for i = 1, 2 do
+    reloadCars(env)
+    run(f)
+    report(env, 2)
+    assertEq(f.ctx.roster:sittingOut(2), i == 2)
+    env.panel(1, "end")
+  end
+  env.call("cnr_panel", 2, '{"action":"open"}')
+  env.call("cnr_panel", 2, '{"action":"close"}')
+  env.attach(2)
+  local views = sent(env, "cnr_sessionSnapshot")
+  assertEq(views[#views].view.sitOut, true)
+  env.call("cnr_sitOut", 2, '{"on":false}')
+  assertEq(decodeJson(assert(env.lastSent("cnr_sitOut")).data).on, true)
+  env.wire, env.sent = {}, {}
+  env.startRound()
+  assertEq(#sent(env, "cnr_roundSetup"), 0)
+  env.call("onPlayerDisconnect", 2)
+  env.names = { "Reinder" }
+  env.names[2] = "Bob"
+  env.call("onPlayerJoin", 2)
+  assertEq(f.ctx.roster:sittingOut(2), false)
+  env.startRound()
+  assertEq(#sent(env, "cnr_roundSetup"), 2)
+end)
+
+failureTest("a completed intervening round clears a connection's first strike", function(f)
+  local env = f.env
+  for i = 1, 3 do
+    reloadCars(env)
+    run(f)
+    if i ~= 2 then report(env, 2) end
+    env.panel(1, "end")
+  end
+  assertEq(f.ctx.roster:sittingOut(2), false)
+end)
+
+failureTest("physical join during picking and ACK after the pick become a spectator without failing placement", function(f)
+  local env, game = f.env, f.games[1]
+  env.names = { "Reinder", "Bob", "Kim", "Dana" }
+  local function event(pid, name, data)
+    return env.rawCall(name, pid, env.packet(pid, data, name))
+  end
+  env.attach(1)
+  env.rawCall("cnr_sessionHello", 4, encode({ protocol = 999, version = CNR_VERSION, request = 1 }))
+  assertEq(f.ctx.roster:attached(4), false)
+  event(1, "cnr_panel", '{"action":"command","text":"start Reinder"}')
+  assertEq(f.cycle:state(), "lobby")
+  env.attach(2)
+  event(1, "cnr_panel", '{"action":"command","text":"start Reinder"}')
+  env.rawCall("onPlayerJoin", 3)
+  env.rawCall("cnr_sessionHello", 3, encode({ protocol = 1, version = CNR_VERSION, request = 99 }))
+  local challenges = sent(env, "cnr_sessionChallenge", function(_, pid) return pid == 3 end)
+  env.rawCall("cnr_sessionHello", 3, encode({
+    protocol = 1, version = CNR_VERSION, challenge = challenges[#challenges].challenge, hello = 99,
+  }))
+  local offers = sent(env, "cnr_sessionOffer", function(_, pid) return pid == 3 end)
+  local ack = assert(offers[#offers])
+  ack.version = CNR_VERSION
+
+  event(1, "cnr_vehiclePicked", pick)
+  assertEq(game.current.state, "prep")
+  assertEq(game.current.players[3], nil)
+  assertEq(game.current.players[4], nil)
+  assertEq(#sent(env, "cnr_roundSetup"), 2)
+  assertEq(env.logHas("setup failed"), false)
+  env.rawCall("cnr_sessionAck", 3, encode(ack))
+  local views = sent(env, "cnr_sessionSnapshot", function(_, pid) return pid == 3 end)
+  assertEq(views[#views].view.role, "spectator")
+  assertEq(#sent(env, "cnr_spectate", function(_, pid) return pid == 3 end), 1)
+  assertEq(f.ctx.roster:players()[3], "Kim")
+  assertEq(f.ctx.roster:players()[4], "Dana")
+  assertEq(game.current.players[3], nil)
+end, nil, true)
+
+failureTest("only the owner's pre-parking vehicle can use a current scoped permit during a chase", function(f)
+  local env = f.env
+  env.names = { "Reinder", "Bob", "Kim" }
+  local tow = '{"jbm":"pickup","vcf":{"parts":{"frame":"tow"},"vars":{"load":1}}}'
+  local trailer = '{"jbm":"cargotrailer","vcf":{"partConfigFilename":"vehicles/cargotrailer/base.pc"}}'
+  env.vehicles[3] = { [8] = tow, [9] = trailer }
+  env.call("cnr_sitOut", 3, '{"on":true}')
+  run(f)
+  local parkedSession = env.boundary.session
+  env.vehicles[3][8], env.vehicles[3][9] = nil, nil
+  env.call("onVehicleDeleted", 3, 8)
+  env.call("onVehicleDeleted", 3, 9)
+  local function permit(vid, restoredVid)
+    env.call("cnr_restorePersonal", 3, encode({ parkedSession = parkedSession, vid = vid, restoredVid = restoredVid }))
+  end
+  permit(8)
+  assertEq(#sent(env, "cnr_restorePersonalReady"), 0)
+  report(env, 3)
+  permit(99)
+  assertEq(#sent(env, "cnr_restorePersonalReady"), 0)
+  permit(8)
+  assertEq(#sent(env, "cnr_restorePersonalReady"), 1)
+  assertEq(env.call("onVehicleSpawn", 3, 28, trailer), 1)
+  assertEq(env.call("onVehicleSpawn", 3, 28, tow:gsub('"tow"', '"other"')), 1)
+  env.vehicles[3][8] = trailer
+  assertEq(env.call("onVehicleSpawn", 3, 8, tow), 1)
+  assertEq(env.call("onVehicleSpawn", 3, 28, tow), 0)
+  env.vehicles[3][28] = tow
+  permit(8, 28)
+  permit(8)
+  assertEq(#sent(env, "cnr_restorePersonalReady"), 2)
+  assertEq(decodeJson(assert(env.lastSent("cnr_restorePersonalReady")).data).restoredVid, 28)
+  permit(9)
+  env.attach(3)
+  assertEq(env.call("onVehicleSpawn", 3, 29, trailer), 1)
+  permit(9)
+  assertEq(env.call("onVehicleSpawn", 3, 29, trailer), 0)
+  assertEq(f.ctx.cars:confirmedVid(3), nil)
+  assertEq(f.ctx.cars:cleanupRegistration(3, 28), nil)
+  assertEq(f.ctx.cars:cleanupRegistration(3, 29), nil)
+  assertEq(f.ctx.traffic:openCount(3), nil)
+  assertEq(env.boundary.session, parkedSession)
+end)
+
+failureTest("the attached client bridge reports a fault and reloads a spectator view while the runner continues", function(f)
+  local env, game = f.env, f.games[1]
+  local cop = bootWireClient({ pid = 2, engineFakes = true })
+  local wire = env.connectClient(cop, 2)
+  wire:exchange()
+  cop.run(function()
+    MPVehicleGE.getVehicleByGameID = function() return { serverVehicleString = "2-0" } end
+  end)
+  env.panel(1, "start Reinder")
+  env.call("cnr_vehiclePicked", 1, pick)
+  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  wire:down()
+  cop.run(cop.tick, 1)
+  wire:up()
+  assertEq(f.ctx.cars:confirmedVid(2), 0)
+  env.go()
+  env.clock = env.clock + 1
+  env.call("cnr_tick")
+  wire:down()
+  assertEq(game.current.state, "running")
+  local scope = cop.manager.net.scope()
+  cop.run(function()
+    local update = arcade.conditions.update
+    arcade.conditions.update = fault("cop client frame fixture")
+    copsAndRobbers.onUpdate(0.1, 0.1)
+    arcade.conditions.update = update
+  end)
+  wire:exchange()
+  assertEq(game.current.players[2], nil)
+  assertEq(game.current.players[1], "Reinder")
+  assertEq(cop.manager.net.scope().attachment, scope.attachment)
+  assertEq(cop.manager.net.scope().session, scope.session)
+  cop.run(cop.tick, 0.2)
+  assert(cop.hud().spectate)
+  assert(cop.run(function() return copsAndRobbers ~= cop.M and copsAndRobbers.panel({ action = "open" }) end))
+  wire:exchange()
+  assertEq(cop.lastTrigger("CnRPanel").phase, "running")
+  env.panel(1, "end")
+  wire:down()
+  cop.run(cop.tick, 0.2)
+  assertEq(cop.hud().mode, "result")
 end)

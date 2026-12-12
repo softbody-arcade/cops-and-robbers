@@ -32,7 +32,7 @@ end
 function M.new(services, manifest)
   local y, ctx = {}, {}
   for key, service in pairs(services) do ctx[key] = service end
-  local game, lastIssuer, roundIssuer, roundDelay
+  local game, lastIssuer, roundIssuer, roundDelay, roundSession
   local state, degraded = "lobby", false
   local executing, fault, recovering
   local lastResult, resultAudience, resultRows, resultAt, resultAttempted
@@ -113,9 +113,12 @@ function M.new(services, manifest)
   end
 
   function y:onPlayerDisconnect(pid)
+    local lost = ctx.roster:lostParticipation(pid, roundSession)
     ctx.roster:leaveEarly(pid)
     if ctx.cars.ownerGone then ctx.cars:ownerGone(pid) end
-    self:run("leave", function() self:dispatch("leave", pid, now()) end)
+    self:run("leave", function()
+      if not lost or self:dispatch("clientParticipant", pid) then self:dispatch("leave", pid, now()) end
+    end)
     ctx.roster:leaveLate(pid)
     if game then self:run("disconnect publication", ctx.cars.publish, ctx.cars) end
   end
@@ -160,6 +163,7 @@ function M.new(services, manifest)
       end
       return { operation = pending or false, phase = pending and pending.continuous == true }
     end
+    if event == "cnr_clientFault" or event == "cnr_restorePersonal" then return {} end
     if event == "cnr_panel" or event == "cnr_board" then
       local action = packet.action
       return { phase = action ~= "open" and action ~= "close" and action ~= "snapshot" }
@@ -244,6 +248,10 @@ function M.new(services, manifest)
       return 0
     end
     local decoded = M.parseVehicleData(data)
+    if kind == "spawn" and session then
+      local player = session.players[pid]
+      if player and ctx.cars:admitPersonalRestore(pid, vid, decoded, session.session, player.attachment) then return 0 end
+    end
     local facts, at = vehicleFacts(pid, vid), now()
     local prior = kind == "spawn" and ctx.cars:cleanupRegistration(pid, vid)
     local verdict = y:dispatch("checkVehicle", kind, pid, vid, decoded, facts)
@@ -291,6 +299,30 @@ function M.new(services, manifest)
     self:run("vehicle reset", function()
       self:dispatch("onVehicle", "reset", pid, vid, nil, vehicleFacts(pid, vid), now())
     end)
+  end
+
+  function ctx.round:compatiblePlayers()
+    local players = ctx.roster:compatible()
+    if session and state == "round" then
+      for pid in pairs(players) do
+        if ctx.roster:faulted(pid, session.session) then players[pid] = nil end
+      end
+    end
+    return players
+  end
+
+  function ctx.round:rememberParked(pid)
+    if session then ctx.cars:rememberParked(pid, session.session, M.parseVehicleData) end
+  end
+
+  function y:onRestorePersonal(pid, packet, scope)
+    local parkedSession = packet.parkedSession
+    if type(parkedSession) ~= "number" or parkedSession > scope.session then return end
+    if state == "round" and self:dispatch("clientParticipant", pid) then return end
+    if parkedSession == scope.session and not ctx.roster:faulted(pid, parkedSession) then return end
+    if ctx.cars:requestPersonalRestore(pid, parkedSession, packet.vid, packet.restoredVid, scope, M.parseVehicleData) then
+      ctx.messages.send(pid, "cnr_restorePersonalReady", { parkedSession = parkedSession, vid = packet.vid, restoredVid = packet.restoredVid })
+    end
   end
 
   function ctx.round:operation(kind, pid, shared)
@@ -392,6 +424,7 @@ function M.new(services, manifest)
     state = "round"
     lastResult, resultAudience, resultRows, resultAt, resultAttempted = nil, nil, nil, nil, nil
     if ctx.beginSession then ctx.beginSession("picking") end
+    roundSession = session and session.session
     ctx.cars:setPublishing(true)
     y:dispatch("start", prepared, snapshot, now())
     return true
@@ -399,7 +432,7 @@ function M.new(services, manifest)
 
   function ctx.round:resultRows(pid, rows) resultRows[pid] = rows end
 
-  function ctx.round:finish(result, audience, scheduleNext, settlement)
+  function ctx.round:finish(result, audience, scheduleNext, settlement, participants)
     if state ~= "round" then return false end
     local delay = scheduleNext and ctx.settings:get("autoNextRound") and roundDelay
     local payload = {}
@@ -415,6 +448,13 @@ function M.new(services, manifest)
     if progress ~= nil then checkpoint = progress end
     lastResult, resultAudience, resultRows, resultAt = payload, audience, {}, acceptedAt
     state = "results"
+    if result.reason ~= "cancelled" then
+      for pid in pairs(participants or {}) do
+        if ctx.roster:attached(pid) and (not session or not ctx.roster:faulted(pid, session.session)) then
+          ctx.roster:healthyRound(pid)
+        end
+      end
+    end
 
     if ctx.beginSession then ctx.beginSession("results") end
     ctx.spectators:releaseAll()
@@ -435,7 +475,7 @@ function M.new(services, manifest)
   end
 
   function y:startNext(caller)
-    local players = ctx.roster:players()
+    local players = ctx.roster:compatible()
     local issuer = lastIssuer
     if not players[issuer] then
       issuer = nil
@@ -492,6 +532,7 @@ function M.new(services, manifest)
     view.panel = transport:subscribed(pid) and panelState() or nil
     view.board = ctx.leaderboard:snapshot(pid)
     view.sitOut = ctx.roster:sittingOut(pid)
+    if session and ctx.roster:faulted(pid, session.session) then view.recovered = true end
     view.roundCars = game and ctx.cars:snapshot() or { keys = {} }
     view.lightning = game and ctx.conditions:snapshot(pid) or nil
     if lastResult and (resultAudience == -1 or resultAudience == pid) then
@@ -515,6 +556,32 @@ function M.new(services, manifest)
       pcall(function() ctx.messages.log(operation .. " cleanup failed: " .. tostring(value)) end)
     end
     return ok, value
+  end
+
+  function y:onClientFault(pid, packet, scope)
+    local operation = packet.operation
+    if type(operation) ~= "string" or #operation > 48 or not operation:match("^[%w_ %-]+$") then return end
+    local participant = state == "round" and self:dispatch("clientParticipant", pid) == true
+    if not ctx.roster:clientFault(pid, scope.session, participant) then return end
+    ctx.messages.log(string.format("client %d recovered after %s failed", pid, operation))
+    ctx.cars:recoverParked(pid, scope.session)
+    if not participant then return end
+    local pending = session.operations[pid]
+    if pending then
+      for kind in pairs(pending) do
+        if kind ~= "stations" then session:forget(kind, pid) end
+      end
+    end
+    ctx.cars:captureParticipant(pid)
+    ctx.traffic:removePlayer(pid)
+    self:dispatch("leave", pid, now())
+    cleanup("participant car entry", ctx.cars.removeParticipant, ctx.cars, pid)
+    cleanup("participant vehicles", ctx.cars.releaseRecovery, ctx.cars, cleanup, pid)
+    ctx.cars:publish()
+    if ctx.roster:sittingOut(pid) then
+      ctx.messages.send(pid, "cnr_sitOut", { on = true })
+    end
+    ctx.panel:push()
   end
 
   function y:retryCleanup()

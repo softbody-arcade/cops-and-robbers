@@ -324,6 +324,7 @@ local function onRoundSetup(data, scope, view)
   routeDrawn = false
   active = true
   role = d.role
+  owner.game.setRole(role)
   lastSighting, livePlace = nil, nil
   runnerId = d.runnerId
   runnerName = runnerNameOf(d)
@@ -403,20 +404,23 @@ local function onSpectate(data)
   hudfeed.clearResult()
   setHeli(d.heli)
   spectating, statusActive, sightMax = true, false, 0
+  owner.game.setRole("spectator")
   groundSight.configure(0)
   runnerId = d.runnerId
   runnerName = runnerNameOf(d)
   local locks = locksService()
-  if locks then
+  if locks and not (spectate and spectate.keepPersonal()) then
     locks.lock(true, true, true)
     locks.setPartsMenu(false)
     locks.lockEditing("all")
   end
   local traffic = trafficService()
-  if traffic then traffic.removeOwn() end
-  if spectate then spectate.park() end
-  local cars = carsService()
-  if cars then cars.scheduleCleanup() end
+  if not (spectate and spectate.keepPersonal()) then
+    if traffic then traffic.removeOwn() end
+    if spectate then spectate.park() end
+    local cars = carsService()
+    if cars then cars.scheduleCleanup() end
+  end
   local phase = d.phase or "running"
   applySetupSky(d.sky, phase)
   runnerOut = phase == "headstart" or phase == "running"
@@ -749,6 +753,7 @@ endRound = function(leaving, managerWillCleanUp)
   roundModel, roundConfig, roundColor = nil, nil, nil
   if cars then cars.endRound() end
   if locks and not managerWillCleanUp then locks.unlockAll() end
+  if m then m.game.setRole(nil) end
 end
 
 local function onRoundEnd(data)
@@ -1201,8 +1206,10 @@ local operationEvents = {
 local function registerEvent(name, handler, updatesHud)
   owner.net.on(name, function(data, scope, view)
     if not manager() then return end
-    if updatesHud then hudfeed.scope(view and owner.net.scope() or scope) end
-    return handler(data, scope, view)
+    return owner.game.run(name, function()
+      if updatesHud then hudfeed.scope(view and owner.net.scope() or scope) end
+      return handler(data, scope, view)
+    end, scope)
   end, "copsAndRobbers", operationEvents[name])
   registeredEvents[#registeredEvents + 1] = name
 end
@@ -1277,6 +1284,7 @@ local function restoreRoundView(view)
   elseif view.role ~= "spectator" and not active then
     if spectating then endRound() end
     active, role = true, view.role
+    owner.game.setRole(role)
     drivingPractice = round.practice == true
     sightMax = tonumber(round.sightMaxMeters) or 0
     groundSight.configure(sightMax, role == "cop")
@@ -1393,6 +1401,9 @@ local function attachGame(arcade)
     carName = ai.nameOf,
     snapshot = applySnapshot,
     scopeChanged = refreshBoard,
+  }, {
+    hud = "CnRHud",
+    failure = "Cops and Robbers recovered after a local error.",
   })
 end
 
@@ -1445,7 +1456,9 @@ local function onExtensionLoaded()
   attachGame(arcade)
   if not AddEventHandler then return end
   if not arcade.net then return end
-  arcade.net.version(CLIENT_VERSION, onVersionDiagnostic)
+  arcade.net.version(CLIENT_VERSION, function(version)
+    arcade.game.run("versionDiagnostic", onVersionDiagnostic, nil, version)
+  end)
   registerEvent("cnr_planStart", onPlanStart)
   registerEvent("cnr_pickVehicle", onPickVehicle)
   registerEvent("cnr_roundSetup", onRoundSetup, true)
@@ -1504,12 +1517,12 @@ function M.applyChange(scope)
 end
 
 function M.configs(opts)
-  if not manager() then return end
-  guihooks.trigger("CnRConfigs", vehicles.configList(opts), opts)
+  local m = manager()
+  if not m then return end
+  m.game.run("configs", function() guihooks.trigger("CnRConfigs", vehicles.configList(opts), opts) end)
 end
 
-function M.newBuild(choice)
-  if not manager() then return end
+local function newBuild(choice)
   choice = type(choice) == "table" and choice or {}
   local path = choice.config
   local b
@@ -1527,6 +1540,11 @@ function M.newBuild(choice)
   M.panel({ action = "build", op = "new", _cnr = choice._cnr, model = b.model, name = b.name, parts = b.parts, vars = b.vars, from = choice.random and "random" or path })
 end
 
+function M.newBuild(choice)
+  local m = manager()
+  if m then m.game.run("newBuild", newBuild, nil, choice) end
+end
+
 local function sendViewAction(event, msg, viewScope)
   local m = manager()
   if not m or type(msg) ~= "table" then return false end
@@ -1542,7 +1560,7 @@ local function sendViewAction(event, msg, viewScope)
   return false
 end
 
-function M.board(msg)
+local function board(msg)
   if not sendViewAction("cnr_board", msg, boardScope) then return false end
   if msg.action == "open" then
     boardClosed = false
@@ -1552,8 +1570,18 @@ function M.board(msg)
   return true
 end
 
+function M.board(msg)
+  local m = manager()
+  if not m then return false end
+  local ok, sent = m.game.run("board", board, nil, msg)
+  return ok and sent or false
+end
+
 function M.panel(msg)
-  return sendViewAction("cnr_panel", msg, panelScope)
+  local m = manager()
+  if not m then return false end
+  local ok, sent = m.game.run("panel", sendViewAction, nil, "cnr_panel", msg, panelScope)
+  return ok and sent or false
 end
 
 local function clearGameModules()
@@ -1571,6 +1599,11 @@ M.onExtensionUnloaded = function()
   end
   registeredEvents = {}
   local m = manager()
+  if m and m.game.retiring() then
+    protectedCleanup(clearGameModules)
+    owner = nil
+    return
+  end
   if m and m.tags then protectedCleanup(m.tags.unload) end
   protectedCleanup(clearServerSession, true)
   protectedCleanup(clearGameModules)
@@ -1581,6 +1614,9 @@ M.onExtensionUnloaded = function()
   end
   owner = nil
 end
-M.onUpdate = onUpdate
+M.onUpdate = function(dtReal, dtSim)
+  local m = manager()
+  if m then return m.game.run("frame", onUpdate, nil, dtReal, dtSim) end
+end
 
 return M

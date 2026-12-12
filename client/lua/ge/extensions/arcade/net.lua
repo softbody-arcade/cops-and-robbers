@@ -17,7 +17,7 @@ local definitions, replies, registrations = {}, {}, {}
 local operations, receipts = {}, {}
 
 local state = Session.new()
-local boot, ack, resync, resyncId, blockedAt
+local boot, ack, resync, resyncId, blockedAt, failedRound
 local elapsed, alternate, outgoing = 0, false, 0
 local version, onVersion, onSnapshot
 local started = false
@@ -82,6 +82,20 @@ function M.send(event, payload, scope)
   return sendScoped(event, payload, scope, M.scope())
 end
 
+function M.recovering(scope)
+  scope = scope or M.scope()
+  return scope and failedRound and failedRound.authority == scope.authority and failedRound.session == scope.session
+end
+
+function M.recoverRound(scope, operation)
+  if not scope or M.recovering(scope) then return end
+  failedRound = scope
+  operations, receipts = {}, {}
+  if operation and M.matches(scope) then
+    sendScoped("cnr_clientFault", { operation = operation:sub(1, 48) }, scope, M.scope())
+  end
+end
+
 function M.pending(scope, kind)
   local record = operations[kind]
   return record and M.matches(scope) and record.id == scope.operation and record.phaseRev == scope.phaseRev
@@ -99,7 +113,7 @@ function M.registration(event, origin)
   local current = M.scope()
   local reply = replies[event]
   local record = reply and reply.continuous and operations[reply.kind]
-  if not current or not record then return end
+  if not current or not record or M.recovering(current) then return end
   if origin and (not M.matches(origin) or origin.operation ~= record.id) then return end
   current.operation = record.id
   return current
@@ -124,6 +138,7 @@ end
 local function deliver(event, business, scope, view)
   local definition = definitions[event]
   if not definition or type(scope.operation) ~= "number" then return end
+  if M.recovering(scope) and definition.kind ~= "stations" then return end
   local kind = definition.kind
   local existing = operations[kind]
   if existing and existing.id > scope.operation then return end
@@ -190,6 +205,7 @@ end
 local function missedOperation(event, meta)
   local definition = definitions[event]
   if not definition or type(meta) ~= "table" or type(meta.operation) ~= "number" or not M.matches(meta) then return false end
+  if M.recovering(meta) and definition.kind ~= "stations" then return false end
   local record = operations[definition.kind]
   local cached = receipts[definition.reply]
   return (not record or record.id < meta.operation) and not (cached and cached[meta.operation])
@@ -281,6 +297,7 @@ function M.start(applySnapshot, retire, scopeChanged)
     end
     advance(previous, scope, snapshot.phase)
     local finish = onSnapshot and onSnapshot(snapshot, scope, retired, not previous or retired)
+    if finish == false then return end
     reconcile(snapshot.operations, snapshot.view)
     if finish then finish() end
   end, OWNER)
@@ -317,7 +334,7 @@ end
 function M.leave()
   state:leave()
   boot, ack, resync, resyncId, blockedAt = nil, nil, nil, nil, nil
-  outgoing = 0
+  outgoing, failedRound = 0, nil
   operations, receipts = {}, {}
   if started then restartBootstrap() end
 end

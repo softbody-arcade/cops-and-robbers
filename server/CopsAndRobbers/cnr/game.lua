@@ -220,7 +220,10 @@ function M.new(ctx, checkpoint)
 
   function game:parkBystander(pid)
     local current = self.current
-    if pid ~= current.issuerId then spectators:park(pid) end
+    if pid ~= current.issuerId and roster:attached(pid) then
+      ctx.round:rememberParked(pid)
+      spectators:park(pid)
+    end
   end
 
   function game:dispatchAISetup()
@@ -341,6 +344,7 @@ function M.new(ctx, checkpoint)
           end
         end
       elseif e.kind == "spectate" then
+        ctx.round:rememberParked(e.pid)
         spectators:spectate(e.pid, {
           runnerId = current.runnerId, runnerName = current:runnerName(), phase = e.phase,
           countdownRemaining = e.countdownRemaining, headStartRemaining = e.headStartRemaining, chaseElapsed = e.chaseElapsed,
@@ -400,7 +404,7 @@ function M.new(ctx, checkpoint)
         if not ctx.round:finish({
           runnerId = e.runnerId, runnerName = e.runnerName, survivedSeconds = e.survivedSeconds,
           reason = e.reason, explode = e.explode, catchers = e.catchers, message = e.message, practiceTick = self.crashFixtureTick,
-        }, e.to or -1, hasResult, settlement) then return end
+        }, e.to or -1, hasResult, settlement, e.participants) then return end
         if settlement then
           self.runCounts = copyRunCounts(settlement.checkpoint)
           self.plannedRunnerKey = nil
@@ -796,6 +800,11 @@ function M.new(ctx, checkpoint)
     end
   end
 
+  function game:clientParticipant(pid)
+    local current = self.current
+    return current:isActive() and (current.players[pid] ~= nil or (current.aiOnly and pid == current.issuerId))
+  end
+
   function game:leave(pid, at)
     game:applyEffects(game.current:playerLeft(at, pid))
   end
@@ -813,7 +822,8 @@ function M.new(ctx, checkpoint)
     if current:isActive() and (practice or not current.test) then return reject(replyTo, "A round is already running") end
     local carMode = request.practiceConfig and request.practiceConfig.carMode or ctx.settings:get("carMode")
     if carMode == "evolving" and not self.currentBuild then return reject(replyTo, "Start a new build first") end
-    local players = roster:players()
+    local players = roster:compatible()
+    if not players[pid] then return reject(replyTo, "The client isn't connected to Cops and Robbers") end
     if practice then
       local aiOnly = roster:sittingOut(pid)
       local role = request.text
@@ -828,7 +838,7 @@ function M.new(ctx, checkpoint)
     local runnerId, err
     if query and query:lower() == "again" then
       runnerId = game.lastRunnerKey and roster:pidForKey(game.lastRunnerKey)
-      if not runnerId then return reject(replyTo, "No previous runner online") end
+      if not runnerId or not players[runnerId] then return reject(replyTo, "No previous runner online") end
     else
       if query and query:lower() == "next" then
         runnerId = plannedRunner(candidates, true)
@@ -1249,9 +1259,10 @@ function M.new(ctx, checkpoint)
     local d = decodePacket(data)
     if not d or type(d.on) ~= "boolean" then return end
     roster:setSitOut(pid, d.on)
-    send(pid, "cnr_sitOut", { on = d.on })
+    local sittingOut = roster:sittingOut(pid)
+    send(pid, "cnr_sitOut", { on = sittingOut })
     if current:isActive() and not current.test then
-      ctx.messages.notify(pid, d.on and "You sit out from the next round" or "You play again from the next round")
+      ctx.messages.notify(pid, sittingOut and "You sit out from the next round" or "You play again from the next round")
     end
   end
 
@@ -1313,14 +1324,14 @@ function M.new(ctx, checkpoint)
       if cop and not (vec.dist(anchor, cop.pos) <= limit + 1) then return end
     end
     ctx.round:receipt("grid", pid, scope)
-    game:applyEffects(current:gridReceived(now(), slots, roster:players()))
+    game:applyEffects(current:gridReceived(now(), slots, ctx.round:compatiblePlayers()))
   end
 
   function clientEvents.cnr_vehiclePicked(pid, data, _, scope)
     local decoded = decodePacket(data)
     if not decoded or type(decoded.model) ~= "string" then return end
     ctx.round:receipt("pick", pid, scope)
-    game:applyEffects(game.current:vehiclePicked(now(), pid, decoded.model, decoded.config, roster:players()))
+    game:applyEffects(game.current:vehiclePicked(now(), pid, decoded.model, decoded.config, ctx.round:compatiblePlayers()))
   end
 
   local function integer(n)

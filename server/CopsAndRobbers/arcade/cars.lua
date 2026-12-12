@@ -1,4 +1,5 @@
 local vec = require("arcade.vec")
+local tables = require("arcade.tables")
 local cars = {}
 
 function cars.new(roster, messages, traffic)
@@ -9,6 +10,7 @@ function cars.new(roster, messages, traffic)
   local lastSignature
   local roundOwned, recovering, prior = {}, {}, {}
   local nextCleanupId = 0
+  local parked, permits = {}, {}
 
   local function entryFor(pid)
     if not entries[pid] then entries[pid] = {} end
@@ -45,11 +47,16 @@ function cars.new(roster, messages, traffic)
   end
 
   function c:vehicleGone(pid, vid)
+    for _, records in pairs(parked[pid] or {}) do
+      local record = records.vehicles[vid]
+      if record then record.removed = true end
+    end
     self:forgetRecoveryVehicle(pid, vid)
     roundOwned[vehicleKey(pid, vid)] = nil
   end
 
   function c:ownerGone(pid)
+    parked[pid], permits[pid] = nil, nil
     for key, record in pairs(roundOwned) do
       if record.pid == pid then roundOwned[key] = nil end
     end
@@ -68,22 +75,99 @@ function cars.new(roster, messages, traffic)
     return roundOwned[key]
   end
 
+  function c:rememberParked(pid, session, decode)
+    parked[pid] = parked[pid] or {}
+    local history = parked[pid]
+    if history[session] then return end
+    for oldSession, records in pairs(history) do
+      if not records.recovering then history[oldSession] = nil end
+    end
+    local records = { vehicles = {} }
+    for vid, raw in pairs(self:vehicles(pid)) do
+      local data = decode(raw)
+      local config = data and data.vcf
+      if type(data and data.jbm) == "string" and type(config) == "table"
+        and (type(config.parts) == "table" or type(config.partConfigFilename) == "string")
+        and not self:cleanupRegistration(pid, vid) then
+        records.vehicles[vid] = { vid = vid, model = data.jbm, config = config }
+      end
+    end
+    history[session] = records
+  end
+
+  function c:recoverParked(pid, session)
+    local records = parked[pid] and parked[pid][session]
+    if records and next(records.vehicles) then records.recovering = true end
+  end
+
+  local function matchesPersonal(record, data)
+    if type(data) ~= "table" or data.jbm ~= record.model or type(data.vcf) ~= "table" then return false end
+    local saved, incoming = record.config, data.vcf
+    if type(saved.parts) == "table" then
+      return tables.deepEqual(saved.parts, incoming.parts) and tables.deepEqual(saved.vars, incoming.vars)
+    end
+    return saved.partConfigFilename == incoming.partConfigFilename
+  end
+
+  function c:requestPersonalRestore(pid, parkedSession, vid, restoredVid, scope, decode)
+    if type(vid) ~= "number" or vid < 0 or vid % 1 ~= 0 then return end
+    local records = parked[pid] and parked[pid][parkedSession]
+    local record = records and records.vehicles[vid]
+    if not record then return end
+    local live = self:vehicles(pid)
+    local restored = record.restoredVid and matchesPersonal(record, decode(live[record.restoredVid]))
+    if restoredVid ~= nil then
+      if record.restoredVid == restoredVid and restored then
+        record.complete = true
+        for _, saved in pairs(records.vehicles) do
+          if not saved.complete then return true end
+        end
+        records.recovering = nil
+        return true
+      end
+    elseif not restored and not record.complete and (record.removed or not live[vid]) then
+      record.removed, records.recovering = true, true
+      permits[pid] = { record = record, session = scope.session, attachment = scope.attachment }
+      return true
+    end
+  end
+
+  function c:admitPersonalRestore(pid, vid, data, session, attachment)
+    local permit = permits[pid]
+    if not permit or permit.session ~= session or permit.attachment ~= attachment then return false end
+    local record = permit.record
+    if record.complete or not matchesPersonal(record, data) or self:vehicles(pid)[vid] then return false end
+    permits[pid], record.restoredVid = nil, vid
+    self:forgetRecoveryVehicle(pid, vid)
+    return true
+  end
+
+  function c:captureParticipant(pid)
+    for key, record in pairs(roundOwned) do
+      if record.pid == pid then
+        recovering[key], roundOwned[key] = record, nil
+      end
+    end
+  end
+
   function c:captureRecovery()
     for key, record in pairs(roundOwned) do recovering[key] = record end
     roundOwned = {}
   end
 
-  function c:releaseRecovery(guard)
+  function c:releaseRecovery(guard, pid)
     for key, record in pairs(recovering) do
-      local function release()
-        local vehicles = MP.GetPlayerVehicles(record.pid)
-        if type(vehicles) ~= "table" then error("vehicle ownership unavailable", 0) end
-        if vehicles[record.vid] then
-          local ok, err = MP.RemoveVehicle(record.pid, record.vid)
-          if ok == false then error(err or "vehicle removal refused", 0) end
+      if not pid or pid == record.pid then
+        local function release()
+          local vehicles = MP.GetPlayerVehicles(record.pid)
+          if type(vehicles) ~= "table" then error("vehicle ownership unavailable", 0) end
+          if vehicles[record.vid] then
+            local ok, err = MP.RemoveVehicle(record.pid, record.vid)
+            if ok == false then error(err or "vehicle removal refused", 0) end
+          end
         end
+        if guard("vehicle " .. key, release) then self:retireCleanup(record) end
       end
-      if guard("vehicle " .. key, release) then self:retireCleanup(record) end
     end
   end
 

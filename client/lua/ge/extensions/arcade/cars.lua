@@ -50,7 +50,7 @@ end
 local function newRound(id, practice)
   local serial = (tonumber(package.loaded[PLACEMENTS]) or 0) + 1
   package.loaded[PLACEMENTS] = serial
-  round = { id = id, lifetime = "round", practice = practice, placement = serial }
+  round = { id = id, vehicle = getObjectByID(id), lifetime = "round", practice = practice, placement = serial }
 end
 
 local function roundVehicle()
@@ -389,6 +389,18 @@ function M.leave()
     end
   end
   if not thawed then error(thawError, 0) end
+end
+
+function M.recoverRound()
+  local owned = round
+  local ok, err = pcall(M.leave)
+  frozen = false
+  round, placement, lastPose, retired, roundModel = nil, nil, nil, nil, nil
+  if owned and owned.vehicle and getObjectByID(owned.id) == owned.vehicle then
+    local removed, why = deleteVehicle(owned.id, owned.vehicle, true)
+    if not removed then error(why, 0) end
+  end
+  if not ok then error(err, 0) end
 end
 
 function M.preservePendingDisposables()

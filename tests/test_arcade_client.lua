@@ -220,8 +220,11 @@ test("a throwing ui hook is logged and nothing else runs", function()
   assertEq(#errors, 1)
   assertEq(errors[1], "ui hook failed: injected ui failure")
   assertEq(next(env.written), nil)
-  assertEq(#env.triggers, 0)
-  assertEq(#env.sent, 0)
+  assertEq(next(env.lastTrigger("CnRHud")) ~= nil, true)
+  assertEq(env.lastTrigger("CnRHud").center, nil)
+  arcade.ui(msg)
+  assertEq(calls, 1)
+  assert(env.lastSent("cnr_clientFault"))
 end)
 
 test("the apps call arcade.ui", function()
@@ -253,11 +256,14 @@ test("call reports detached, missing and error reasons", function()
   expectFailure("missing")
   assertEq(#errors, 0)
   for _, err in ipairs({ "gate failure", {} }) do
+    env, game = bootClient(), require("arcade/game")
+    errors = recordErrors()
     env.manager.game.attach({ active = function() error(err, 0) end })
     expectFailure("error")
-    assertEq(errors[#errors], "active hook failed: " .. tostring(err))
+    expectFailure("quarantined")
+    assertEq(errors[1], "active hook failed: " .. tostring(err))
+    assertEq(#errors, 1)
   end
-  assertEq(#errors, 2)
 end)
 
 test("call distinguishes false from unavailable", function()
@@ -345,9 +351,9 @@ test("a sky whose gate throws is not applied and is logged", function()
       active = function() error("gate failure") end,
       onSky = function() called = true end,
     })
-    local before, errors = #lines, recordErrors()
+    local errors = recordErrors()
     env.fire("cnr_sky", { weather = "snow" })
-    assertEq(#lines, before)
+    assertEq(env.manager.conditions.weather(), nil)
     assertEq(called, false)
     assertEq(#errors, 1)
     assert(errors[1]:find("gate failure", 1, true))
@@ -381,7 +387,7 @@ test("after a setup with no sky a new sky is applied and the listener gets the p
   assert(env.hud().center.car:find("Snow", 1, true))
 end)
 
-test("a throwing onSky still leaves the sky applied and its error is logged", function()
+test("a throwing onSky restores the sky and logs the error", function()
   local env = bootClient()
   local conditions = env.manager.conditions
   local observed, weather = nil, nil
@@ -400,7 +406,7 @@ test("a throwing onSky still leaves the sky applied and its error is logged", fu
   env.fire("cnr_sky", "encoded snow")
   assertEq(observed, "snow")
   assertEq(weather, "snow")
-  assertEq(conditions.weather(), "snow")
+  assertEq(conditions.weather(), nil)
   assertEq(#errors, 1)
   assert(errors[1]:find("listener failure", 1, true))
 end)
@@ -1976,7 +1982,7 @@ test("a game that unloads itself runs the reset level once and calls no hook", f
   assertEq(game.attached(), false)
 end)
 
-test("endRound clears its round flags before any call", function()
+test("an interrupted round end quarantines both round gates", function()
   for _, gate in ipairs({ "active", "spectating" }) do
     local env = bootClient()
     local game = require("arcade/game")
@@ -1984,12 +1990,13 @@ test("endRound clears its round flags before any call", function()
     local ok, value = game.call(gate)
     assert(ok and value == true)
     require("copsAndRobbers/groundSight").configure = failCleanup
-    local ran, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
-    assert(not ran and tostring(err):find("injected cleanup failure", 1, true))
+    local errors = recordErrors()
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    assert(errors[1]:find("injected cleanup failure", 1, true))
     for _, name in ipairs({ "active", "spectating" }) do
-      local called, live = game.call(name)
-      assert(called)
-      assertEq(live, false, name)
+      local called, _, why = game.call(name)
+      assertEq(called, false)
+      assertEq(why, "quarantined")
     end
   end
 end)
@@ -2019,9 +2026,10 @@ for _, step in ipairs({ "AI deletion", "ground sight" }) do
     if step == "ground sight" then
       require("copsAndRobbers/groundSight").configure = failCleanup
     end
-    local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
-    assert(not ok and tostring(err):find("injected cleanup failure", 1, true))
-    assertEq(deletes, step == "AI deletion" and 1 or 0)
+    local errors = recordErrors()
+    env.fire("cnr_roundEnd", { reason = "cancelled" })
+    assert(errors[1]:find("injected cleanup failure", 1, true))
+    assertEq(deletes, step == "AI deletion" and 2 or 1)
     assertEq(#ai.objects(), 0)
     env.nextId = car:getID() - 1
     local replacement = core_vehicles.spawnNewVehicle("pickup", { autoEnterVehicle = false })
@@ -2153,14 +2161,14 @@ test("onRoundCars gets the previous owners", function()
   assertEq(env.manager.traffic.roundCar(2), "2-1")
 end)
 
-test("a throwing onRoundCars still updates the list", function()
+test("a throwing onRoundCars clears the locally owned list during recovery", function()
   local env = bootClient()
   env.manager.game.attach({ onRoundCars = function() error("list failure") end })
   local errors = recordErrors()
   env.fire("cnr_roundCars", { keys = { "2-0" } })
   assertEq(#errors, 1)
   assert(errors[1]:find("list failure", 1, true))
-  assertEq(env.manager.traffic.roundCar(2), "2-0")
+  assertEq(env.manager.traffic.roundCar(2), nil)
 end)
 
 test("a missing notify drops the notice and logs it", function()
@@ -2179,7 +2187,7 @@ test("a missing notify drops the notice and logs it", function()
   assertEq(errors[1], "notice dropped: Traffic could not spawn")
 end)
 
-test("a throwing notify still logs the dropped notice", function()
+test("a throwing notify logs the fault once", function()
   local env = bootClient()
   env.manager.game.attach({
     trafficHeld = function() return false end,
@@ -2188,9 +2196,8 @@ test("a throwing notify still logs the dropped notice", function()
   gameplay_traffic.spawnTraffic = nil
   local errors = recordErrors()
   env.fire("cnr_trafficStart", { count = 2 })
-  assertEq(#errors, 2)
+  assertEq(#errors, 1)
   assertEq(errors[1], "notify hook failed: notice failure")
-  assertEq(errors[2], "notice dropped: Traffic could not spawn")
 end)
 
 test("the manager sends cnr_trafficCars at the traffic step", function()

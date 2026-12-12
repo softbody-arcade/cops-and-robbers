@@ -1,10 +1,12 @@
 local game = require("arcade/game")
 local carUtil = require("arcade/carUtil")
 local cars = require("arcade/cars")
+local net = require("arcade/net")
 
 local M = {}
 
 local parked, restoring, watchedId, hadParked
+local parkingScope, pendingRestore, retryIn
 local bystander = false
 local hitchWait = 0
 local HITCH_SETTLE_SECONDS, HITCH_TIMEOUT_SECONDS = 0.2, 10
@@ -113,10 +115,15 @@ local function rigRegistered(id, visited)
   return true
 end
 
+function M.keepPersonal()
+  return pendingRestore ~= nil or net.recovering() == true
+end
+
 function M.park()
+  if M.keepPersonal() then return end
   if not parked then
     restoring = nil
-    parked = {}
+    parked, parkingScope = {}, net.scope()
   end
   local cars = ownCars(true)
   for i = #cars, 1, -1 do
@@ -129,6 +136,7 @@ function M.park()
   for _, veh in ipairs(cars) do
     if veh:getJBeamFilename() ~= "unicycle" then
       local car = snapshot(veh)
+      car.original, car.oldId, car.vid = veh, veh:getID(), carUtil.serverVid(veh)
       parked[#parked + 1] = car
       byId[veh:getID()] = car
     end
@@ -148,7 +156,7 @@ function M.restore()
       config = car.config, pos = car.pos, rot = car.rot, safeSpawn = car.safeSpawn, autoEnterVehicle = i == 1
     })
     if ok and veh then
-      car.id = veh:getID()
+      car.id, car.object = veh:getID(), veh
       car.couplerCache = core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[car.id]
       if car.hitch then restoring, hitchWait = list, 0 end
     else
@@ -187,8 +195,10 @@ local function updateHitch(car, expired)
   local hitch, tow = car.hitch, car.hitch.tow
   local vehicle = tow.id and getObjectByID(tow.id)
   local trailer = car.id and getObjectByID(car.id)
-  if not (vehicle and trailer) then return true end
+  if not (vehicle and trailer and vehicle == tow.object and trailer == car.object) then return true end
   local caches = core_vehicles.vehsCouplerCache
+  tow.couplerCache = tow.couplerCache or caches[tow.id]
+  car.couplerCache = car.couplerCache or caches[car.id]
   if caches[tow.id] ~= tow.couplerCache or caches[car.id] ~= car.couplerCache then return true end
   local status = hitchStatus(tow.id, hitch.towNode, car.id, hitch.trailerNode)
   if status == "attached" then return true end
@@ -252,16 +262,20 @@ end
 
 function M.vehicleSpawned(id)
   local car = restoringCar(id)
-  if car and not car.couplerCache then car.couplerCache = core_vehicles.vehsCouplerCache[id] end
+  if car and car.object == getObjectByID(id) and not car.couplerCache then
+    car.couplerCache = core_vehicles.vehsCouplerCache[id]
+  end
 end
 
+-- Some destruction notices arrive after a new car has acquired the old ID.
+-- Hitch work checks the object and spawn cache instead of trusting the notice.
 function M.forgetVehicle(id)
   local car = restoringCar(id)
-  if car then car.id = nil end
+  if car and car.object ~= getObjectByID(id) then car.id = nil end
 end
 
 function M.drop()
-  parked, restoring, watchedId, hadParked = nil, nil, nil, nil
+  parked, restoring, watchedId, hadParked, parkingScope = nil, nil, nil, nil, nil
 end
 
 function M.parked()
@@ -354,7 +368,87 @@ function M.startBystander()
   M.park()
 end
 
+function M.recoverRound(scope, role)
+  if parked and #parked > 0 then
+    pendingRestore = { cars = parked, scope = parkingScope or scope, spectator = role == "spectator" }
+    retryIn = 0
+  end
+  parked, parkingScope, watchedId, bystander = nil, nil, nil, false
+  local cmds = rawget(_G, "commands")
+  local seated = getPlayerVehicle(0)
+  if cmds and cmds.setFreeCamera and (role == "spectator" or not seated or not carUtil.ownVehicle()) then
+    cmds.setFreeCamera()
+  end
+end
+
+local function restoreCar(car, parkScope, scope, enter)
+  if car.object and getObjectByID(car.id) == car.object then
+    local vid = carUtil.serverVid(car.object)
+    if not (vid and MPVehicleGE.isOwn(car.id)) then return false end
+    if not car.admitted then
+      net.send("cnr_restorePersonal", { vid = car.vid, parkedSession = parkScope.session, restoredVid = vid }, scope)
+      return false
+    end
+    car.couplerCache = car.couplerCache or (core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[car.id])
+    return true
+  end
+  car.id, car.object, car.admitted = nil, nil, nil
+  if getObjectByID(car.oldId) == car.original then
+    car.id, car.object, car.admitted = car.oldId, car.original, true
+  else
+    if not parkScope or parkScope.authority ~= scope.authority or not car.vid then return false end
+    if not car.ready or not net.matches(car.ready) then
+      net.send("cnr_restorePersonal", { vid = car.vid, parkedSession = parkScope.session }, scope)
+      return false
+    end
+    car.ready = nil
+    local veh = core_vehicles.spawnNewVehicle(car.model, {
+      config = car.config, pos = car.pos, rot = car.rot, safeSpawn = car.safeSpawn, autoEnterVehicle = enter,
+    })
+    if not veh then return false end
+    car.id, car.object, car.admitted = veh:getID(), veh, nil
+  end
+  car.couplerCache = core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[car.id]
+  return car.admitted == true
+end
+
+function M.restoreReady(data, scope)
+  if not pendingRestore or not pendingRestore.scope or pendingRestore.scope.session ~= data.parkedSession then return end
+  for _, car in ipairs(pendingRestore.cars) do
+    if car.vid == data.vid then
+      if data.restoredVid == nil and not car.object then
+        car.ready, retryIn = scope, 0
+      elseif car.object and car.object == getObjectByID(car.id) and carUtil.serverVid(car.object) == data.restoredVid then
+        car.admitted, retryIn = true, 0
+      end
+      return
+    end
+  end
+end
+
+function M.recoveryStep(dt)
+  if not pendingRestore then return end
+  retryIn = retryIn - dt
+  if retryIn > 0 then return end
+  retryIn = HITCH_RETRY_SECONDS
+  local scope = net.scope()
+  local ok, active = game.call("active")
+  if not scope or (ok and active) then return end
+  local complete = true
+  for i, car in ipairs(pendingRestore.cars) do
+    if not restoreCar(car, pendingRestore.scope, scope, i == 1 and not pendingRestore.spectator) then
+      complete = false
+      break
+    end
+  end
+  if complete then
+    restoring, hitchWait = pendingRestore.cars, 0
+    pendingRestore = nil
+  end
+end
+
 function M.leave()
+  pendingRestore, retryIn = nil, nil
   M.drop()
   M.stopBystander()
 end

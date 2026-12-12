@@ -177,6 +177,7 @@ function Round:finish(now, reason, copPids)
     kind = "roundEnd", runnerId = self.runnerId, runnerName = self:runnerName(),
     survivedSeconds = survived, reason = reason, catchers = catchers,
     explode = self.cfg.explodeOnCatch and reason == "caught",
+    participants = self.players,
   }
   fx[#fx + 1] = outcome
   if reason ~= "cancelled" and not self.test then

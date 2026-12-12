@@ -1,6 +1,6 @@
 local roster = {}
 
-function roster.new()
+function roster.new(attached)
   local r = {}
   local groupByName = {}
   local groups = { early = {}, late = {} }
@@ -38,6 +38,18 @@ function roster.new()
     return MP.GetPlayers() or {}
   end
 
+  function r:attached(pid)
+    return not attached or attached(pid)
+  end
+
+  function r:compatible(players)
+    local list = {}
+    for pid, name in pairs(players or self:players()) do
+      if self:attached(pid) then list[pid] = name end
+    end
+    return list
+  end
+
   function r:name(pid)
     return MP.GetPlayerName(pid)
   end
@@ -59,24 +71,54 @@ function roster.new()
 
   local sitOut = r:perPlayer("sitOut", "early")
 
+  local faults = r:perPlayer("clientFaults", "early")
+
+  function r:clientFault(pid, session, participant)
+    local history = faults[pid] or { strikes = 0 }
+    if history.session == session then return false end
+    history.session = session
+    if participant then
+      history.participation = session
+      history.strikes = history.strikes + 1
+      if history.strikes >= 2 then history.sitOut = true end
+    end
+    faults[pid] = history
+    return true
+  end
+
+  function r:faulted(pid, session)
+    return faults[pid] ~= nil and faults[pid].session == session
+  end
+
+  function r:lostParticipation(pid, session)
+    return session ~= nil and faults[pid] ~= nil and faults[pid].participation == session
+  end
+
+  function r:healthyRound(pid)
+    if faults[pid] then faults[pid].strikes = 0 end
+  end
+
   function r:setSitOut(pid, on)
     sitOut[pid] = on or nil
   end
 
   function r:sittingOut(pid)
-    return sitOut[pid] == true
+    return sitOut[pid] == true or (faults[pid] ~= nil and faults[pid].sitOut == true)
   end
 
   function r:sitOutSnapshot()
     local snapshot = {}
     for pid, on in pairs(sitOut) do snapshot[pid] = on end
+    for pid, history in pairs(faults) do
+      if history.sitOut then snapshot[pid] = true end
+    end
     return snapshot
   end
 
   function r:playing(players)
     local list, count = {}, 0
     for pid, name in pairs(players) do
-      if not self:sittingOut(pid) then
+      if self:attached(pid) and not self:sittingOut(pid) then
         list[pid] = name
         count = count + 1
       end
