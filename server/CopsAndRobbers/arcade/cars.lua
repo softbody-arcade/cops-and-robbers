@@ -67,7 +67,7 @@ function cars.new(roster, messages, traffic)
     if records then parkVehicle(records, vid) end
     for _, history in pairs(parked[pid] or {}) do
       for _, claimed in pairs(history.claims) do
-        if not claimed.complete and claimed.restoredVid == vid then claimed.attemptDeleted = true end
+        if claimed.restoredVid == vid then claimed.restoredVid = nil end
       end
     end
     self:forgetRecoveryVehicle(pid, vid)
@@ -196,16 +196,15 @@ function cars.new(roster, messages, traffic)
     local claimed = records.claims[slot]
     if claimed and claimed.vid ~= vid then return end
     if claimed then
-      local restored = claimed.restoredVid and matchesPersonal(claimed, decode(live[claimed.restoredVid]))
       if restoredVid ~= nil then
-        if claimed.restoredVid == restoredVid and restored then
+        if claimed.restoredVid == restoredVid and matchesPersonal(claimed, decode(live[restoredVid])) then
           completeRestore(records, claimed)
           return true
         end
         return
       end
       -- The native callback may approve a spawn before the inventory shows it.
-      if claimed.complete or restored or (claimed.restoredVid and not claimed.attemptDeleted) then return end
+      if claimed.complete or claimed.restoredVid then return end
     elseif restoredVid ~= nil then
       return
     end
@@ -227,7 +226,7 @@ function cars.new(roster, messages, traffic)
     if self:vehicles(pid)[vid] then return false end
     for _, record in ipairs(records.vehicles[permit.vid] or {}) do
       if (record == claimed or (not claimed and not record.slot)) and not record.complete and matchesPersonal(record, data) then
-        record.restoredVid, record.slot, record.attemptDeleted = vid, slot, nil
+        record.restoredVid, record.slot = vid, slot
         permits[pid], records.claims[slot] = nil, record
         self:forgetRecoveryVehicle(pid, vid)
         return true

@@ -847,7 +847,11 @@ failureTest("late Practice bystander parking preserves two admitted lifetimes of
     if i == 1 then
       env.vehicles[2][vid] = nil
       env.call("onVehicleDeleted", 2, vid)
+      assertEq(env.call("onVehicleSpawn", 2, vid, data), 0)
+      env.vehicles[2][vid] = data
+      assertEq(permit(i, 8, vid), false, "an identical personal car reused the deleted restore's ID")
       assertEq(permit(i, 8), true)
+      vid = 31
       assertEq(env.call("onVehicleSpawn", 2, vid, data), 0)
       env.vehicles[2][vid] = data
     end

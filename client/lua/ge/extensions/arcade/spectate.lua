@@ -383,15 +383,13 @@ function M.recoverRound(scope, role)
 end
 
 local function restoreCar(car, parkScope, scope, enter)
+  if car.admitted then return true end
   if car.object and getObjectByID(car.id) == car.object then
     local vid = carUtil.serverVid(car.object)
-    if not (vid and MPVehicleGE.isOwn(car.id)) then return false end
-    if not car.admitted then
+    if vid and MPVehicleGE.isOwn(car.id) then
       net.send("cnr_restorePersonal", { slot = car.slot, vid = car.vid, parkedSession = parkScope.session, restoredVid = vid }, scope)
-      return false
     end
-    car.couplerCache = car.couplerCache or (core_vehicles.vehsCouplerCache and core_vehicles.vehsCouplerCache[car.id])
-    return true
+    return false
   end
   car.id, car.object, car.admitted = nil, nil, nil
   if getObjectByID(car.oldId) == car.original then
