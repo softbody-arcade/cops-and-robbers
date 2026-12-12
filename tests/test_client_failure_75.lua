@@ -18,7 +18,10 @@ for _, entry in ipairs({
     function(env, fail) env.manager.conditions.startClock = fail end },
   { "frame", "frame", function(env) env.M.onUpdate(0.1, 0.1) end,
     function(env, fail) env.manager.conditions.update = fail end },
-  { "engine service", "nativeReset", function(env) env.engineHook("onVehicleResetted", env.veh.id) end,
+  { "engine service", "vehicleReports", function(env)
+      env.engineHook("onVehicleResetted", env.veh.id)
+      env.manager.onUpdate(0, 0)
+    end,
     function(env, fail)
       env.tick(3)
       spawn.safeTeleport = fail
