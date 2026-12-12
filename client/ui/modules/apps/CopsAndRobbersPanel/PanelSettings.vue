@@ -28,7 +28,7 @@
             />
             <template v-else-if="item.kind !== 'list'">
               <BngButton class="p-icon-btn" :accent="ACCENTS.secondary" :icon="icons.minus" :disabled="locked" @click="store.step(item, -1)" />
-              <span class="set-value p-mono" :class="{ changed: store.changed(item.key), pending: item.key in store.pending.value }">
+              <span class="set-value p-mono" :class="{ changed: store.changed(item.key), pending: store.isPending(item.key) }">
                 {{ shown(item, store.valueOf(item.key)) }}
               </span>
               <BngButton class="p-icon-btn" :accent="ACCENTS.secondary" :icon="icons.plus" :disabled="locked" @click="store.step(item, 1)" />
@@ -70,6 +70,7 @@ import { useConfirm } from "./confirm.js"
 
 const props = defineProps({
   state: { type: Object, required: true },
+  scope: Object,
   store: { type: Object, required: true },
   list: { type: [Object, null], required: true },
 })
@@ -99,7 +100,7 @@ const visible = computed(() => props.list
   : [])
 
 function resetAll() {
-  confirm("all", true, () => props.store.resetAll())
+  confirm("all", true, props.scope, origin => props.store.resetAll(origin))
 }
 </script>
 

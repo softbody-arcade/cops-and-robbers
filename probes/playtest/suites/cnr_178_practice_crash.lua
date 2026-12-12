@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local NOTICE = "AI cop 1: crash penalty 10s"
 local ISSUER_CHECK = "Issuer sees the AI crash and ESCAPED"
 local OBSERVER_CHECK = "Bystander returns to the lobby with the original car"
@@ -5,7 +7,7 @@ local DRIVE_FPS = 60
 local STOPPED_MPS = 2
 
 local function command(ctx, text, practiceRequest, practiceFixture)
-  ctx.send("cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceFixture=practiceFixture})
+  cnr_lib.send(ctx, "cnr_panel", {action="command", text=text, practiceRequest=practiceRequest, practiceFixture=practiceFixture})
 end
 
 local function listen(ctx)
@@ -251,7 +253,7 @@ return function(h)
       listen(ctx)
       local s = ctx.state
       ctx.listen("cnr_panelState", function(d) s.panel = d end)
-      ctx.send("cnr_panel", {action="snapshot"})
+      cnr_lib.send(ctx, "cnr_panel", {action="snapshot"})
     end, function(ctx)
       local s = ctx.state
       local visible = hudReady(ctx)
@@ -307,7 +309,7 @@ return function(h)
       if not s.cop then
         if not s.requestedPrep then
           s.requestedPrep = true
-          ctx.send("cnr_panel", {action="snapshot"})
+          cnr_lib.send(ctx, "cnr_panel", {action="snapshot"})
         end
         if s.panel.phase ~= "prep" or not s.panel.can.go or s.panel.goBlocked then return end
         for _, entry in ipairs(require("copsAndRobbers/ai").objects()) do

@@ -58,6 +58,10 @@ function fakeLayouts()
   return L
 end
 
+local clientControls = {
+  cnr_sessionHello = true, cnr_sessionAck = true, cnr_sessionResync = true,
+}
+
 local function installHandlers(env)
   local handlers = {}
   env.dispatchErrors = {}
@@ -108,11 +112,51 @@ local function installHandlers(env)
     end
     return count
   end
-  function env.fire(event, data)
+  function env.rawFire(event, data)
     local firstFailure = {}
     local count = env.dispatch(event, data, firstFailure)
     assert(count == 1, event .. ": expected one handler, dispatched " .. count)
     if firstFailure.caught then error(firstFailure.error, 0) end
+  end
+end
+
+local function installFixtureTransport(env)
+  local Session = assert(loadfile("server/CopsAndRobbers/arcade/session.lua"))()
+  local server = Session.new("client-fixture")
+  local pid = 1
+  server:begin("lobby")
+  server:join(pid)
+  local attachment
+
+  function env.attach()
+    local request = env.lastWire("cnr_sessionHello")
+    if not request or not request.request or env.handlerCount("cnr_sessionSnapshot") == 0 then return end
+    env.rawFire("cnr_sessionChallenge", server:discovery(pid, request.request))
+    local hello = env.lastWire("cnr_sessionHello")
+    env.rawFire("cnr_sessionOffer", server:offer(pid, hello.challenge, hello.hello))
+    local ack = env.lastWire("cnr_sessionAck")
+    attachment = assert(server:acknowledge(pid, ack.challenge, ack.hello, ack.attachment))
+    env.rawFire("cnr_sessionSnapshot", server:tag({
+      phase = server.phaseName, challenge = ack.challenge, hello = ack.hello, initial = true,
+    }, { attachment = attachment }))
+  end
+
+  local operation = 0
+  local operationEvents = {
+    cnr_pickVehicle = true, cnr_planStart = true, cnr_requestSetup = true,
+    cnr_roundSetup = true, cnr_rebuild = true, cnr_paint = true, cnr_requestStations = true,
+    cnr_setupAI = true, cnr_trafficStart = true,
+  }
+  function env.fire(event, data)
+    local manager = rawget(_G, "arcade")
+    if manager and manager.net and not manager.net.scope() then env.attach() end
+    local packet = type(data) == "table" and data or jsonDecode(data) or {}
+    local id
+    if operationEvents[event] then
+      operation = operation + 1
+      id = operation
+    end
+    return env.rawFire(event, server:tag(packet, { attachment = attachment, operation = id }))
   end
 end
 
@@ -191,8 +235,11 @@ local function installExtensions(env)
   function env.serverLeave() runHooks("onBeamMPServerLeave") end
 end
 
+clientFixtureControls = clientControls
+
 function bootClient(opts)
   opts = opts or {}
+  local pid = opts.pid or 1
   if opts.engineFakes and not opts.layouts then opts.layouts = fakeLayouts() end
   if opts.layouts then
     local layouts = opts.layouts
@@ -214,6 +261,7 @@ function bootClient(opts)
     end
   end
   math.atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
+  _G.arcadeNetHello = opts.previousHello
   _G.vec3 = v3
   env.cameraPos = v3(0, 0, 0)
   _G.core_camera = opts.camera or { getPosition = function() return env.cameraPos end }
@@ -280,10 +328,10 @@ function bootClient(opts)
     getVehicles = function() return env.mpVehicles end,
     getPlayers = function() return env.mpPlayers end,
     isOwn = function(id) return ownMap()[id] ~= nil end,
-    getVehicleByGameID = function(id) return { serverVehicleString = "1-" .. tostring(id) } end,
+    getVehicleByGameID = function(id) return { serverVehicleString = pid .. "-" .. tostring(id) } end,
     getOwnMap = ownMap,
   }
-  _G.MPConfig = { getPlayerServerID = function() return 1 end }
+  _G.MPConfig = { getPlayerServerID = function() return pid end }
   _G.core_vehicles = {
     getModel = function() return { model = { Name = "Pickup", Brand = "Gavril", Type = "Car" }, configs = {} } end,
     replaceVehicle = function(model, opt) env.replaced[#env.replaced + 1] = { model = model, opt = opt }; return env.veh end,
@@ -382,8 +430,24 @@ function bootClient(opts)
     env.files[path] = data
     return true
   end
-  _G.TriggerServerEvent = function(ev, data) env.sent[#env.sent + 1] = { ev = ev, data = data } end
+  if opts.wireCodec then
+    _G.jsonEncode, _G.jsonDecode = opts.wireCodec.encode, opts.wireCodec.decode
+  end
+  env.wire = {}
+  _G.TriggerServerEvent = function(ev, data)
+    local sent = { ev = ev, data = data }
+    env.wire[#env.wire + 1] = sent
+    if opts.rawTransport or not clientControls[ev] then
+      env.sent[#env.sent + 1] = sent
+    end
+  end
   installHandlers(env)
+  if opts.rawTransport then env.fire = env.rawFire else installFixtureTransport(env) end
+  function env.lastWire(ev)
+    for i = #env.wire, 1, -1 do
+      if env.wire[i].ev == ev then return env.wire[i].data end
+    end
+  end
   _G.getCurrentLevelIdentifier = function() return "west_coast_usa" end
   _G.ui_appLayouts = opts.layouts and opts.layouts.api or nil
   _G.freeroam_facilities, _G.freeroam_gasStations, _G.freeroam_bigMapMode = nil, nil, nil
@@ -457,10 +521,10 @@ function bootClient(opts)
       env.nextId = env.nextId + 1
       local veh = fakeVehicle(env, env.nextId, v3(10 * i, 0, 0))
       env.ownCars[veh.id] = true
-      env.mpVehicles["1-" .. veh.id] = { gameVehicleID = veh.id, isSpawned = true }
+      env.mpVehicles[pid .. "-" .. veh.id] = { gameVehicleID = veh.id, isSpawned = true }
       cars[i] = veh
     end
-    if cars[1] then env.mpPlayers[1] = { name = "Me", activeVehicleID = "1-" .. cars[1].id } end
+    if cars[1] then env.mpPlayers[pid] = { name = "Me", activeVehicleID = pid .. "-" .. cars[1].id } end
     return cars
   end
   function env.drawMinimap() ui_apps_minimap_vehicles.drawOtherVehicles() end
@@ -508,7 +572,52 @@ function bootClient(opts)
   end
   if opts.beforeLoad then opts.beforeLoad(env) end
   extensions.load(opts.entry or "arcade")
+  if env.attach then env.attach() end
   env.M = _G.copsAndRobbers
   env.manager = _G.arcade
   return env
+end
+
+local function copyNamespace(namespace, include)
+  local values = {}
+  for key, value in pairs(namespace) do
+    if include(key) then values[key] = value end
+  end
+  return values
+end
+
+local function restoreNamespace(namespace, values, include)
+  for key in pairs(namespace) do
+    if include(key) and values[key] == nil then namespace[key] = nil end
+  end
+  for key, value in pairs(values) do namespace[key] = value end
+end
+
+function bootWireClient(opts)
+  opts = opts or {}
+  opts.rawTransport = true
+  opts.wireCodec = { encode = serverBoot.encode, decode = decodeJson }
+  local function all() return true end
+  local function modules(name)
+    return name == "arcade" or name == "copsAndRobbers" or name:match("^arcade/") or name:match("^copsAndRobbers/")
+  end
+  local clientGlobals, clientModules
+  local function inClient(fn, ...)
+    local previousGlobals = copyNamespace(_G, all)
+    local previousModules = copyNamespace(package.loaded, modules)
+    if clientGlobals then
+      restoreNamespace(_G, clientGlobals, all)
+      restoreNamespace(package.loaded, clientModules, modules)
+    end
+    local outcome = table.pack(xpcall(fn, debug.traceback, ...))
+    clientGlobals = copyNamespace(_G, all)
+    clientModules = copyNamespace(package.loaded, modules)
+    restoreNamespace(_G, previousGlobals, all)
+    restoreNamespace(package.loaded, previousModules, modules)
+    if not outcome[1] then error(outcome[2], 0) end
+    return table.unpack(outcome, 2, outcome.n)
+  end
+  local client = inClient(bootClient, opts)
+  client.run = inClient
+  return client
 end

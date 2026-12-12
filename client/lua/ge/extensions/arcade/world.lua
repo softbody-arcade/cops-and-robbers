@@ -306,7 +306,7 @@ function M.sweepFiles(dir, glob, pattern, keep)
   pcall(sweep, dir, glob, pattern, folder)
 end
 
-function M.leave()
+function M.recoverRound()
   for _, entry in pairs(objects) do removeRecorded(entry) end
   for _, entry in pairs(unresolved) do removeUnresolved(entry) end
   for name in pairs(pendingNames) do removeNamed(name) end
@@ -314,6 +314,10 @@ function M.leave()
     undoVehicle(id, entry)
     vehicles[id] = nil
   end
+end
+
+function M.leave()
+  M.recoverRound()
   for dir, folder in pairs(files) do
     for pattern, globs in pairs(folder.patterns) do
       for glob in pairs(globs) do pcall(sweep, dir, glob, pattern, folder) end

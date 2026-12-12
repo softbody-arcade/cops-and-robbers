@@ -18,9 +18,20 @@ function spectators.new(roster, messages)
     if messages.send(pid, "cnr_parkBystanderCars", { on = true }) ~= false then parked[pid] = true end
   end
 
+  local function release(pid)
+    local delivered = messages.send(pid, "cnr_parkBystanderCars", { on = false })
+    if delivered ~= false then parked[pid] = nil end
+  end
+
   function k:releaseAll()
-    for pid in pairs(parked) do messages.send(pid, "cnr_parkBystanderCars", { on = false }) end
-    roster:clear("parkedBystanders")
+    for pid in pairs(parked) do
+      release(pid)
+      parked[pid] = nil
+    end
+  end
+
+  function k:releaseRecovery(guard)
+    for pid in pairs(parked) do guard("parked spectator " .. pid, release, pid) end
   end
 
   return k

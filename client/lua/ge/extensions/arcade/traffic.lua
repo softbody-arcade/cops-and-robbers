@@ -1,3 +1,4 @@
+local net = require("arcade/net")
 local carUtil = require("arcade/carUtil")
 local clock = require("arcade/clock")
 local game = require("arcade/game")
@@ -71,6 +72,8 @@ local function civilianGroup(n)
   end
   return group
 end
+
+local recovering, spawning
 
 local function trafficCars()
   local list = {}
@@ -198,6 +201,7 @@ function M.start(n, hold, clock)
     game.notify("Traffic could not spawn", "warn")
     return
   end
+  spawning, recovering = true, nil
   local ok = pcall(gt.spawnTraffic, #group, group)
   if not ok then
     game.notify("Traffic could not spawn", "warn")
@@ -206,6 +210,10 @@ function M.start(n, hold, clock)
   running, held = true, hold == true
   count, startedAt, checked = n, clock or 0, false
   lastHold, lastReport, lastLights, reportKey = -math.huge, -math.huge, -math.huge, nil
+end
+
+function M.running()
+  return running
 end
 
 function M.removeOwn()
@@ -220,13 +228,32 @@ end
 function M.stop()
   if running then
     deleteTraffic()
-    running = false
+    running, spawning = false, nil
     cleanupUntil = clock.now() + LATE_CLEANUP_SECONDS
   end
   held = false
   clearTags()
   roundCars, ownerCar = {}, {}
   weather, cleared = nil, nil
+end
+
+function M.recoverRound()
+  if running or spawning or clock.now() < cleanupUntil then
+    recovering = LATE_CLEANUP_SECONDS
+    running, spawning = false, nil
+    held = false
+    deleteTraffic()
+  end
+  clearTags()
+  roundCars, ownerCar = {}, {}
+  weather, cleared = nil, nil
+end
+
+function M.recoveryStep(dt)
+  if not recovering then return end
+  if #trafficCars() > 0 then deleteTraffic() end
+  recovering = recovering - math.max(dt or 0, 0)
+  if recovering <= 0 then recovering = nil end
 end
 
 local function tick(clock)
@@ -281,10 +308,9 @@ local function tick(clock)
 end
 
 function M.step()
+  local scope = net.registration("cnr_trafficCars")
   local vids = tick(clock.now())
-  if vids and TriggerServerEvent then
-    TriggerServerEvent("cnr_trafficCars", jsonEncode({ vids = vids }))
-  end
+  if vids then net.report("cnr_trafficCars", { vids = vids }, scope) end
 end
 
 M.leave = M.stop
@@ -292,7 +318,7 @@ M.leave = M.stop
 function M.reset()
   M.leave()
   lastHold, lastReport, lastLights, lastTags = -math.huge, -math.huge, -math.huge, -math.huge
-  startedAt, cleanupUntil = 0, -math.huge
+  startedAt, cleanupUntil, recovering, spawning = 0, -math.huge, nil, nil
 end
 
 return M

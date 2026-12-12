@@ -1,6 +1,7 @@
 local function payload(entry)
   local ok, value = pcall(decodeJson, entry.data)
   if not ok then return "raw:" .. tostring(entry.data) end
+  if type(value) == "table" then value._cnr = nil end
   if entry.ev == "cnr_requestStations" and type(value.requestId) == "string" then value.requestId = "<request>" end
   return serverBoot.encode(value, true)
 end
@@ -24,7 +25,9 @@ local function render(stream)
     group, recipients = {}, {}
   end
   for _, entry in ipairs(stream) do
-    if entry.kind == "send" then
+    if entry.kind == "send" and serverBoot.controls[entry.ev] then
+    elseif entry.kind == "send" and entry.ev == "cnr_mode" and serverBoot.compatibility(entry.ev, decodeJson(entry.data)) then
+    elseif entry.kind == "send" then
       local data = payload(entry)
       local last = group[#group]
       if last and (last.ev ~= entry.ev or last.data ~= data or last.t ~= entry.t or recipients[entry.to]) then
@@ -75,6 +78,8 @@ function traceRun(scenario)
     call = env.call
     env.call = function(event, ...)
       env.stream[#env.stream + 1] = { kind = "call", text = "call " .. event }
+      -- The fixture adapter supplies registrations and committed ownership for
+      -- the old actions without adding new raw calls to the golden stream.
       local values = table.pack(call(event, ...))
       local parts = { "ret" }
       for i = 1, values.n do parts[i + 1] = tostring(values[i]) end

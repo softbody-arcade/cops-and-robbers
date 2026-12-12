@@ -3,6 +3,7 @@ local lightning = require("arcade/lightning")
 local roof = require("arcade/roof")
 local streetLights = require("arcade/streetLights")
 local game = require("arcade/game")
+local net = require("arcade/net")
 local clock = require("arcade/clock")
 local prefs = require("arcade/prefs")
 local traffic = require("arcade/traffic")
@@ -45,22 +46,29 @@ local conditions = {
   roof = { new = roof.new, step = roof.step },
 }
 local M = {
-  conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
+  net = net, conditions = conditions, world = world, traffic = traffic, tags = tags, locks = locks, spectate = spectate, cars = cars,
   lights = {
     startRound = lights.startRound, stop = lights.stop,
     headlightStep = lights.headlightStep, syncStep = lights.syncStep,
   },
   prefs = { declare = prefs.declare, values = prefs.values, FILE = prefs.FILE },
 }
+local replacingGame, roundRole, recoveryAttempt, presentation
 M.game = {
-  attach = function(hooks)
-    game.attach(hooks)
-    apps.refreshApps()
-    apps.start()
+  attach = function(hooks, display)
+    presentation = display or presentation
+    game.attach(hooks, replacingGame)
+    if not replacingGame then
+      apps.refreshApps()
+      apps.start()
+    end
   end,
   detach = game.detach,
   unloaded = game.unloaded,
   setClock = game.setClock,
+  run = game.run,
+  setRole = function(role) roundRole = role end,
+  retiring = function() return replacingGame or game.quarantined() ~= nil end,
 }
 M.apps = {
   open = apps.open, close = apps.close, toggle = apps.toggle, isOpen = apps.isOpen,
@@ -103,6 +111,7 @@ end
 local function protectedCleanup(fn, ...)
   local ok, err = pcall(fn, ...)
   if not ok then log("E", "arcade", errorText(err)) end
+  return ok, err
 end
 
 function conditions.reset()
@@ -110,6 +119,20 @@ function conditions.reset()
   protectedCleanup(conditions.clearLightning)
   protectedCleanup(conditions.restore, true)
 end
+
+local function recoverRound(failure)
+  local scope, role = failure.scope, roundRole
+  roundRole = nil
+  protectedCleanup(net.recoverRound, scope, failure.operation)
+  protectedCleanup(resets.recoverRound, scope, role, presentation and presentation.hud)
+  protectedCleanup(conditions.reset)
+  if ui_message and presentation and presentation.failure then
+    protectedCleanup(ui_message, presentation.failure)
+  end
+  protectedCleanup(net.requestState)
+end
+
+game.onFault(recoverRound)
 
 function conditions.retryRestore()
   if pendingSkyMission and scenetree and pendingSkyMission == scenetree.MissionGroup then conditions.reset() end
@@ -178,8 +201,8 @@ local function onParkBystanderCars(data)
   end
 end
 
-local function registerEvent(name, handler)
-  AddEventHandler(name, handler, "arcade")
+local function registerEvent(name, handler, operation)
+  net.on(name, function(data, scope) return game.run(name, handler, scope, data, scope) end, "arcade", operation)
   registeredEvents[#registeredEvents + 1] = name
 end
 
@@ -215,6 +238,22 @@ local function unloadGame(stale)
   return gone
 end
 
+local function replaceFailedGame(scope)
+  if recoveryAttempt and recoveryAttempt.authority == scope.authority and recoveryAttempt.session == scope.session then return false end
+  recoveryAttempt = scope
+  replacingGame = true
+  local ok, err = pcall(function()
+    extensions.unload(GAME_EXTENSION)
+    if extensions.isExtensionLoaded(GAME_EXTENSION) then error("failed game extension is still loaded", 0) end
+    clearModules(GAME_EXTENSION, true)
+    extensions.load(GAME_EXTENSION)
+    setExtensionUnloadMode(GAME_EXTENSION, "manual")
+  end)
+  replacingGame = nil
+  if not ok then log("E", "arcade", "recover game: " .. errorText(err)) end
+  return ok and game.attached()
+end
+
 function M.onExtensionLoaded()
   local staleGame = extensions.isExtensionLoaded(GAME_EXTENSION)
   startupRefused = staleGame and not unloadGame(true)
@@ -222,23 +261,75 @@ function M.onExtensionLoaded()
   if not staleGame then protectedCleanup(cars.leave) end
   if AddEventHandler then
     registerEvent("cnr_sky", onSky)
-    registerEvent("cnr_trafficStart", onTrafficStart)
+    registerEvent("cnr_trafficStart", onTrafficStart, { kind = "traffic", reply = "cnr_trafficCars", continuous = true })
     registerEvent("cnr_roundCars", onRoundCars)
+    registerEvent("cnr_vehicleRegistration", function(data, scope) cars.vehicleRegistrations(jsonDecode(data), scope) end)
     registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
+    net.on("cnr_restorePersonalReady", function(data, scope)
+      protectedCleanup(spectate.restoreReady, jsonDecode(data), scope)
+    end, "arcade")
+    registeredEvents[#registeredEvents + 1] = "cnr_restorePersonalReady"
   end
   prefs.load()
   cars.load()
   extensions.load(GAME_EXTENSION)
   setExtensionUnloadMode(GAME_EXTENSION, "manual")
+  net.start(function(snapshot, scope, _, announce)
+    if type(snapshot.view) ~= "table" then return end
+    local view = snapshot.view
+    local failure = game.quarantined()
+    if view.recovered then net.recoverRound(scope) end
+    if failure then
+      local origin = failure.scope
+      local sameRound = origin and origin.authority == scope.authority and origin.session == scope.session
+      if sameRound and view.round and view.role ~= "spectator" then return false end
+      if not replaceFailedGame(scope) then return false end
+    elseif snapshot.initial and not next(snapshot.operations or {}) and not view.recovered then
+      return
+    end
+    game.call("snapshot", view, scope, announce)
+    if game.quarantined() then return false end
+    if view.vehicleRegistration then cars.vehicleRegistrations(view.vehicleRegistration, scope) end
+    if view.roundCars then game.run("cnr_roundCars", onRoundCars, scope, jsonEncode(view.roundCars)) end
+    if view.round and not cars.roundCar() then
+      local ok, driving = game.call("active")
+      if ok and driving and cars.adoptReplacement(view.round.practice) then cars.freeze(cars.frozen(), true) end
+    end
+    return function()
+      if view.trafficCount and not traffic.running() then
+        game.run("cnr_trafficStart", onTrafficStart, scope, jsonEncode({ count = view.trafficCount }))
+      end
+      if view.lightning then sky.setLightningPositions(view.lightning) end
+      if (view.role == "bystander" and not view.recovered) or spectate.bystanderParking() then
+        game.run("cnr_parkBystanderCars", onParkBystanderCars, scope,
+          jsonEncode({ on = view.role == "bystander" and not view.recovered }))
+      end
+    end
+  end, function()
+    game.lifecycle("serverRestart")
+    protectedCleanup(conditions.reset)
+  end, function(scope)
+    if game.quarantined() then net.requestState() else game.call("scopeChanged", scope) end
+  end)
+end
+
+function M.onUpdate(dtReal, dtSim)
+  net.update(dtReal)
+  protectedCleanup(cars.recoveryStep, dtReal)
+  if game.attached() and not game.quarantined() then game.run("vehicleReports", cars.vehicleReportStep) end
+  protectedCleanup(traffic.recoveryStep, dtReal)
+  protectedCleanup(locks.recoveryStep, dtReal)
+  protectedCleanup(spectate.recoveryStep, dtReal or 0)
+  if game.quarantined() then protectedCleanup(spectate.hitchStep, dtSim or dtReal or 0) end
 end
 
 function M.onClientEndMission()
-  local _, _, failure = game.call("missionEnd")
+  local _, _, failure = game.lifecycle("missionEnd")
   protectedCleanup(conditions.drop)
   if failure == "error" then
-    game.call("leaveAfterFailure")
+    game.lifecycle("leaveAfterFailure")
     protectedCleanup(conditions.clearLightning)
   end
   protectedCleanup(streetLights.clear)
@@ -246,30 +337,48 @@ function M.onClientEndMission()
 end
 
 function M.onBeamMPServerLeave()
-  local _, _, failure = game.call("serverLeave")
-  if failure == "error" then game.call("leaveAfterFailure") end
+  net.leave()
+  roundRole, recoveryAttempt = nil, nil
+  local _, _, failure = game.lifecycle("serverLeave")
+  if failure == "error" then game.lifecycle("leaveAfterFailure") end
   resets.leave()
   protectedCleanup(conditions.reset)
 end
 
-function M.onVehicleSpawned(id)
+local function runEngine(operation, fn, ...)
+  if game.attached() then return game.run(operation, fn, nil, ...) end
+  return protectedCleanup(fn, ...)
+end
+
+local function vehicleSpawned(id)
   cars.vehicleSpawned(id)
   spectate.vehicleSpawned(id)
 end
 
-function M.onBeforeVehicleReplaced(id)
+function M.onVehicleSpawned(id)
+  return runEngine("vehicleSpawned", vehicleSpawned, id)
+end
+
+local function vehicleReplaced(id)
   spectate.forgetVehicle(id)
   cars.vehicleReplaced(id)
   locks.forget(id)
   world.vehicleGone(id)
 end
 
-function M.onVehicleDestroyed(id)
+function M.onBeforeVehicleReplaced(id)
+  runEngine("vehicleReplaced", vehicleReplaced, id)
+end
+
+local function beginVehicleDestroyed(id)
   local managerDeleted, stale = cars.forget(id)
   if stale then return end
   local placement = id == cars.roundCar() and cars.roundPlacement()
   spectate.forgetVehicle(id)
-  if not managerDeleted then game.call("vehicleDestroyed", id) end
+  return { managerDeleted = managerDeleted, placement = placement }
+end
+
+local function finishVehicleDestroyed(id, placement)
   if id == cars.roundCar() then
     if cars.roundPlacement() ~= placement then return end
     cars.retire(id)
@@ -278,20 +387,46 @@ function M.onVehicleDestroyed(id)
   world.vehicleGone(id)
 end
 
-function M.onVehicleResetted(id)
-  cars.nativeReset(id)
+function M.onVehicleDestroyed(id)
+  local ok, destruction = runEngine("vehicleDestroyed", beginVehicleDestroyed, id)
+  if not ok or not destruction then return end
+  if not destruction.managerDeleted then
+    local called, err = pcall(game.call, "vehicleDestroyed", id)
+    if not called then
+      protectedCleanup(finishVehicleDestroyed, id, destruction.placement)
+      error(err, 0)
+    end
+  end
+  runEngine("vehicleDestroyed", finishVehicleDestroyed, id, destruction.placement)
 end
 
-function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
+function M.onVehicleResetted(id)
+  runEngine("nativeReset", cars.nativeReset, id)
+end
+
+function M.onSetClusterPosRelRot(id)
+  runEngine("clusterMoved", cars.clusterMoved, id)
+end
+
+local function vehicleCycleSwitch(dir, player, vehId)
   if (player or 0) ~= 0 then return end
   local spectatingOK, spectating = game.call("spectating")
   if not spectatingOK or spectating ~= true then return end
-  local ok, ids = game.call("watchable")
+  local cmds = rawget(_G, "commands")
+  if spectate.keepPersonal() and spectate.personalCar() then
+    if cmds and cmds.setFreeCamera then cmds.setFreeCamera() end
+    return
+  end
+  local ok, ids, reason = game.call("watchable")
+  if reason == "error" then return end
   local id = spectate.cycleTarget(ok and ids or {}, spectate.watched(), vehId, dir)
   local target = id and getObjectByID(id)
   if target and be and be.enterVehicle then be:enterVehicle(0, target) end
-  local cmds = rawget(_G, "commands")
   if cmds and cmds.isFreeCamera and cmds.isFreeCamera() and cmds.setGameCamera then cmds.setGameCamera() end
+end
+
+function M.onVehicleCycleSwitchPerformedByUser(dir, player, vehId)
+  runEngine("vehicleCycleSwitch", vehicleCycleSwitch, dir, player, vehId)
 end
 
 function M.onGameStateUpdate()
@@ -347,10 +482,11 @@ function M.requestReset(kind)
 end
 
 function M.vehicleModes(data, id, placement)
-  cars.vehicleModes(data, id, placement)
+  runEngine("vehicleModes", cars.vehicleModes, data, id, placement)
 end
 
 function M.onExtensionUnloaded()
+  protectedCleanup(net.stop)
   if not startupRefused then unloadGame() end
   if sky.busy() then pendingSkyMission = scenetree and scenetree.MissionGroup end
   for _, name in ipairs(world.pending()) do

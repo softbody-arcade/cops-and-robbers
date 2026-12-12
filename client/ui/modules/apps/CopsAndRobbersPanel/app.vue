@@ -18,6 +18,7 @@
             v-model:pick="runnerPick"
             tab-heading="Round"
             :state="state"
+            :scope="scope"
             :map-label="mapLabel"
             @command="command"
             @fold="folded = true"
@@ -26,6 +27,7 @@
             v-model:choice="carChoice"
             tab-heading="Car"
             :state="state"
+            :scope="scope"
             :store="store"
             :filter="carFilter"
             @new-build="newBuild"
@@ -39,7 +41,7 @@
             @station="station"
             @refresh="refreshStations"
           />
-          <PanelSettings v-model:more-open="moreOpen" tab-heading="Settings" :state="state" :store="store" :list="list" @command="command" />
+          <PanelSettings v-model:more-open="moreOpen" tab-heading="Settings" :state="state" :scope="scope" :store="store" :list="list" @command="command" />
         </BngTabs>
         <div v-if="reply.text" class="p-reply" :class="reply.tone ? `p-reply-${reply.tone}` : null">
           <BngIcon :type="reply.tone === 'good' ? icons.checkmarkBold : reply.tone === 'warn' ? icons.caution : icons.info" />
@@ -51,6 +53,7 @@
 </template>
 
 <script setup>
+import { viewScope } from "../../copsAndRobbers/hud.js"
 import { ref, computed, watch, onMounted, onUnmounted, onErrorCaptured } from "vue"
 import { useBridge } from "@/bridge"
 import { useEvents } from "@/services/events"
@@ -83,6 +86,7 @@ const carChoice = ref(null)
 const moreOpen = ref(false)
 const stations = ref(null)
 const reply = ref({ text: "", tone: "" })
+const scope = ref()
 let openTimer = null
 let listRequested = false
 
@@ -103,7 +107,8 @@ const mapLabel = computed(() => {
 
 const { armed, confirm } = useConfirm()
 
-function send(msg) {
+function send(msg, origin = scope.value) {
+  if (origin && !["open", "close", "snapshot"].includes(msg.action)) msg = { ...msg, _cnr: origin }
   api.engineLua(`if copsAndRobbers then copsAndRobbers.panel(${api.serializeToLua(msg)}) end`)
 }
 
@@ -111,7 +116,7 @@ function clearReply() {
   reply.value = { text: "", tone: "" }
 }
 
-const store = useSettings(state, send, clearReply, list)
+const store = useSettings(state, send, clearReply, list, () => scope.value)
 
 const carFilter = computed(() => {
   if (can.value.build !== true || store.valueOf("carMode") !== "evolving") return null
@@ -126,23 +131,23 @@ watch([() => state.value.map, () => state.value.stationCount], () => {
   stations.value = null
 })
 
-function command(text) {
+function command(text, origin = scope.value) {
   clearReply()
-  send({ action: "command", text })
+  send({ action: "command", text }, origin)
 }
 
 function cancelChase() {
-  confirm("cancel", true, () => command("stop"))
+  confirm("cancel", true, scope.value, origin => command("stop", origin))
 }
 
-function newBuild(choice) {
+function newBuild(choice, origin = scope.value) {
   clearReply()
-  api.engineLua(`if copsAndRobbers then copsAndRobbers.newBuild(${api.serializeToLua(choice)}) end`)
+  api.engineLua(`if copsAndRobbers then copsAndRobbers.newBuild(${api.serializeToLua(origin ? { ...choice, _cnr: origin } : choice)}) end`)
 }
 
-function resetBuild() {
+function resetBuild(origin = scope.value) {
   clearReply()
-  send({ action: "build", op: "reset" })
+  send({ action: "build", op: "reset" }, origin)
 }
 
 function refreshStations() {
@@ -208,7 +213,14 @@ events.on("ArcadeSettingsList", data => {
 })
 
 events.on("CnRPanel", data => {
-  state.value = data && typeof data === "object" && data.phase ? data : {}
+  if (data && typeof data === "object" && data.phase) {
+    scope.value = viewScope(data)
+    const { _cnr, ...view } = data
+    state.value = view
+  } else {
+    scope.value = undefined
+    state.value = {}
+  }
   if (!state.value.phase) {
     list.value = null
     listRequested = false

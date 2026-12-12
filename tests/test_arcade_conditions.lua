@@ -67,9 +67,7 @@ test("tick uses the focus, then the last origin, then the start, then the origin
   end)
 end)
 
-local request = '{"seed":7,"id":3}'
-local savedUtil = Util
-Util = { JsonDecode = decodeJson }
+local request = { seed = 7, id = 3 }
 
 test("the clock reply needs each check", function()
   local f, c = fixture()
@@ -86,11 +84,11 @@ test("the clock reply needs each check", function()
   rejected(3, request, "roster")
   c:startLightning(s, 1)
   rejected(2, request, "audience")
-  rejected(1, '{"seed":8,"id":3}', "seed")
-  rejected(1, '{"seed":7,"id":1e999}', "finite id")
-  rejected(1, '{"seed":7,"id":"3"}', "numeric id")
-  rejected(1, "{", "invalid packet")
-  rejected(1, "5", "non-table packet")
+  rejected(1, { seed = 8, id = 3 }, "seed")
+  rejected(1, { seed = 7, id = math.huge }, "finite id")
+  rejected(1, { seed = 7, id = "3" }, "numeric id")
+  rejected(1, nil, "invalid packet")
+  rejected(1, 5, "non-table packet")
   c:onClockRequest(1, request)
   assertEq(#f.sent, 1)
   local reply = f.sent[1]
@@ -111,7 +109,6 @@ test("finish drops the round so a late request gets no reply", function()
   assertEq(#f.sent, 1)
 end)
 
-Util = savedUtil
 
 local function rerollSequence(choices)
   local _, c = fixture()

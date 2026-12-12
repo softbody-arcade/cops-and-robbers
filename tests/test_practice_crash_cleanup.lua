@@ -5,6 +5,16 @@ local function panel(server, pid, msg)
   server.call("cnr_panel", pid, encode(msg))
 end
 
+local function practiceSuite(ge)
+  ge.require = function(name)
+    if name == "arcadePlaytest/suites/cnr_lib" then
+      return assert(loadfile("probes/playtest/suites/cnr_lib.lua", "t", ge))()
+    end
+    return require(name)
+  end
+  return assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
+end
+
 local function issuer(server)
   local ge = setmetatable({}, {__index=_G})
   ge._G = ge
@@ -12,7 +22,7 @@ local function issuer(server)
   ge.MPConfig = {getNickname=function() return "Reinder" end}
   ge.be = {queueJS=function() end}
   ge.jsonEncode = function(value) return string.format("%q", value) end
-  local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
+  local suite = practiceSuite(ge)
   local steps = suite({on=function(_, step) return step end})
   local prepare
   for _, step in ipairs(steps) do
@@ -182,11 +192,11 @@ local function driveCrashFixture(stalled)
     sent = sent + 1
     if gameId == 7 then server.vidPositions["1-1"] = {pos={50,0,0}, vel=decodeJson(data).vel} end
   end
-  local ge = setmetatable({positionGE={sendVehiclePosRot=transmit}, jsonDecode=decodeJson}, {__index=_G})
+  local ge = setmetatable({arcade=false, positionGE={sendVehiclePosRot=transmit}, jsonDecode=decodeJson}, {__index=_G})
   ge._G = ge
   ge.MPGameNetwork = {launcherConnected=function() return true end}
   ge.MPVehicleGE = {isOwn=function(id) return id == 7 end, getServerVehicleID=function() return "1-1" end}
-  local suite = assert(loadfile("probes/playtest/suites/cnr_178_practice_crash.lua", "t", ge))()
+  local suite = practiceSuite(ge)
   local captured, release, physicalSpeed, smoothedSpeed = nil, nil, 0, 0
   local pendingSample, outgoing = false, nil
   local elapsed = 0
@@ -355,7 +365,7 @@ test("the crash suite's delayed GO cannot release a replacement normal round", f
   local server = serverBoot.boot()
   local start, stop = issuer(server)
   start()
-  local suite = dofile("probes/playtest/suites/cnr_178_practice_crash.lua")
+  local suite = practiceSuite(setmetatable({arcade=false}, {__index=_G}))
   local captured
   local ctx = {role="issuer", t=1, note=function() end, state={practiceRequest="extra-client", movingSince=0, lastPacketAt=1, packetSpeed=22,
     cop={getRefNodeId=function() return 0 end, applyClusterVelocityScaleAdd=function() end,

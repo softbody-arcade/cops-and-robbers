@@ -13,7 +13,7 @@ camel_boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 allowed_names = re.compile(
     r"\b(?:cnr_(?:sky|lightningPositions|lightningClock|precipitation|rain_sound|"
     r"trafficStart|roundCars|trafficCars|spectate|parkBystanderCars|hiding|lightning_flash|lightning|locked|resetKey|parts|lightbar)|cnrLightningBoltRod|cnrOrig|cnrLightSync|"
-    r"cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
+    r"cnr_(?:clientFault|restorePersonal(?:Ready)?|myVehicle|vehicleRegistration|vehicleReport)|cnr_session(?:Hello|Challenge|Offer|Ack|Restart|Resync|Snapshot|Changed)|cnr_mode|_cnr|cnrAutoPlaced|[Cc]opsAndRobbers(?:Hud|Announcements|HowToPlay|Panel|Leaderboard)|"
     r"settings/cnr_(?:app_placements|help_seen)\.json)\b|^settings/cnr_settings\.json$|^/settings/cnr_vehicle_modes\.json$"
 )
 allowed_lock_notices = {
@@ -103,6 +103,12 @@ with TemporaryDirectory() as directory:
         ("sky.lua", 'log("cnr_lightning_bolt_2_1", "cnr_thunder_1")', True, "generated object name literals"),
         ("spectate.lua", 'log("W", "cnr_spectate", "parked car")', True, "spectate log tag"),
         ("arcade.lua", 'registerEvent("cnr_parkBystanderCars", handler)', True, "bystander parking event"),
+        ("net.lua", 'sendScoped("cnr_clientFault", payload, scope, current)', True, "client fault event"),
+        ("arcade.lua", 'net.on("cnr_restorePersonalReady", handler)', True, "personal restore receipt"),
+        ("arcade.lua", 'registerEvent("cnr_vehicleRegistration", handler)', True, "vehicle registration"),
+        ("cars.lua", 'net.send("cnr_myVehicle", payload, scope)', True, "vehicle replacement"),
+        ("net.lua", 'sendScoped("cnr_vehicleReport", payload, scope, current)', True, "scoped vehicle report"),
+        ("net.lua", 'sendScoped("cnr_clientFaultExtra", payload, scope, current)', False, "unlisted fault event"),
         ("spectate.lua", 'log("W", "cnr_spectateExtra", "parked car")', False, "unlisted spectate log tag"),
         ("locks.lua", 'local groups = { "cnr_locked", "cnr_resetKey", "cnr_parts", "cnr_lightbar" }', True, "lock groups"),
         ("locks.lua", 'local patch = "if cnrOrig then cnrOrig = nil end"', True, "recovery patch global"),

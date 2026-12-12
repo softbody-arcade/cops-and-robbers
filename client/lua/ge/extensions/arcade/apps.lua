@@ -1,5 +1,6 @@
 local placement = require("arcade/placement")
 local clock = require("arcade/clock")
+local net = require("arcade/net")
 
 local M = {}
 
@@ -236,6 +237,11 @@ end
 
 function M.clearRoute()
   if core_groundMarkers and pcall(core_groundMarkers.setPath, nil) then routeDrawn = false end
+end
+
+function M.recoverRound(scope, _, hud)
+  M.clearRoute()
+  if hud then net.view(hud, {}, net.scope() or scope) end
 end
 
 function M.pending()

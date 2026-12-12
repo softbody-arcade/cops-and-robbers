@@ -1392,6 +1392,7 @@ end)
 test("starting a build reads the chosen config and sends its parts", function()
   local env = bootClient({ configs = CONFIGS, origins = ORIGINS,
     files = { ["/vehicles/pickup/base.pc"] = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = { gear1 = 3.1 } } } })
+  env.fire("cnr_panelState", { phase = "idle" })
   env.M.newBuild({ config = "vehicles/pickup/base.pc" })
   local msg = env.lastSent("cnr_panel")
   assertEq(msg.action, "build"); assertEq(msg.op, "new"); assertEq(msg.model, "pickup")
@@ -1594,6 +1595,7 @@ test("a random new build skips cars that can't start a build", function()
     ["/vehicles/pickup/old.pc"] = { format = 4, partsTree = {} },
     ["/vehicles/pickup/base.pc"] = { format = 2, model = "pickup", parts = { pickup_engine = "v8" }, vars = {} },
   } })
+  env.fire("cnr_panelState", { phase = "idle" })
   for _ = 1, 5 do
     env.sent = {}
     env.M.newBuild({ random = true })
@@ -1886,6 +1888,7 @@ end)
 
 test("Apply from the HUD sends the apply action", function()
   local env = bootClient()
+  env.fire("cnr_roundSetup", copy(EVOLVING_RUNNER))
   arcade.ui({ action = "apply" })
   assertEq(env.lastSent("cnr_panel").action, "apply")
 end)
@@ -2964,11 +2967,10 @@ test("world reset turns off a cop's light bar when round cleanup fails", functio
   env.tick(3)
   assert(count(env.veh, SIREN1) > 0)
   env.manager.traffic.stop = function() error("interrupted cleanup", 0) end
-  local ok, err = pcall(env.fire, "cnr_roundEnd", { reason = "cancelled" })
-  assertEq(ok, false)
-  assertEq(err, "interrupted cleanup")
   local before = count(env.veh, SIREN0)
-  env.manager.world.reset()
+  env.fire("cnr_roundEnd", { reason = "cancelled" })
+  assertEq(count(env.veh, SIREN0), before + 1)
+  assertEq(env.lastSent("cnr_clientFault").operation, "cnr_roundEnd")
   env.manager.world.reset()
   assertEq(count(env.veh, SIREN0), before + 1)
 end)
@@ -4750,14 +4752,15 @@ end)
 local WATCH_SPAWN = "You can't spawn a car while watching the AI"
 local WATCH_REMOVE = "You can't remove a car while watching the AI"
 
-test("a failed watched AI setup restores the spawn lock", function()
+test("a failed watched AI setup releases the spawn lock", function()
   withCamera(function()
     local env = bootClient()
     spectate(env)
     package.loaded["copsAndRobbers/ai"].setup = function() error("failed to place AI") end
-    assertEq(pcall(env.fire, "cnr_setupAI", aiOnlySetup()), false)
-    assertEq(core_vehicles.spawnNewVehicle("etk800", {}), nil)
-    assertEq(#env.spawned, 0)
+    env.fire("cnr_setupAI", aiOnlySetup())
+    assertEq(env.lastSent("cnr_clientFault").operation, "cnr_setupAI")
+    assert(core_vehicles.spawnNewVehicle("etk800", {}))
+    assertEq(#env.spawned, 1)
   end)
 end)
 

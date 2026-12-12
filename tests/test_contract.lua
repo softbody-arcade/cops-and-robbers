@@ -63,11 +63,11 @@ local function raceTest(name, check)
 end
 
 local function command(cycle, text)
-  cycle:onPanel(1, serverBoot.encode({ action = "command", text = text }))
+  cycle:onPanel(1, { action = "command", text = text })
 end
 
 local function lap(cycle, pid)
-  cycle:onClientEvent("race_lap", pid, "{}")
+  cycle:onClientEvent("race_lap", pid, {})
 end
 
 local function finishRace(cycle)
@@ -201,7 +201,7 @@ raceTest("its client event reaches clientEvent", function(env, cycle)
 end)
 
 raceTest("its prefix-free command reaches panelAction, and an unknown one doesn't", function(env, cycle)
-  cycle:onPanel(1, '{"action":"open"}')
+  cycle:onPanel(1, { action = "open" })
   command(cycle, "race again")
   assertEq(cycle:state(), "lobby")
   assertEq(decodeJson(env.lastSent("cnr_panelReply").data).text, "Not available from the panel")
@@ -212,7 +212,7 @@ raceTest("its prefix-free command reaches panelAction, and an unknown one doesn'
 end)
 
 raceTest("a game without board hooks ignores board requests", function(env, _, ctx)
-  ctx.leaderboard:onBoard(1, '{"action":"open"}')
+  ctx.leaderboard:onBoard(1, { action = "open" })
   ctx.leaderboard:push()
   assertEq(#env.sent, 0)
   assertEq(#env.logs, 0)

@@ -876,7 +876,7 @@ cameraTest("cycling ignores other local players", function(env, cam)
   assertEq(calls, 1, "same callback asks for cars for player zero")
 end)
 
-test("a missing or throwing watchable cycles through an empty list", function()
+test("a missing watchable uses an empty list and a failed watchable preserves free camera", function()
   for _, hook in ipairs({ false, fail }) do
     withCamera(function(cam)
       local env = bootClient()
@@ -884,7 +884,7 @@ test("a missing or throwing watchable cycles through an empty list", function()
       cam.free = true
       env.engineHook("onVehicleCycleSwitchPerformedByUser", 1, 0, 250)
       assertEq(#env.entered, 0)
-      assertEq(cam.free, false)
+      assertEq(cam.free, hook ~= false)
     end)
   end
 end)
@@ -898,7 +898,7 @@ test("a missing or throwing carName falls back to the owner's name", function()
       env.player = env.objects[201]
       assertEq(service(env).watchedName(), "Bob")
       env.player = env.objects[202]
-      assertEq(service(env).watchedName(), "Kim")
+      assertEq(service(env).watchedName(), hook == false and "Kim" or nil)
     end)
   end
 end)

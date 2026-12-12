@@ -215,3 +215,14 @@ for (const [milliseconds, restoresDraft] of [[1499, true], [1501, false]]) {
     ])
   })
 }
+
+test("HUD sends the scope rendered with the control and leaves local settings local", async t => {
+  const { messages, send, click } = await mount(t)
+  const scope = { protocol: 1, authority: "host", session: 8, phaseRev: 4, attachment: "attached" }
+  await send({ ...lobby, _cnr: scope })
+  scope.phaseRev = 5
+  click("Sit out")
+  click("Hide")
+  assert.equal(messages.at(-2), 'if arcade then arcade.ui({action="sitOut",on=true,_cnr={protocol=1,authority="host",session=8,phaseRev=4,attachment="attached"}}) end')
+  assert.equal(messages.at(-1), 'if arcade then arcade.ui({action="setting",key="hudHidden",value=true}) end')
+})

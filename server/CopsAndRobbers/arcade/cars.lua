@@ -1,5 +1,7 @@
 local vec = require("arcade.vec")
+local tables = require("arcade.tables")
 local cars = {}
+local PARKED_LIMIT = 128
 
 function cars.new(roster, messages, traffic)
   local c = {}
@@ -7,6 +9,9 @@ function cars.new(roster, messages, traffic)
   local publishing = false
   local nextInstance = 0
   local lastSignature
+  local roundOwned, recovering, prior = {}, {}, {}
+  local nextCleanupId = 0
+  local parked, permits = {}, {}
 
   local function entryFor(pid)
     if not entries[pid] then entries[pid] = {} end
@@ -16,6 +21,278 @@ function cars.new(roster, messages, traffic)
   function c:vehicles(owner)
     local vehicles = MP.GetPlayerVehicles(owner)
     return type(vehicles) == "table" and vehicles or {}
+  end
+
+  local function vehicleKey(pid, vid) return string.format("%d-%d", pid, vid) end
+
+  function c:registerCleanup(pid, vid)
+    local key = vehicleKey(pid, vid)
+    nextCleanupId = nextCleanupId + 1
+    local record = { id = nextCleanupId, pid = pid, vid = vid, key = key }
+    roundOwned[key], recovering[key] = record, nil
+    return record
+  end
+
+  function c:cleanupRegistration(pid, vid) return roundOwned[vehicleKey(pid, vid)] end
+
+  function c:retireCleanup(record)
+    if not record then return end
+    local key = record.key
+    if roundOwned[key] == record then roundOwned[key] = nil end
+    if recovering[key] == record then recovering[key] = nil end
+  end
+
+  function c:reportRegistration(pid, vid)
+    local record = self:cleanupRegistration(pid, vid)
+    return record and record.report and record
+  end
+
+  function c:registerVehicleReport(record, slot, controller, operation)
+    if not record then return end
+    record.report = { vid = record.vid, instance = record.id, slot = slot, controller = controller, operation = operation }
+    return record
+  end
+
+  function c:vehicleRegistrations(pid)
+    local vehicles = {}
+    for _, record in pairs(roundOwned) do
+      if record.pid == pid and record.report then vehicles[#vehicles + 1] = record.report end
+    end
+    table.sort(vehicles, function(a, b) return a.vid < b.vid end)
+    return { vehicles = vehicles }
+  end
+
+  function c:publishVehicleRegistrations(pid)
+    return messages.send(pid, "cnr_vehicleRegistration", self:vehicleRegistrations(pid))
+  end
+
+  function c:forgetRecoveryVehicle(pid, vid)
+    local key = vehicleKey(pid, vid)
+    recovering[key], prior[key] = nil, nil
+  end
+
+  local function parkVehicle(records, vid)
+    local record = records.live[vid]
+    if not record then return end
+    records.live[vid] = nil
+    local saved = records.vehicles[vid] or {}
+    saved[#saved + 1] = record
+    records.vehicles[vid] = saved
+  end
+
+  local function liveParkingRecord(pid, vid)
+    for _, records in pairs(parked[pid] or {}) do
+      if records.live[vid] then return records, records.live[vid] end
+    end
+  end
+
+  function c:vehicleGone(pid, vid)
+    local records, parkedVehicle = liveParkingRecord(pid, vid)
+    if parkedVehicle then
+      if parkedVehicle.present then
+        parkVehicle(records, vid)
+      else
+        records.live[vid] = nil
+        records.count = records.count - 1
+      end
+    end
+    for _, history in pairs(parked[pid] or {}) do
+      for _, claimed in pairs(history.claims) do
+        if claimed.restoredVid == vid then claimed.restoredVid = nil end
+      end
+    end
+    self:forgetRecoveryVehicle(pid, vid)
+    roundOwned[vehicleKey(pid, vid)] = nil
+  end
+
+  function c:ownerGone(pid)
+    parked[pid], permits[pid] = nil, nil
+    for key, record in pairs(roundOwned) do
+      if record.pid == pid then roundOwned[key] = nil end
+    end
+    for key, record in pairs(recovering) do
+      if record.pid == pid then recovering[key] = nil end
+    end
+    for key, owner in pairs(prior) do
+      if owner == pid then prior[key] = nil end
+    end
+  end
+
+  function c:registerReported(pid, vid, replace)
+    local key = vehicleKey(pid, vid)
+    if prior[key] then return end
+    if replace or not roundOwned[key] then return self:registerCleanup(pid, vid) end
+    return roundOwned[key]
+  end
+
+  local function personalConfig(data)
+    local config = data and data.vcf
+    if type(data and data.jbm) == "string" and type(config) == "table"
+      and (type(config.parts) == "table" or type(config.partConfigFilename) == "string") then
+      return config
+    end
+  end
+
+  local function recordPersonal(records, vid, data, present)
+    local config = personalConfig(data)
+    if not config then return true end
+    if records.count >= records.limit then return false end
+    records.live[vid] = { vid = vid, model = data.jbm, config = config, present = present }
+    records.count = records.count + 1
+    return true
+  end
+
+  function c:rememberParked(pid, session, decode)
+    parked[pid] = parked[pid] or {}
+    local history = parked[pid]
+    if history[session] then return end
+    for oldSession, records in pairs(history) do
+      if not records.recovering then history[oldSession] = nil end
+    end
+    local vehicles = self:vehicles(pid)
+    local ownedCount = 0
+    for _ in pairs(vehicles) do ownedCount = ownedCount + 1 end
+    local records = { vehicles = {}, live = {}, claims = {}, count = 0, limit = math.max(PARKED_LIMIT, ownedCount) }
+    for vid, raw in pairs(vehicles) do
+      if not self:cleanupRegistration(pid, vid) and not liveParkingRecord(pid, vid) then
+        recordPersonal(records, vid, decode(raw), true)
+      end
+    end
+    history[session] = records
+  end
+
+  function c:recordBystanderVehicle(pid, session, vid, kind, data)
+    local records = parked[pid] and parked[pid][session]
+    if not records or self:cleanupRegistration(pid, vid) then return true end
+    local oldRecords, previous = liveParkingRecord(pid, vid)
+    local present = self:vehicles(pid)[vid] ~= nil
+    if kind == "edit" then
+      if not present then return true end
+      if previous then
+        local config = personalConfig(data)
+        if config then previous.model, previous.config, previous.present = data.jbm, config, true end
+        return true
+      end
+      recordPersonal(records, vid, data, true)
+      return true
+    end
+    if previous then
+      if present then return false end
+      if previous.present then
+        parkVehicle(oldRecords, vid)
+      else
+        oldRecords.live[vid] = nil
+        oldRecords.count = oldRecords.count - 1
+      end
+    end
+    -- Admission records a candidate. Only committed inventory establishes
+    -- that the car was owned before a deletion can archive it.
+    return recordPersonal(records, vid, data, false)
+  end
+
+  function c:recoverParked(pid, session)
+    local records = parked[pid] and parked[pid][session]
+    if records and records.count > 0 then records.recovering = true end
+  end
+
+  local function matchesPersonal(record, data)
+    if type(data) ~= "table" or data.jbm ~= record.model or type(data.vcf) ~= "table" then return false end
+    local saved, incoming = record.config, data.vcf
+    if type(saved.parts) == "table" then
+      return tables.deepEqual(saved.parts, incoming.parts) and tables.deepEqual(saved.vars, incoming.vars)
+    end
+    return saved.partConfigFilename == incoming.partConfigFilename
+  end
+
+  local function completeRestore(records, record)
+    if record.complete then return end
+    record.complete = true
+    if not next(records.live) then
+      for _, saved in pairs(records.vehicles) do
+        for _, lifetime in ipairs(saved) do
+          if not lifetime.complete then return end
+        end
+      end
+      records.recovering = nil
+    end
+  end
+
+  function c:requestPersonalRestore(pid, parkedSession, slot, vid, restoredVid, scope, decode)
+    if type(vid) ~= "number" or vid < 0 or vid % 1 ~= 0 then return end
+    if type(slot) ~= "number" or slot < 1 or slot % 1 ~= 0 then return end
+    local records = parked[pid] and parked[pid][parkedSession]
+    if not records or slot > records.limit then return end
+    local live = self:vehicles(pid)
+    if records.live[vid] and records.live[vid].present and not live[vid] then parkVehicle(records, vid) end
+    local claimed = records.claims[slot]
+    if claimed and claimed.vid ~= vid then return end
+    if claimed then
+      if restoredVid ~= nil then
+        if claimed.restoredVid == restoredVid and matchesPersonal(claimed, decode(live[restoredVid])) then
+          completeRestore(records, claimed)
+          return true
+        end
+        return
+      end
+      -- The native callback may approve a spawn before the inventory shows it.
+      if claimed.complete or claimed.restoredVid then return end
+    elseif restoredVid ~= nil then
+      return
+    end
+
+    for _, record in ipairs(records.vehicles[vid] or {}) do
+      if record == claimed or (not claimed and not record.slot) then
+        records.recovering = true
+        permits[pid] = { records = records, vid = vid, slot = slot, session = scope.session, attachment = scope.attachment }
+        return true
+      end
+    end
+  end
+
+  function c:admitPersonalRestore(pid, vid, data, session, attachment)
+    local permit = permits[pid]
+    if not permit or permit.session ~= session or permit.attachment ~= attachment then return false end
+    local records, slot = permit.records, permit.slot
+    local claimed = records.claims[slot]
+    if self:vehicles(pid)[vid] then return false end
+    for _, record in ipairs(records.vehicles[permit.vid] or {}) do
+      if (record == claimed or (not claimed and not record.slot)) and not record.complete and matchesPersonal(record, data) then
+        record.restoredVid, record.slot = vid, slot
+        permits[pid], records.claims[slot] = nil, record
+        self:forgetRecoveryVehicle(pid, vid)
+        return true
+      end
+    end
+    return false
+  end
+
+  function c:captureParticipant(pid)
+    for key, record in pairs(roundOwned) do
+      if record.pid == pid then
+        recovering[key], roundOwned[key] = record, nil
+      end
+    end
+  end
+
+  function c:captureRecovery()
+    for key, record in pairs(roundOwned) do recovering[key] = record end
+    roundOwned = {}
+  end
+
+  function c:releaseRecovery(guard, pid)
+    for key, record in pairs(recovering) do
+      if not pid or pid == record.pid then
+        local function release()
+          local vehicles = MP.GetPlayerVehicles(record.pid)
+          if type(vehicles) ~= "table" then error("vehicle ownership unavailable", 0) end
+          if vehicles[record.vid] then
+            local ok, err = MP.RemoveVehicle(record.pid, record.vid)
+            if ok == false then error(err or "vehicle removal refused", 0) end
+          end
+        end
+        if guard("vehicle " .. key, release) then self:retireCleanup(record) end
+      end
+    end
   end
 
   function c:rawPosition(owner, vid)
@@ -79,7 +356,14 @@ function cars.new(roster, messages, traffic)
     local entry = entryFor(pid)
     if entry.confirmed or entry.preRound then return end
     entry.preRound = {}
-    for vid in pairs(self:vehicles(pid)) do entry.preRound[vid] = true end
+    for vid in pairs(self:vehicles(pid)) do
+      entry.preRound[vid] = true
+      prior[vehicleKey(pid, vid)] = pid
+    end
+  end
+
+  function c:wasPreRound(pid, vid)
+    return prior[vehicleKey(pid, vid)] ~= nil
   end
 
   function c:isPreRound(pid, vid)
@@ -92,11 +376,12 @@ function cars.new(roster, messages, traffic)
     if preRound then preRound[vid] = nil end
   end
 
-  function c:setup(pid, payload)
+  function c:setup(pid, payload, deliver)
     local entry = entryFor(pid)
     entry.participant = true
-    local delivered, reason = messages.send(pid, "cnr_roundSetup", payload)
+    local delivered, reason = (deliver or messages.send)(pid, "cnr_roundSetup", payload)
     if delivered ~= false then
+      entry.rebuild = nil
       entry.permitted = true
       entry.placementPending = true
       self:rememberPreRound(pid)
@@ -104,14 +389,10 @@ function cars.new(roster, messages, traffic)
     return delivered, reason
   end
 
-  function c:requestPick(pid, payload)
-    return messages.send(pid, "cnr_pickVehicle", payload)
-  end
-
-  function c:rebuild(targets, payload, id)
+  function c:rebuild(targets, payload, id, deliver)
     local delivery = {}
     for _, pid in ipairs(targets) do
-      delivery[pid] = messages.send(pid, "cnr_rebuild", payload) ~= false
+      delivery[pid] = (deliver or messages.send)(pid, "cnr_rebuild", payload) ~= false
       if delivery[pid] then entryFor(pid).rebuild = id end
     end
     return delivery
@@ -121,6 +402,11 @@ function cars.new(roster, messages, traffic)
     if id == nil or not entries[pid] or entries[pid].rebuild ~= id then return false end
     entries[pid].rebuild = nil
     return true
+  end
+
+  function c:matchesPlacement(pid, rebuild)
+    local entry = entries[pid]
+    return entry ~= nil and entry.rebuild == rebuild
   end
 
   function c:pendingRebuild(pid)
@@ -139,7 +425,7 @@ function cars.new(roster, messages, traffic)
     return self:confirmed(pid) and entries[pid].vid == nil
   end
 
-  function c:claim(pid, vid)
+  function c:claim(pid, vid, verified)
     local right
     if self:permitted(pid) then
       right = "permit"
@@ -148,16 +434,34 @@ function cars.new(roster, messages, traffic)
     else
       return nil
     end
+    local previous = self:confirmation(pid)
     local replaced = self:setActive(pid, vid)
+    if replaced and previous then previous.report = nil end
+    if verified then entries[pid].cleanup = self:registerCleanup(pid, vid) end
     entries[pid].permitted = nil
     entries[pid].placementPending = true
     if self:confirmed(pid) then self:publish() end
     return right, replaced
   end
 
-  function c:confirm(pid, vid)
+  function c:confirmation(pid)
+    local entry = entries[pid]
+    local record = entry and entry.vid and self:reportRegistration(pid, entry.vid)
+    if record and record == entry.cleanup then return record end
+  end
+
+  function c:confirm(pid, vid, controller, operation, replace)
+    local previous = self:confirmation(pid)
     local replaced = self:setActive(pid, vid)
     local entry = entries[pid]
+    local key = vehicleKey(pid, vid)
+    if entry.cleanup ~= roundOwned[key] or not entry.cleanup or entry.rebuild ~= nil or replace
+      or (previous and operation ~= previous.report.operation) then
+      if previous then previous.report = nil end
+      entry.cleanup = self:registerCleanup(pid, vid)
+    end
+    if not entry.cleanup.report then self:registerVehicleReport(entry.cleanup, nil, controller, operation) end
+    prior[key] = nil
     entry.confirmed = true
     entry.placementPending = nil
     entry.permitted = nil
@@ -173,8 +477,7 @@ function cars.new(roster, messages, traffic)
     publishing = on
   end
 
-  function c:publish(pid)
-    if not publishing then return end
+  function c:snapshot()
     local keys, instances = {}, {}
     for owner, entry in pairs(entries) do
       if entry.participant and entry.confirmed and entry.vid then
@@ -184,10 +487,16 @@ function cars.new(roster, messages, traffic)
       end
     end
     table.sort(keys)
-    local payload = { keys = keys, instances = next(instances) and instances }
+    return { keys = keys, instances = next(instances) and instances }
+  end
+
+  function c:publish(pid)
+    if not publishing then return end
+    local payload = self:snapshot()
     if pid then return messages.send(pid, "cnr_roundCars", payload) end
     local registrations = {}
-    for i, key in ipairs(keys) do
+    local instances = payload.instances or {}
+    for i, key in ipairs(payload.keys) do
       registrations[i] = instances[key] and key .. ":" .. instances[key] or key
     end
     local signature = table.concat(registrations, ",")
@@ -201,8 +510,13 @@ function cars.new(roster, messages, traffic)
     lastSignature = nil
   end
 
-  function c:clearRound()
+  function c:closeRound()
+    roundOwned, prior = {}, {}
+  end
+
+  function c:clearRound(keepOwnership)
     roster:clear("roundCarEntries")
+    if not keepOwnership then self:closeRound() end
   end
 
   return c

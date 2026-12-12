@@ -1,3 +1,5 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local westCoast = "west_coast_usa"
 local points = {
   {"apex_fuel_sunray", -211.0, -67.1, 121.3, "apex_fuel", "sunray_logistics_park"},
@@ -28,12 +30,8 @@ local function checkPlace(places, map, point)
   return actual
 end
 
-local function deliver(name, data)
-  TriggerClientEvent("cnr_" .. name, jsonEncode(data))
-end
-
 local function command(ctx, message)
-  ctx.send("cnr_panel", {action = "command", text = message})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = message})
 end
 
 local function sitOut(on)
@@ -187,7 +185,7 @@ return function(h)
       ctx.listen("cnr_panelReply", function(d)
         if d.id == "chase-names-settings" or d.id == "chase-names-restore" then s.settingsReply = d end
       end)
-      ctx.send("cnr_panel", {action = "open"})
+      cnr_lib.send(ctx, "cnr_panel", {action = "open"})
       s.panelOpen = true
     end)
   end
@@ -215,7 +213,7 @@ return function(h)
       saved[key] = s.panel.settings[key]
     end
     s.saved = saved
-    ctx.send("cnr_panel", {action = "settings", id = "chase-names-settings", values = values})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "chase-names-settings", values = values})
   end, function(ctx)
     local reply = ctx.state.settingsReply
     if reply then assert(reply.ok, reply.text); return true end
@@ -314,7 +312,7 @@ return function(h)
       s.fixtureReports = s.serverSightings
       local data = {pos = {x = point[2], y = point[3], z = point[4]}, chaseNamesFixture = true}
       if live then data.live, data.route = true, true end
-      deliver("lastSeen", data)
+      cnr_lib.deliverFixture("cnr_lastSeen", data)
     end
     local function startRead(s)
       local prefix = live and "Runner near " or "Runner seen near "
@@ -474,14 +472,14 @@ return function(h)
     local s = ctx.state
     sitOut(false)
     s.settingsReply = nil
-    ctx.send("cnr_panel", {action = "settings", id = "chase-names-restore", values = s.saved})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "chase-names-restore", values = s.saved})
   end, function(ctx)
     local s = ctx.state
     if s.sittingOut ~= false or not s.settingsReply then return end
     assert(s.settingsReply.ok, s.settingsReply.text)
     s.saved = nil
     if s.restoreAuto then command(ctx, "auto on"); s.restoreAuto = nil end
-    ctx.send("cnr_panel", {action = "close"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "close"})
     s.panelOpen = nil
     return true
   end)
@@ -522,9 +520,9 @@ return function(h)
     if s.callback then be:queueJS("(() => {" .. restoreWidth .. "})()") end
     if s.round then command(ctx, "stop") end
     if s.sittingOut == true then sitOut(false) end
-    if s.saved then ctx.send("cnr_panel", {action = "settings", id = "chase-names-restore", values = s.saved}) end
+    if s.saved then cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "chase-names-restore", values = s.saved}) end
     if s.restoreAuto then command(ctx, "auto on") end
-    if s.panelOpen then ctx.send("cnr_panel", {action = "close"}) end
+    if s.panelOpen then cnr_lib.send(ctx, "cnr_panel", {action = "close"}) end
   end
 
   return steps

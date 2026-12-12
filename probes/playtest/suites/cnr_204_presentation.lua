@@ -1,16 +1,18 @@
+local cnr_lib = require("arcadePlaytest/suites/cnr_lib")()
+
 local COUNTDOWN = 25
 local HELP_FILE = "settings/cnr_help_seen.json"
 local MIRROR = "covet_mirror_R"
 local lastToken = 0
 
 local function command(ctx, text)
-  ctx.send("cnr_panel", {action = "command", text = text})
+  cnr_lib.send(ctx, "cnr_panel", {action = "command", text = text})
 end
 
 local function requestPanel(ctx)
   local s = ctx.state
   if ctx.t < (s.nextPanelRequest or 0) then return end
-  ctx.send("cnr_panel", {action = "open"})
+  cnr_lib.send(ctx, "cnr_panel", {action = "open"})
   s.nextPanelRequest = ctx.t + 2
 end
 
@@ -187,7 +189,7 @@ return function(h)
         ctx.listen("cnr_panelState", function(data) s.panel = data end)
         ctx.listen("cnr_panelReply", function(data) if data.id then s.replies[data.id] = data end end)
         ctx.listen("cnr_boardState", function(data) s.board = data end)
-        ctx.send("cnr_panel", {action = "open"})
+        cnr_lib.send(ctx, "cnr_panel", {action = "open"})
       else
         ctx.store.set("presentation-runner", s.nick)
       end
@@ -272,7 +274,7 @@ return function(h)
     catchHoldSeconds = 3600, sirensAllowed = false,
   }
   local function save(ctx, id, values)
-    ctx.send("cnr_panel", {action = "settings", id = "204-" .. id, values = values})
+    cnr_lib.send(ctx, "cnr_panel", {action = "settings", id = "204-" .. id, values = values})
   end
   local function saved(ctx, id, values)
     local s = ctx.state
@@ -375,7 +377,7 @@ return function(h)
 
   step("you", "open seeded leaderboard", "Open the saved leaderboard in the host's layout.", function(ctx)
     openApp(ctx.state, "board")
-    ctx.send("cnr_board", {action = "open"})
+    cnr_lib.send(ctx, "cnr_board", {action = "open"})
   end)
   local roundRows = [[
     return all(".cnr-board .b-tab .b-cols-round").map(el => ({
@@ -441,7 +443,7 @@ return function(h)
   end)
   look("you", "Leaderboard round detail screenshot", "Compare the round summary and visible detail sections, spacing and hierarchy.")
   step("you", "filter selected round out", "Request the real Italy filter while the detail hides the filter controls.", function(ctx)
-    ctx.send("cnr_board", {action = "filter", map = "italy", mode = "all", traffic = "all"})
+    cnr_lib.send(ctx, "cnr_board", {action = "filter", map = "italy", mode = "all", traffic = "all"})
   end)
   dom("you", "Leaderboard filtered detail clears", "Verify the selected current-map round clears and the one Italy fixture row renders.", [[
     if (!first(".cnr-board .b-title") && first(".cnr-board .b-filters") &&
@@ -570,7 +572,7 @@ return function(h)
     if (!first(".cnr-panel .p-state")) return true
   ]])
   step("you", "resume panel subscription", "Keep server phase observations without rendering the panel.", function(ctx)
-    ctx.send("cnr_panel", {action = "open"})
+    cnr_lib.send(ctx, "cnr_panel", {action = "open"})
   end)
   for _, clientRole in ipairs({"you", "runner"}) do
     dom(clientRole, clientRole .. " runner countdown", "Read the server-timed countdown while it is active.", [[
@@ -747,8 +749,8 @@ return function(h)
     if s.sitOut ~= nil then arcade.ui({action = "sitOut", on = s.sitOut}) end
     if s.boardOriginal then
       local b = s.boardOriginal
-      ctx.send("cnr_board", {action = "close"})
-      ctx.send("cnr_board", {action = "filter", map = b.filter, mode = b.mode, traffic = b.traffic})
+      cnr_lib.send(ctx, "cnr_board", {action = "close"})
+      cnr_lib.send(ctx, "cnr_board", {action = "filter", map = b.filter, mode = b.mode, traffic = b.traffic})
     end
     for name in pairs(s.opened or {}) do arcade.apps.close(name) end
     for _, name in ipairs({"panel", "board", "howto"}) do
@@ -758,7 +760,7 @@ return function(h)
         arcade.apps.open(name)
       end
       if ctx.role == "you" and name ~= "howto" and s.opened then
-        ctx.send("cnr_" .. name, {action = arcade.apps.isOpen(name) and "open" or "close"})
+        cnr_lib.send(ctx, "cnr_" .. name, {action = arcade.apps.isOpen(name) and "open" or "close"})
       end
     end
     if s.helpOpen == false and arcade.apps.isOpen("howto") then

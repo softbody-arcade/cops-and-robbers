@@ -53,12 +53,17 @@ function M.new(services)
     services.messages.send(audience, "cnr_lightningPositions", {lightningSeed = s.lightningSeed, positions = positions})
   end
 
-  function c:onClockRequest(pid, data)
+  function c:snapshot(pid)
+    if currentSky and (currentAudience == -1 or currentAudience == pid) then
+      return { lightningSeed = currentSky.lightningSeed, positions = currentSky.lightningPositions }
+    end
+  end
+
+  function c:onClockRequest(pid, packet)
     local timer = currentSky and currentSky.lightningTimer
     if not timer or services.state() ~= "round" then return end
     if not services.roster:players()[pid] or (currentAudience ~= -1 and pid ~= currentAudience) then return end
-    local ok, packet = pcall(Util.JsonDecode, data)
-    if not ok or type(packet) ~= "table" or packet.seed ~= currentSky.lightningSeed then return end
+    if type(packet) ~= "table" or packet.seed ~= currentSky.lightningSeed then return end
     if not (type(packet.id) == "number" and math.abs(packet.id) < math.huge) then return end
     services.messages.send(pid, "cnr_lightningClock", {seed = packet.seed, id = packet.id, elapsed = timer:GetCurrent()})
   end

@@ -161,7 +161,7 @@ async function mountApp(t, initialState) {
     events.emit(name, data)
     await Vue.nextTick()
   }
-  return { root, requests, emit }
+  return { root, requests, emit, calls }
 }
 
 const connected = {
@@ -291,4 +291,67 @@ test("the HUD treats non-array preference rows and choices as empty", async t =>
   await Vue.nextTick()
   assert.deepEqual(names(), [route.label])
   assert.equal(buttonFor(root, "Out of sight"), undefined)
+})
+
+test("a deferred settings save and an armed reset retain their original panel scope", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { root, emit, calls } = await mountApp(t)
+  const lobby = { protocol: 1, authority: "host", session: 8, attachment: "attached", phaseRev: 1 }
+  const results = { ...lobby, session: 10 }
+  await emit("CnRPanel", { ...connected, defaults: connected.settings, _cnr: lobby })
+  await emit("ArcadeSettingsList", list)
+  const step = descendants(root).find(node => node.type === "button" && node.props.class?.includes("p-icon-btn"))
+  assert.ok(step)
+  step.props.onClick()
+  buttonFor(root, "Reset to default").props.onClick()
+  await emit("CnRPanel", { ...connected, defaults: connected.settings, _cnr: results })
+  t.mock.timers.tick(500)
+  const settingsCall = () => JSON.parse(calls.findLast(call => call.includes('"action":"settings"')).match(/\.panel\((.*)\) end$/)[1])
+  assert.deepEqual(settingsCall()._cnr, lobby)
+  buttonFor(root, "Click again to reset").props.onClick()
+  assert.deepEqual(settingsCall()._cnr, lobby)
+})
+
+test("an unanswered old save does not follow a new edit into the current view", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const lobby = { protocol: 1, authority: "host", session: 8, attachment: "attached", phaseRev: 1 }
+  const results = { ...lobby, session: 10 }
+  const state = Vue.ref({ settings: { trafficPerPlayer: 0, catchHoldSeconds: 30 } })
+  const scope = Vue.ref(lobby)
+  const sent = []
+  const store = settings.namespace.useSettings(state, (msg, origin) => sent.push({ msg, origin }),
+    () => {}, Vue.ref(list), () => scope.value)
+  t.after(() => store.clear())
+
+  store.change("trafficPerPlayer", 2)
+  t.mock.timers.tick(500)
+  assert.deepEqual(sent[0].msg.values, { trafficPerPlayer: 2 })
+  assert.deepEqual(sent[0].origin, lobby)
+
+  scope.value = results
+  assert.equal(store.valueOf("trafficPerPlayer"), 0)
+  store.change("catchHoldSeconds", 60)
+  t.mock.timers.tick(500)
+  assert.deepEqual(sent[1].msg.values, { catchHoldSeconds: 60 })
+  assert.deepEqual(sent[1].origin, results)
+})
+
+test("typing into an existing list draft keeps its first scope", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const lobby = { protocol: 1, authority: "host", session: 8, attachment: "attached", phaseRev: 1 }
+  const state = Vue.ref({ settings: { excludedModels: [] } })
+  const scope = Vue.ref(lobby)
+  const sent = []
+  const store = settings.namespace.useSettings(state, (msg, origin) => sent.push({ msg, origin }),
+    () => {}, Vue.ref(list), () => scope.value)
+  t.after(() => store.clear())
+
+  store.setDraft("excludedModels", "pickup")
+  scope.value = { ...lobby, session: 10 }
+  store.setDraft("excludedModels", "pickup, pessima")
+  store.commitList("excludedModels")
+  assert.deepEqual(sent[0].msg.values, { excludedModels: ["pickup", "pessima"] })
+  assert.deepEqual(sent[0].origin, lobby)
+  const text = "The round changed before the settings could be saved"
+  assert.deepEqual(store.onReply({ id: sent[0].msg.id, ok: false, text }), { text, tone: "warn" })
 })

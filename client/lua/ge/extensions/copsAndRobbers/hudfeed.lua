@@ -20,7 +20,7 @@ local rules, lobby, color, prefs
 local sitOut = false
 local appsOpen, appsCheckedAt = {}, -math.huge
 local lastClock, lastInfo = 0, {}
-local lobbyCheck
+local lobbyCheck, scope
 
 function M.warning(key, text)
   if text == nil then
@@ -106,7 +106,8 @@ function M.isResultReason(reason)
   return RESULT_TITLES[reason] ~= nil
 end
 
-function M.showResult(d, clock)
+function M.showResult(d, clock, age)
+  local shownAt = clock - (age or 0)
   local cancelled = d.reason == "cancelled" or not RESULT_TITLES[d.reason]
   local catchers = (type(d.catchers) == "table" and #d.catchers > 0) and table.concat(d.catchers, ", ") or nil
   local nextAt = tonumber(d.autoNextSeconds) and (clock + tonumber(d.autoNextSeconds)) or nil
@@ -118,9 +119,9 @@ function M.showResult(d, clock)
     time = not cancelled and hud.formatTime(d.survivedSeconds) or nil,
     catchers = catchers,
     message = message,
-    untilT = math.max(clock + RESULT_SECONDS, nextAt or 0),
+    untilT = math.max(shownAt + RESULT_SECONDS, nextAt or 0),
     nextAt = nextAt,
-    shownAt = clock,
+    shownAt = shownAt,
   }
 end
 
@@ -174,19 +175,35 @@ end
 function M.connect(on)
   local was = connected
   connected = on == true
-  if not connected and (was or visibleSent) then hide() end
+  if not connected and helpOpen then
+    M.pushNow()
+  elseif not connected and (was or visibleSent) then
+    hide()
+  end
 end
 
-function M.leave()
+function M.scope(viewScope)
+  scope = viewScope
+end
+
+function M.viewScope()
+  if not scope then return end
+  local captured = {}
+  for key, value in pairs(scope) do captured[key] = value end
+  return captured
+end
+
+function M.leave(keepHelp)
   events = {}
   warningKeys, warningTexts = {}, {}
-  rules, lobby, color, helpOpen, sitOut = nil, nil, nil, false, false
+  rules, lobby, color, scope, sitOut = nil, nil, nil, nil, false
+  helpOpen = keepHelp and helpOpen or false
   appsOpen, appsCheckedAt = {}, -math.huge
   lastInfo = {}
 end
 
 local function showing(clock, info)
-  return connected or info.active or (result ~= nil and clock < result.untilT)
+  return connected or helpOpen or info.active or (result ~= nil and clock < result.untilT)
 end
 
 local function push(clock, info)
@@ -222,7 +239,7 @@ local function push(clock, info)
   elseif names and info.infoTag == "LIVE" and info.livePlace then
     parts = { before = "Runner", place = info.livePlace }
   end
-  guihooks.trigger("CnRHud", hud.payload(state, clock, {
+  manager.net.view("CnRHud", hud.payload(state, clock, {
     active = info.active, role = info.role, chaseStart = info.chaseStart,
     runnerName = info.runnerName,
     resetAllowed = info.resetAllowed, resetHint = info.resetHint, penalty = info.penalty, infoParts = parts, infoSeenAt = sighting and sighting.at, units = conditions.units.read(), infoTag = info.infoTag,
@@ -230,7 +247,7 @@ local function push(clock, info)
     change = change, applying = applying, releaseAt = releaseAt, heli = heli, forecast = forecast,
     result = result, rules = rules, lobby = lobby, color = color, settings = prefs, warnings = M.warnings(), apps = appsOpen, helpOpen = helpOpen,
     spectate = info.spectate, sitOut = sitOut,
-  }))
+  }), scope)
 end
 
 function M.pushNow()

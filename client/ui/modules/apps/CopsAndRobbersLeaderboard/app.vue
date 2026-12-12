@@ -16,7 +16,7 @@ import { useBridge } from "@/bridge"
 import { useEvents } from "@/services/events"
 import { $translate } from "@/services"
 import Leaderboard from "../../arcade/presentation/board/Leaderboard.vue"
-import { useCnrHud } from "../../copsAndRobbers/hud.js"
+import { useCnrHud, viewScope } from "../../copsAndRobbers/hud.js"
 import { mapName } from "../../copsAndRobbers/format.js"
 import { projectBoard, projectBoardDetail } from "../../copsAndRobbers/presentation/board.js"
 
@@ -28,6 +28,7 @@ const { hud, ui } = useCnrHud("board")
 
 const state = ref({})
 const selection = ref(null)
+let scope
 let openTimer = null
 
 const hidden = computed(() => hud.value.driving === true)
@@ -41,6 +42,7 @@ function mapLabel(id) {
 }
 
 function send(msg) {
+  if (scope && (msg.action === "filter" || msg.action === "more")) msg = { ...msg, _cnr: scope }
   api.engineLua(`if copsAndRobbers then copsAndRobbers.board(${api.serializeToLua(msg)}) end`)
 }
 
@@ -57,7 +59,14 @@ function close() {
 }
 
 events.on("CnRBoard", data => {
-  state.value = data && typeof data === "object" && typeof data.filter === "string" ? data : {}
+  if (data && typeof data === "object" && typeof data.filter === "string") {
+    scope = viewScope(data)
+    const { _cnr, ...view } = data
+    state.value = view
+  } else {
+    scope = undefined
+    state.value = {}
+  }
   if (selection.value && !detail.value) selection.value = null
 })
 
