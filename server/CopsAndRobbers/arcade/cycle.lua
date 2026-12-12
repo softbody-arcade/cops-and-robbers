@@ -388,12 +388,12 @@ function M.new(services, manifest)
     return self:run("vehicle edit", checkVehicle, "edit", pid, vid, data) or 0
   end
 
-  function y:postVehicleSpawn(allowed, pid, vid, data, operationKind)
+  function y:postVehicleSpawn(allowed, pid, vid, data)
     self:run("verify vehicle spawn", function()
       local slots = currentAdmissions(pid)
       local candidates = slots[vid]
       local record = candidates and candidates[data]
-      if not record or (operationKind and record.operationKind ~= operationKind) then return end
+      if not record then return end
       if not allowed then
         candidates[data] = nil
         if not next(candidates) then slots[vid] = nil end
@@ -561,8 +561,20 @@ function M.new(services, manifest)
   function ctx.round:vehicleData(raw) return M.parseVehicleData(raw) end
   function ctx.round:matchesVehicleData(a, b) return sameVehicleData(a, b) end
   function ctx.round:confirmAISpawn(pid, vid, observed)
-    -- The scoped controller can confirm the committed spawn before BeamMP dispatches its post callback.
-    y:postVehicleSpawn(true, pid, vid, observed, "ai")
+    local candidates = currentAdmissions(pid)[vid]
+    if not candidates then return end
+    local decoded = M.parseVehicleData(observed)
+    if not decoded then return end
+    local previous, match = ctx.cars:cleanupRegistration(pid, vid), nil
+    -- BeamMP serializes the inventory JSON again. The native pre and post callbacks use the original bytes.
+    for data, record in pairs(candidates) do
+      if record.operationKind == "ai" and record.previous == previous
+        and tables.deepEqual(decoded, M.parseVehicleData(data)) then
+        if match then return end
+        match = data
+      end
+    end
+    if match then y:postVehicleSpawn(true, pid, vid, match) end
   end
 
   function ctx.round:compatiblePlayers()

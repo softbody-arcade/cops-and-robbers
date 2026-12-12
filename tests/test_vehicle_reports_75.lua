@@ -554,7 +554,7 @@ test("Practice AI registration can confirm an admission before its native post",
     local packet, ai = encode(base), {}
     for vid, row in ipairs(setup.ai) do
       assertEq(env.rawCall("onVehicleSpawn", 1, vid, packet), 0)
-      env.vehicles[1][vid] = packet
+      env.vehicles[1][vid] = "G:guest:1-" .. vid .. ":" .. packet:gsub("^{", "{ ")
       ai[vid] = { vid = vid, id = row.id, instance = 1 }
     end
     env.call("cnr_aiVehicles", 1, encode({ ai = ai }))
