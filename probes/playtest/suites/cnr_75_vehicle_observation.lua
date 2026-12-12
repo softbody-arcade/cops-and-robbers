@@ -657,10 +657,11 @@ return function(h)
       assert(d and d.evolving and d.practice and d.role == "runner" and d.model == "covet", "wrong evolving setup")
       trackFixture(s, veh, key, id)
       s.evolvingEdit = changeTuning(veh)
+      s.evolvingEditAt = ctx.t
       return
     end
     if not s.action then
-      if not veh or not tuned(veh, s.evolvingEdit) then return end
+      if ctx.t - s.evolvingEditAt < SETTLE or not veh or not tuned(veh, s.evolvingEdit) then return end
       begin(ctx, NAMES.rebuild, id)
       s.rebuild, s.action.placement = nil, arcade.cars.roundPlacement()
       arcade.ui({action="apply"})

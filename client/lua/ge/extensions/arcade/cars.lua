@@ -525,11 +525,8 @@ function M.nativeReset(id)
   if move and (move.vehicle ~= veh or move.lifetime ~= round) then move = nil end
   local report = net.vehicleResetPhase() and observation("reset", veh)
   local pose = active() and carUtil.ownVehicle() == veh and lastPose
-  local reset = { id = id, vehicle = veh, lifetime = round, report = report, pose = pose, move = move }
-  if move or report then
-    resetFrame[#resetFrame + 1] = reset
-  else
-    finishNativeReset(reset)
+  if move or report or pose then
+    resetFrame[#resetFrame + 1] = { id = id, vehicle = veh, lifetime = round, report = report, pose = pose, move = move }
   end
 end
 
