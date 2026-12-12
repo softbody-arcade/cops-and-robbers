@@ -768,6 +768,7 @@ test("3b_runner_evolving", function()
     local placed = env.teleported
     env.pressReset("place")
     assertEq(env.teleported, placed + 1)
+    env.engineHook("onVehicleResetted", env.veh.id)
     env.fire("cnr_state", { resetAllowed = false, resetHint = "Reset in 5s" })
     env.pressReset("road")
     assertEq(env.teleported, placed + 1)

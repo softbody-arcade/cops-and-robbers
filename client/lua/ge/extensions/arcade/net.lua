@@ -66,20 +66,21 @@ function M.matches(scope, phase)
     and scope.session == current.session and (not phase or scope.phaseRev == current.phaseRev)
 end
 
-local function sendScoped(event, payload, scope, current)
+local function sendScoped(event, payload, scope, current, controller)
   local tagged = {}
   for key, value in pairs(payload or {}) do tagged[key] = value end
   outgoing = outgoing + 1
   current.seq = outgoing
   current.phaseRev = scope.phaseRev
   current.operation = scope.operation
+  current.vehicleController = controller
   tagged._cnr = current
   return transmit(event, tagged)
 end
 
-function M.send(event, payload, scope)
+function M.send(event, payload, scope, controller)
   if not M.matches(scope, true) then return false end
-  return sendScoped(event, payload, scope, M.scope())
+  return sendScoped(event, payload, scope, M.scope(), controller)
 end
 
 function M.recovering(scope)
@@ -101,12 +102,12 @@ function M.pending(scope, kind)
   return record and M.matches(scope) and record.id == scope.operation and record.phaseRev == scope.phaseRev
 end
 
-function M.reply(event, payload, scope)
+function M.reply(event, payload, scope, controller)
   local reply = replies[event]
   if not reply or reply.continuous or not M.pending(scope, reply.kind) then return false end
   receipts[event] = receipts[event] or {}
-  receipts[event][scope.operation] = payload
-  return sendScoped(event, payload, scope, M.scope())
+  receipts[event][scope.operation] = { payload = payload, controller = controller }
+  return sendScoped(event, payload, scope, M.scope(), controller)
 end
 
 function M.registration(event, origin)
@@ -123,6 +124,15 @@ function M.report(event, payload, scope)
   local current = M.registration(event)
   if not current or not M.matches(scope, true) or current.operation ~= scope.operation then return false end
   return sendScoped(event, payload, scope, current)
+end
+
+function M.observeVehicle(payload, scope)
+  if not M.matches(scope, payload.kind == "reset") or M.recovering(scope) then return false end
+  return sendScoped("cnr_vehicleReport", payload, scope, M.scope())
+end
+
+function M.vehicleResetPhase()
+  return state.phase == "headstart" or state.phase == "running"
 end
 
 function M.view(event, payload, scope)
@@ -146,7 +156,7 @@ local function deliver(event, business, scope, view)
   operations[kind] = { id = scope.operation, phaseRev = scope.phaseRev, event = event }
   local replyEvent = definition.reply
   local receipt = receipts[replyEvent] and receipts[replyEvent][scope.operation]
-  if receipt then return M.reply(replyEvent, receipt, scope) end
+  if receipt then return M.reply(replyEvent, receipt.payload, scope, receipt.controller) end
   if alreadyScheduled then return end
   local replaces = definition.replaces
   if replaces and operations[replaces] then

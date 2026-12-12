@@ -18,7 +18,9 @@ local PENDING_DISPOSABLES = "arcade/pendingDisposableCars"
 local PENDING_DESTROYS = "arcade/pendingCarDestroyNotices"
 local round, placement, retired, lastPose, roundModel
 local frozen = false
-local suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
+local lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0
+local registrations, resetOperations, retirements = {}, {}, {}
+local placingRound
 local modesState = carModes.new()
 local modesFile = carModes.FILE
 local disposable = package.loaded[PENDING_DISPOSABLES] or {}
@@ -76,8 +78,73 @@ local function roundVehicle()
   return id and getObjectByID(id)
 end
 
-function M.teleport(veh, pos, rot)
-  suppressResetUntil = clock.now() + 2
+local function vehicleData(veh)
+  local source = core_vehicle_manager and core_vehicle_manager.getVehicleData
+  local data = source and source(veh:getID())
+  local cfg = type(data) == "table" and data.config
+  if type(cfg) ~= "table" then return end
+  local parts = cfg.parts
+  if MPHelpers and MPHelpers.simplifyVehConfig then
+    parts = MPHelpers.simplifyVehConfig(deepcopy(cfg)).parts
+  elseif cfg.partsTree and core_vehicle_partmgmt and core_vehicle_partmgmt.partsTreeToPartsMap then
+    parts = core_vehicle_partmgmt.partsTreeToPartsMap(cfg.partsTree)
+  end
+  return { jbm = veh:getJBeamFilename(), vcf = { parts = deepcopy(parts), partConfigFilename = cfg.partConfigFilename } }
+end
+
+local function binding(veh)
+  local id = veh:getID()
+  if not MPVehicleGE or not MPVehicleGE.isOwn(id) then return end
+  local record = registrations[carUtil.serverVid(veh)]
+  if not record or not net.matches(record.scope) then return end
+  if record.slot then
+    local ok, owner = game.call("vehicleReportOwner", record.slot, record.controller)
+    if not ok or owner ~= veh then return end
+  else
+    if not round or round.vehicle ~= veh or round.replacing
+      or (record.controller and record.controller ~= round.placement and not round.adopted) then return end
+  end
+  if record.vehicle and record.vehicle ~= veh then return end
+  record.vehicle, record.localId = veh, id
+  return record
+end
+
+function M.vehicleRegistrations(packet, scope)
+  local updated = {}
+  local vehicles = type(packet) == "table" and packet.vehicles
+  for _, data in ipairs(type(vehicles) == "table" and vehicles or {}) do
+    local previous = registrations[data.vid]
+    if previous and previous.instance == data.instance and net.matches(previous.scope) then
+      updated[data.vid] = previous
+    else
+      updated[data.vid] = { vid = data.vid, instance = data.instance, slot = data.slot, controller = data.controller,
+        scope = scope }
+    end
+  end
+  registrations = updated
+end
+
+local function observation(kind, veh, data)
+  local record = binding(veh)
+  if not record then return end
+  return { record = record, scope = net.scope(), data = { kind = kind, vid = record.vid, instance = record.instance,
+    slot = record.slot, data = data } }
+end
+
+local function sendObservation(observed)
+  if observed and registrations[observed.record.vid] == observed.record then
+    return net.observeVehicle(observed.data, observed.scope)
+  end
+end
+
+function M.teleport(veh, pos, rot, reason)
+  if not placingRound and not placement then
+    local id = veh:getID()
+    local pending = resetOperations[id] or {}
+    pending[#pending + 1] = { vehicle = veh, round = round,
+      observed = reason == "repair" and observation("reset", veh) or nil }
+    resetOperations[id] = pending
+  end
   lastPose = { pos = pos, rot = rot }
   spawn.safeTeleport(veh, pos, rot)
 end
@@ -157,7 +224,13 @@ end
 
 function M.vehicleReplaced(id)
   forgetRecovery(id)
-  if round and round.id == id then round.replacing = true end
+  if round and round.id == id then
+    if not placingRound and not placement and not round.replacing and round.vehicle then
+      round.replacement = observation("edit", round.vehicle)
+    end
+    round.replacing = true
+  end
+  resetOperations[id] = nil
   disposable[id] = nil
 end
 
@@ -165,13 +238,32 @@ function M.vehicleSpawned(id)
   if round and round.id == id and round.replacing then
     local veh = getObjectByID(id)
     if veh then
+      local replacement = round.replacement
       newRound(id, round.practice)
+      round.replacement = replacement
       roundModel = veh:getJBeamFilename()
       if placement then placement.model = roundModel end
     end
   elseif round and round.id == id and not round.spawnCache and round.vehicle == getObjectByID(id)
     and round.mission == (scenetree and scenetree.MissionGroup) then
     round.spawnCache = spawnCache(id)
+  end
+  if round and round.id == id and not placingRound and not placement and not round.replacing then
+    local veh = getObjectByID(id)
+    if round.replacement then
+      local replacement = round.replacement
+      round.replacement = nil
+      if veh and registrations[replacement.record.vid] == replacement.record then
+        local data = vehicleData(veh)
+        net.send("cnr_myVehicle", { vid = replacement.record.vid, instance = replacement.record.instance,
+          data = data }, replacement.scope, round.placement)
+        -- The replacement can emit a reset before the server publishes its new registration.
+        resetOperations[id] = { { vehicle = veh, round = round } }
+      end
+    elseif veh then
+      local data = vehicleData(veh)
+      if data and type(data.vcf.parts) == "table" then sendObservation(observation("edit", veh, data)) end
+    end
   end
   local ownership = disposable[id]
   if not ownership then return end
@@ -204,6 +296,12 @@ function M.forget(id)
       or (current and current ~= deletion.vehicle) then return false, true end
     return deletion.byManager, false
   end
+  for _, record in pairs(registrations) do
+    if record.localId == id and net.matches(record.scope) then
+      retirements[record] = net.scope()
+    end
+  end
+  resetOperations[id] = nil
   disposable[id] = nil
   return false
 end
@@ -225,8 +323,10 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   if current then
     rot = rot or carUtil.uprightRotation(current)
     opt.rot = rot
+    placingRound = true
     veh = core_vehicles.replaceVehicle(name, opt)
     if initialGrid and veh and pos then M.teleport(veh, pos, rot) end
+    placingRound = nil
   else
     if initialGrid then opt.pos, opt.rot = pos, rot end
     veh = core_vehicles.spawnNewVehicle(name, opt)
@@ -236,9 +336,11 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   M.cancelCleanup()
   local id = veh:getID()
   newRound(id, opts and opts.practice)
+  resetOperations[id] = nil
   retired = nil
   if initialGrid then pos, rot = nil, nil end
-  placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name, scope = opts and opts.scope }
+  placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name,
+    scope = opts and opts.scope, lifetime = round }
   return id
 end
 
@@ -280,6 +382,7 @@ function M.adoptReplacement(practice)
   if retired and retired.id == id and retired.key == key then return nil end
   if id and getObjectByID(id) and MPVehicleGE.isOwn(id) then
     newRound(id, practice)
+    round.adopted = true
     return id
   end
 end
@@ -308,13 +411,13 @@ function M.placementStep()
   local p, now = placement, clock.now()
   local events = {}
   if not p then return events end
-  if p.scope and not net.pending(p.scope, "car") then
+  if p.lifetime ~= round or (p.scope and not net.pending(p.scope, "car")) then
     placement = nil
     return events
   end
   if p.at and now < p.at then return events end
   local veh = getObjectByID(p.id)
-  if not veh then
+  if not veh or veh ~= p.lifetime.vehicle then
     M.retire(p.id)
     return { { kind = "missing", id = p.id } }
   end
@@ -330,7 +433,7 @@ function M.placementStep()
   local vid = carUtil.serverVid(veh)
   if vid then
     placement = nil
-    events[#events + 1] = { kind = "registered", id = p.id, vid = vid, scope = p.scope }
+    events[#events + 1] = { kind = "registered", id = p.id, vid = vid, scope = p.scope, controller = round.placement }
   end
   return events
 end
@@ -353,6 +456,7 @@ function M.endRound()
   if frozen then sendFreeze(false) end
   frozen = false
   round, placement, lastPose, retired, roundModel = nil, nil, nil, nil, nil
+  placingRound, registrations, resetOperations, retirements = nil, {}, {}, {}
 end
 
 function M.ownCarStep()
@@ -369,10 +473,44 @@ function M.ownCarStep()
   end
 end
 
+function M.vehicleReportStep()
+  for vid, record in pairs(registrations) do
+    if not net.matches(record.scope) then
+      registrations[vid] = nil
+    elseif not record.vehicle then
+      local pid = MPConfig and MPConfig.getPlayerServerID()
+      local entry = pid and MPVehicleGE and MPVehicleGE.getVehicles()[pid .. "-" .. vid]
+      local id = entry and tonumber(entry.gameVehicleID)
+      local veh = id and getObjectByID(id)
+      if veh then binding(veh) end
+    end
+  end
+  for record, scope in pairs(retirements) do
+    if registrations[record.vid] ~= record or not net.matches(scope) then
+      retirements[record] = nil
+    elseif getObjectByID(record.localId) ~= record.vehicle or not MPVehicleGE.isOwn(record.localId) then
+      sendObservation({ record = record, scope = scope, data = { kind = "retired", vid = record.vid,
+        instance = record.instance, slot = record.slot } })
+      retirements[record] = nil
+    end
+  end
+end
+
 function M.nativeReset(id)
-  if not active() or clock.now() < suppressResetUntil then return end
-  local veh = carUtil.ownVehicle()
-  if not lastPose or not veh or veh:getID() ~= id then return end
+  local veh = getObjectByID(id)
+  if not veh then return end
+  local pending = resetOperations[id]
+  if pending then
+    local operation = table.remove(pending, 1)
+    if #pending == 0 then resetOperations[id] = nil end
+    if operation.vehicle == veh and operation.round == round then
+      sendObservation(operation.observed)
+      return
+    end
+  end
+  if placingRound or (round and round.id == id and (placement or round.replacing)) then return end
+  if net.vehicleResetPhase() then sendObservation(observation("reset", veh)) end
+  if not active() or not lastPose or carUtil.ownVehicle() ~= veh then return end
   M.teleport(veh, lastPose.pos, lastPose.rot)
 end
 
@@ -470,7 +608,7 @@ function M.preservePendingDisposables()
 end
 
 function M.reset()
-  suppressResetUntil, lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0, 0
+  lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0
   M.leave()
 end
 

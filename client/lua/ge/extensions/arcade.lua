@@ -263,6 +263,7 @@ function M.onExtensionLoaded()
     registerEvent("cnr_sky", onSky)
     registerEvent("cnr_trafficStart", onTrafficStart, { kind = "traffic", reply = "cnr_trafficCars", continuous = true })
     registerEvent("cnr_roundCars", onRoundCars)
+    registerEvent("cnr_vehicleRegistration", function(data, scope) cars.vehicleRegistrations(jsonDecode(data), scope) end)
     registerEvent("cnr_parkBystanderCars", onParkBystanderCars)
     registerEvent("cnr_lightningPositions", function(data) sky.setLightningPositions(jsonDecode(data)) end)
     registerEvent("cnr_lightningClock", function(data) sky.syncLightningClock(jsonDecode(data)) end)
@@ -290,6 +291,7 @@ function M.onExtensionLoaded()
     end
     game.call("snapshot", view, scope, announce)
     if game.quarantined() then return false end
+    if view.vehicleRegistration then cars.vehicleRegistrations(view.vehicleRegistration, scope) end
     if view.roundCars then game.run("cnr_roundCars", onRoundCars, scope, jsonEncode(view.roundCars)) end
     if view.round and not cars.roundCar() then
       local ok, driving = game.call("active")
@@ -316,6 +318,7 @@ end
 function M.onUpdate(dtReal, dtSim)
   net.update(dtReal)
   protectedCleanup(cars.recoveryStep, dtReal)
+  if game.attached() and not game.quarantined() then game.run("vehicleReports", cars.vehicleReportStep) end
   protectedCleanup(traffic.recoveryStep, dtReal)
   protectedCleanup(locks.recoveryStep, dtReal)
   protectedCleanup(spectate.recoveryStep, dtReal or 0)

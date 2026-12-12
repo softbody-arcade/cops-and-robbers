@@ -78,6 +78,8 @@ function traceRun(scenario)
     call = env.call
     env.call = function(event, ...)
       env.stream[#env.stream + 1] = { kind = "call", text = "call " .. event }
+      -- The fixture adapter supplies registrations and committed ownership for
+      -- the old actions without adding new raw calls to the golden stream.
       local values = table.pack(call(event, ...))
       local parts = { "ret" }
       for i = 1, values.n do parts[i + 1] = tostring(values[i]) end

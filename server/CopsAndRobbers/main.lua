@@ -108,8 +108,12 @@ local function ingress(pid, bytes, handler, policy)
   if not live(pid) or not roster:attached(pid) then return end
   local packet = decode(bytes)
   if not packet then return end
-  local scope = session:accept(pid, packet._cnr, type(policy) == "string" and cycle:policy(policy, pid, packet) or policy)
-  if not scope then return end
+  local scope, reason = session:accept(pid, packet._cnr, type(policy) == "string" and cycle:policy(policy, pid, packet) or policy)
+  if not scope then
+    if policy == "cnr_myVehicle" and reason == "sequence" then return cycle:replayVehicleReceipt(pid, packet) end
+    return
+  end
+  if policy == "cnr_myVehicle" then scope.vehicleController = packet._cnr.vehicleController end
   packet._cnr = nil
   return cycle:run(type(policy) == "string" and policy or "session resync", handler, packet, scope)
 end
@@ -192,13 +196,22 @@ end
 function cnrOnRestorePersonal(pid, bytes)
   return ingress(pid, bytes, function(packet, scope) return cycle:onRestorePersonal(pid, packet, scope) end, "cnr_restorePersonal")
 end
+function cnrOnVehicleReport(pid, bytes)
+  return ingress(pid, bytes, function(packet, scope) return cycle:onVehicleReport(pid, packet, scope) end, "cnr_vehicleReport")
+end
 function cnrOnStartGridReady(pid, bytes)
   return ingress(pid, bytes, function() gridClients[pid] = true end, "cnr_startGridReady")
 end
 function cnrOnVehicleSpawn(pid, vid, data) if session then return cycle:onVehicleSpawn(pid, vid, data) end end
 function cnrOnVehicleEdited(pid, vid, data) if session then return cycle:onVehicleEdited(pid, vid, data) end end
 function cnrOnVehicleDeleted(pid, vid) if session then return cycle:onVehicleDeleted(pid, vid) end end
-function cnrOnVehicleReset(pid, vid) if session then return cycle:onVehicleReset(pid, vid) end end
+function cnrOnVehicleReset(pid, vid) if live(pid) then return cycle:onVehicleReset(pid, vid) end end
+function cnrPostVehicleSpawn(allowed, pid, vid, data)
+  if live(pid) then return cycle:postVehicleSpawn(allowed, pid, vid, data) end
+end
+function cnrPostVehicleEdited(allowed, pid, vid)
+  if live(pid) then return cycle:postVehicleEdited(allowed, pid, vid) end
+end
 
 function cnrOnPlayerJoin(pid)
   if session then
@@ -223,6 +236,8 @@ MP.RegisterEvent("onVehicleSpawn", "cnrOnVehicleSpawn")
 MP.RegisterEvent("onVehicleEdited", "cnrOnVehicleEdited")
 MP.RegisterEvent("onVehicleDeleted", "cnrOnVehicleDeleted")
 MP.RegisterEvent("onVehicleReset", "cnrOnVehicleReset")
+MP.RegisterEvent("postVehicleSpawn", "cnrPostVehicleSpawn")
+MP.RegisterEvent("postVehicleEdited", "cnrPostVehicleEdited")
 MP.RegisterEvent("onPlayerJoin", "cnrOnPlayerJoin")
 MP.RegisterEvent("onPlayerDisconnect", "cnrOnPlayerDisconnect")
 MP.RegisterEvent("cnr_panel", "cnrOnPanel")
@@ -233,6 +248,7 @@ MP.RegisterEvent("cnr_sessionAck", "cnrOnSessionAck")
 MP.RegisterEvent("cnr_sessionResync", "cnrOnSessionResync")
 MP.RegisterEvent("cnr_startGridReady", "cnrOnStartGridReady")
 MP.RegisterEvent("cnr_clientFault", "cnrOnClientFault")
+MP.RegisterEvent("cnr_vehicleReport", "cnrOnVehicleReport")
 MP.RegisterEvent("cnr_restorePersonal", "cnrOnRestorePersonal")
 local installedEvents = {}
 installEvents = function(events)

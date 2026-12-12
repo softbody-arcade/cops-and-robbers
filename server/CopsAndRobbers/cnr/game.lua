@@ -72,7 +72,7 @@ function M.new(ctx, checkpoint)
   local game = {
     current = round.new(ctx.settings:effective()), mapName = ctx.map,
     stations = {}, partsBaseline = {}, missingCount = {}, runCounts = copyRunCounts(checkpoint),
-    aiCars = {}, aiSlotSerial = {}, aiVidSerial = {}, previousRoundSerial = 0, aiSpawnsLeft = 0,
+    aiCars = {}, aiReportRegistrations = {}, aiSlotSerial = {}, aiVidSerial = {}, previousRoundSerial = 0, aiSpawnsLeft = 0,
     connectionSerial = ctx.roster:perPlayer("connectionSerial", "early"),
   }
   local cars, roster, spectators = ctx.cars, ctx.roster, ctx.spectators
@@ -417,7 +417,7 @@ function M.new(ctx, checkpoint)
         if hasResult then
           self.lastResult = { runner = e.runnerName, seconds = e.survivedSeconds, reason = e.reason }
         end
-        self.aiCars, self.aiSlotSerial, self.aiVidSerial = {}, {}, {}
+        self.aiCars, self.aiReportRegistrations, self.aiSlotSerial, self.aiVidSerial = {}, {}, {}, {}
         self.previousRoundSerial = 0
       elseif e.kind == "live" then
         for pid in pairs(current.players) do
@@ -514,7 +514,9 @@ function M.new(ctx, checkpoint)
 
   function game:removeAICar(id)
     if id and self.aiCars[id] then
-      self.aiCars[id] = nil
+      local registration = self.aiReportRegistrations[id]
+      if registration then registration.report = nil end
+      self.aiCars[id], self.aiReportRegistrations[id] = nil, nil
       self.current:vehicleChanged(id)
     end
   end
@@ -584,16 +586,8 @@ function M.new(ctx, checkpoint)
     elseif kind == "delete" then
       if not facts.confirmed and facts.activeVid == vid then current:forgetCrashSamples(pid) end
       if pid == current.issuerId then self:removeAICar(self:aiSlotForVid(vid)) end
-    elseif kind == "reset" then
-      local ai = pid == current.issuerId and self:aiSlotForVid(vid)
-      if ai then return self:applyEffects(current:vehicleReset(at, ai)) end
-      if (facts.activeVid or facts.confirmed or facts.trafficOpen) and facts.activeVid ~= vid then return end
-      self:applyEffects(current:vehicleReset(at, pid))
-    else
-      if kind == "edit" then
-        local notOwn = vid ~= facts.activeVid and (current.test or facts.trafficOpen)
-        if self:roundCarActive() and current.players[pid] and not notOwn then checkParts(pid, decoded, at) end
-      elseif current:isActive() and current.aiOnly and pid == current.issuerId then
+    elseif kind == "spawn" then
+      if current:isActive() and current.aiOnly and pid == current.issuerId then
         self.aiSpawnsLeft = self.aiSpawnsLeft - 1
       end
       if current:isActive() and not (current.test and pid == current.issuerId)
@@ -601,6 +595,24 @@ function M.new(ctx, checkpoint)
         cars:setActive(pid, vid)
       end
       if not facts.confirmed and facts.activeVid ~= cars:activeVid(pid) then current:forgetCrashSamples(pid) end
+    end
+  end
+
+  function game:canReportVehicle(pid, vid, slot)
+    local current = self.current
+    if not self:roundCarActive() then return false end
+    if slot ~= nil then
+      local ai = self.aiCars[slot]
+      return current.test and pid == current.issuerId and current.players[slot] ~= nil and ai and ai.vid == vid
+    end
+    return current.players[pid] ~= nil and cars:confirmedVid(pid) == vid
+  end
+
+  function game:onVehicleReport(kind, pid, slot, decoded, at)
+    if kind == "reset" then
+      self:applyEffects(self.current:vehicleReset(at, slot or pid))
+    elseif kind == "edit" and slot == nil then
+      checkParts(pid, decoded, at)
     end
   end
 
@@ -1342,24 +1354,53 @@ function M.new(ctx, checkpoint)
     local current = game.current
     local decoded = decodePacket(data)
     local vid = decoded and tonumber(decoded.vid)
-    if not integer(vid) or vid < 0 or not game:roundCarActive() or current.players[pid] == nil then return end
+    if not integer(vid) or vid < 0 or vid > 2147483647 or not game:roundCarActive() or current.players[pid] == nil then return end
     local owned = cars:vehicles(pid)
     if not owned[vid] or (pid == current.issuerId and game:aiSlotForVid(vid)) then return end
+    local controller = scope and scope.vehicleController
+    if controller ~= nil and (not integer(controller) or controller < 1) then return end
+
+    local confirmation = cars:confirmation(pid)
+    local operation = scope and scope.operation
+    if confirmation and confirmation.vid == vid and confirmation.report.operation == operation
+      and confirmation.report.controller == controller then return cars:publishVehicleRegistrations(pid) end
+
     local rebuildId = tonumber(decoded.rebuild)
     if not cars:matchesPlacement(pid, rebuildId) then return end
+    local replacement = not operation and scope ~= nil
+    if replacement then
+      if not confirmation or decoded.instance ~= confirmation.id or cars:wasPreRound(pid, vid)
+        or (confirmation.vid ~= vid and cars:cleanupRegistration(pid, vid)) then return end
+      local observed = ctx.round:vehicleData(owned[vid])
+      if not current:isActive() or not matchesRoundVehicle(current, decoded.data or observed) then return end
+      if confirmation.vid == vid then
+        if not controller or (confirmation.report.controller and controller <= confirmation.report.controller)
+          or not decoded.data then return end
+        if not ctx.round:matchesVehicleData(decoded.data, observed) then
+          return ctx.round:awaitReplacement(pid, decoded, scope, confirmation)
+        end
+      elseif not matchesRoundVehicle(current, observed) then
+        return
+      end
+    end
+
     ctx.round:receipt("car", pid, scope)
     local previous = cars:activeVid(pid)
-    if cars:confirm(pid, vid) then
+    local replaced = cars:confirm(pid, vid, controller, operation, replacement)
+    if replaced or replacement then
       current:vehicleChanged(pid)
     elseif previous ~= vid then
       current:forgetCrashSamples(pid)
     end
+    local baseline = game.partsBaseline[pid]
+    if not baseline or baseline.placing then checkParts(pid, ctx.round:vehicleData(owned[vid]), now()) end
     game:placed(pid)
     log(string.format("%s placed the round car (vid %s)", roster:name(pid) or tostring(pid), tostring(vid)))
     cars:acknowledgeRebuild(pid, rebuildId)
     game:applyEffects(current:vehicleReady(now(), pid, rebuildId))
     if game.pendingAISetup then game:dispatchAISetup() else game:openTraffic(pid) end
     cars:publish()
+    cars:publishVehicleRegistrations(pid)
   end
 
   function clientEvents.cnr_trafficCars(pid, data)
@@ -1383,6 +1424,8 @@ function M.new(ctx, checkpoint)
     if not integer(vid) or vid < 0 or not owned[vid] or cars:confirmedVid(pid) == vid then return end
     if serial ~= nil then
       local latest = math.max(game.previousRoundSerial, game.aiSlotSerial[id] or 0, game.aiVidSerial[vid] or 0)
+      local current = game.aiCars[id]
+      if current and current.vid == vid and current.instance == serial then return true end
       if not integer(serial) or serial <= latest then return end
       game.aiSlotSerial[id], game.aiVidSerial[vid] = serial, serial
       game.connectionSerial[pid] = math.max(game.connectionSerial[pid] or 0, serial)
@@ -1391,8 +1434,9 @@ function M.new(ctx, checkpoint)
     end
     game:removeAICar(id)
     game:removeAICar(game:aiSlotForVid(vid))
-    game.aiCars[id] = {vid=vid, instance=serial}
-    cars:registerReported(pid, vid, true)
+    local registration = cars:registerReported(pid, vid, true)
+    game.aiCars[id] = { vid = vid, instance = serial }
+    game.aiReportRegistrations[id] = cars:registerVehicleReport(registration, id, serial)
     cars:forgetPreRound(pid, vid)
     return true
   end
@@ -1416,8 +1460,13 @@ function M.new(ctx, checkpoint)
     local decoded = decodeObservationPacket(bytes)
     if not decoded or type(decoded.ai) ~= "table" then return end
     local owned = cars:vehicles(pid)
+    local registered
     for _, a in ipairs(decoded.ai) do
-      if registerAICar(pid, a, owned) then ctx.round:receipt("ai", pid, scope) end
+      if registerAICar(pid, a, owned) then registered = true end
+    end
+    if registered then
+      ctx.round:receipt("ai", pid, scope)
+      cars:publishVehicleRegistrations(pid)
     end
   end
 

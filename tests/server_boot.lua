@@ -89,7 +89,7 @@ end
 
 local controls = {
   cnr_sessionChallenge = true, cnr_sessionOffer = true, cnr_sessionSnapshot = true,
-  cnr_sessionChanged = true, cnr_sessionRestart = true,
+  cnr_sessionChanged = true, cnr_sessionRestart = true, cnr_vehicleRegistration = true,
 }
 
 local function compatibility(event, packet)
@@ -109,6 +109,7 @@ local function fakes(env, opts)
   env.sent, env.wire, env.chats, env.events, env.timers = {}, {}, {}, {}, {}
   env.removed, env.logs, env.stream, env.timerOps = {}, {}, {}, {}
   env.clock, env.positions, env.vidPositions = 0, {}, {}
+  env.vehicleRegistrations, env.parkedOwners = {}, {}
   env.vehicles = opts.vehicles or { [1] = { [0] = "x" }, [2] = { [0] = "x" } }
 
   local function recordOp(detail)
@@ -138,7 +139,17 @@ local function fakes(env, opts)
       if env.loading and env.loading[pid] then return false, "Player hasn't joined yet" end
       local sent = { pid = pid, ev = ev, data = data }
       env.wire[#env.wire + 1] = sent
-      if ev == "cnr_sessionChanged" then env.boundary = decodeJson(data)._cnr end
+      if ev == "cnr_sessionChanged" then
+        local boundary = decodeJson(data)._cnr
+        if not env.boundary or boundary.session ~= env.boundary.session then
+          env.vehicleRegistrations, env.parkedOwners = {}, {}
+        end
+        env.boundary = boundary
+      elseif ev == "cnr_vehicleRegistration" then
+        env.vehicleRegistrations[pid] = decodeJson(data).vehicles
+      elseif ev == "cnr_parkBystanderCars" then
+        env.parkedOwners[pid] = decodeJson(data).on
+      end
       if opts.rawTransport or (not controls[ev] and not compatibility(ev, ev == "cnr_mode" and decodeJson(data))) then
         env.sent[#env.sent + 1] = sent
       end
@@ -407,11 +418,84 @@ local function initialize(env, opts)
     scope.phaseRev = env.boundary.phaseRev
     return tagBytes(bytes, scope)
   end
+  local spawnCandidates = {}
+  local function fixtureRegistration(pid, vid)
+    for _, car in ipairs(env.vehicleRegistrations[pid] or {}) do
+      if vid == nil and not car.slot or car.vid == vid then return car end
+    end
+  end
+  local function finishFixtureSpawn(pid, vid, candidate, owned)
+    local previous = owned[vid]
+    -- These legacy scenarios set their authoritative inventory explicitly. Show
+    -- the committed packet during the post callback and retain their fixture data.
+    owned[vid] = candidate
+    env.rawCall("postVehicleSpawn", true, pid, vid, candidate)
+    owned[vid] = previous
+  end
+  function env.fixtureVehicle(event, pid, vid, packet)
+    local owned = env.vehicles[pid] or {}
+    if event == "onVehicleSpawn" then
+      local previous = owned[vid]
+      if type(previous) == "string" and not previous:find("{", 1, true) and not fixtureRegistration(pid, vid) then
+        owned[vid] = nil
+      end
+      local result = env.rawCall(event, pid, vid, packet)
+      owned[vid] = previous
+      if result == 0 then
+        if env.parkedOwners[pid] then
+          spawnCandidates[pid] = spawnCandidates[pid] or {}
+          spawnCandidates[pid][vid] = packet
+        else
+          env.vehicles[pid] = owned
+          finishFixtureSpawn(pid, vid, packet, owned)
+        end
+      end
+      return result
+    elseif event == "onVehicleDeleted" then
+      local previous = owned[vid]
+      local pending = spawnCandidates[pid]
+      if pending and pending[vid] then
+        finishFixtureSpawn(pid, vid, pending[vid], owned)
+        pending[vid] = nil
+      end
+      owned[vid] = nil
+      env.rawCall(event, pid, vid)
+      owned[vid] = previous
+      return
+    elseif event == "onVehicleEdited" then
+      local pending = spawnCandidates[pid]
+      if pending and pending[vid] and owned[vid] then
+        finishFixtureSpawn(pid, vid, pending[vid], owned)
+        pending[vid] = nil
+      end
+      local result = env.rawCall(event, pid, vid, packet)
+      if result ~= 0 then return result end
+      if not owned[vid] then return result end
+      owned[vid] = packet
+      env.rawCall("postVehicleEdited", true, pid, vid, packet)
+      local registration = fixtureRegistration(pid, vid)
+      if not registration then return result end
+      local first = assert(packet:find("{", 1, true))
+      local data = decodeJson(packet:sub(first))
+      env.call("cnr_vehicleReport", pid, encode({ kind = "edit", vid = vid, instance = registration.instance,
+        slot = registration.slot, data = data }))
+      return result
+    end
+    local registration = fixtureRegistration(pid, vid)
+    if registration then
+      env.call("cnr_vehicleReport", pid, encode({ kind = "reset", vid = vid, instance = registration.instance,
+        slot = registration.slot }))
+    end
+  end
+  local fixtureVehicleEvents = { onVehicleSpawn = true, onVehicleEdited = true, onVehicleDeleted = true, onVehicleReset = true }
   function env.call(event, ...)
     if not opts.rawTransport and (event == "cnr_tick" or (event:sub(1, 4) == "cnr_")) then
       for livePid in pairs(env.names or { "Reinder", "Bob" }) do
         if not scopes[livePid] then env.attach(livePid) end
       end
+    end
+    if not opts.rawTransport and not opts.rawVehicleEvents and fixtureVehicleEvents[event] then
+      return env.fixtureVehicle(event, ...)
     end
     if opts.rawTransport or event:sub(1, 4) ~= "cnr_" or event == "cnr_tick" then
       local result = table.pack(env.rawCall(event, ...))
@@ -428,6 +512,21 @@ local function initialize(env, opts)
       return table.unpack(result, 1, result.n)
     end
     local pid, bytes = ...
+    if not opts.rawVehicleEvents and event == "cnr_myVehicle" and not env.operationScope(event, pid) then
+      local reported, registration = decodeJson(bytes), fixtureRegistration(pid)
+      if registration and registration.vid ~= reported.vid then
+        reported.instance = registration.instance
+        local owned = env.vehicles[pid]
+        local original = owned and owned[reported.vid]
+        if original and not original:find("{", 1, true) then
+          owned[reported.vid] = '{"jbm":"pickup"}'
+          env.rawCall(event, pid, env.packet(pid, encode(reported), event))
+          owned[reported.vid] = original
+          return
+        end
+        bytes = encode(reported)
+      end
+    end
     return env.rawCall(event, pid, env.packet(pid, bytes, event))
   end
   function env.connectClient(client, pid)

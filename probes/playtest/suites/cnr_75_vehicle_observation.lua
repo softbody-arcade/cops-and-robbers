@@ -146,11 +146,22 @@ local function install(ctx)
       noteFailure(ctx, packet, id or (key == s.action.key and s.action.id or nil), key)
     end
   end)
+  s.scopedVehicleReports = arcade.net and type(arcade.net.observeVehicle) == "function"
   wrap(_G, "TriggerServerEvent", function(event, payload)
-    if event ~= "cnr_aiVehicles" then return end
+    if event ~= "cnr_aiVehicles" and event ~= "cnr_vehicleReport" then return end
     local data = jsonDecode(payload)
-    for _, slot in ipairs(data and data.ai or {}) do
-      s.aiReports[slot.id] = slot
+    if event == "cnr_aiVehicles" then
+      for _, slot in ipairs(data and data.ai or {}) do s.aiReports[slot.id] = slot end
+    elseif s.action then
+      local meta = assert(data._cnr, "vehicle report did not have manager scope")
+      assert(type(meta.session) == "number" and type(meta.seq) == "number" and type(meta.attachment) == "string",
+        "vehicle report scope was incomplete")
+      assert(type(data.instance) == "number" and type(data.vid) == "number", "vehicle report had no registration")
+      local key = MPConfig.getPlayerServerID() .. "-" .. data.vid
+      local entry = MPVehicleGE.getVehicles()[key]
+      local id = entry and tonumber(entry.gameVehicleID)
+      noteFailure(ctx, "report " .. data.kind, id or (key == s.action.key and s.action.id or nil), key,
+        string.format("registration=%d slot=%s session=%d seq=%d", data.instance, tostring(data.slot), meta.session, meta.seq))
     end
   end)
   checkInstalled(s)
@@ -168,6 +179,13 @@ local function finish(ctx, id, key, extra)
   local a = assert(s.action, "controlled action was skipped")
   if ctx.t - a.started < SETTLE then return end
   assert(id and key, "missing local vehicle ID or BeamMP key")
+  if s.scopedVehicleReports then
+    local expected = ({ [NAMES.placement] = 0, [NAMES.denied] = 0, [NAMES.repair] = 1,
+      [NAMES.native] = 1, [NAMES.ai] = 1, [NAMES.rebuild] = 0 })[a.name]
+    local reports = count(a, "report reset", nil, key)
+    if expected then assert(reports == expected, string.format("expected %d scoped reset reports, observed %d", expected, reports)) end
+    extra = (extra and extra .. "; " or "") .. "scopedResetReports=" .. reports
+  end
   record(ctx, "end", id, key)
   s.action = nil
   ctx.pass(a.name, string.format("%s before=(%s) reset=%d spawn=%d beforeReplacement=%d replaced=%d destroy=%d " ..

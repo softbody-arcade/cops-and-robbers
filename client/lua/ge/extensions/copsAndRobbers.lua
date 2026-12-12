@@ -889,7 +889,7 @@ local function updatePendingPlacement(cars)
         pendingAISetup = nil
         onSetupAI(setup.data, setup.scope)
       end
-      owner.net.reply("cnr_myVehicle", { vid = event.vid, rebuild = placedRebuild }, event.scope)
+      owner.net.reply("cnr_myVehicle", { vid = event.vid, rebuild = placedRebuild }, event.scope, event.controller)
     elseif event.kind == "missing" then
       pendingRebuild = nil
       hudfeed.event("Your round car disappeared before placement", clock, "warn")
@@ -1144,7 +1144,7 @@ local function requestReset(kind)
     end
   end
   local cars = carsService()
-  if cars then cars.teleport(veh, pos, rot) end
+  if cars then cars.teleport(veh, pos, rot, "repair") end
 end
 
 local function protectedCleanup(fn, ...)
@@ -1397,6 +1397,11 @@ local function attachGame(arcade)
     serverRestart = serverRestart,
     leaveAfterFailure = leaveAfterFailure,
     vehicleDestroyed = vehicleDestroyed,
+    vehicleReportOwner = function(slot, controller)
+      for _, car in ipairs(ai.objects()) do
+        if car.id == slot and car.instance == controller then return car.obj end
+      end
+    end,
     watchable = roundCarIds,
     carName = ai.nameOf,
     snapshot = applySnapshot,

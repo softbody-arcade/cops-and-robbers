@@ -42,6 +42,30 @@ function cars.new(roster, messages, traffic)
     if recovering[key] == record then recovering[key] = nil end
   end
 
+  function c:reportRegistration(pid, vid)
+    local record = self:cleanupRegistration(pid, vid)
+    return record and record.report and record
+  end
+
+  function c:registerVehicleReport(record, slot, controller, operation)
+    if not record then return end
+    record.report = { vid = record.vid, instance = record.id, slot = slot, controller = controller, operation = operation }
+    return record
+  end
+
+  function c:vehicleRegistrations(pid)
+    local vehicles = {}
+    for _, record in pairs(roundOwned) do
+      if record.pid == pid and record.report then vehicles[#vehicles + 1] = record.report end
+    end
+    table.sort(vehicles, function(a, b) return a.vid < b.vid end)
+    return { vehicles = vehicles }
+  end
+
+  function c:publishVehicleRegistrations(pid)
+    return messages.send(pid, "cnr_vehicleRegistration", self:vehicleRegistrations(pid))
+  end
+
   function c:forgetRecoveryVehicle(pid, vid)
     local key = vehicleKey(pid, vid)
     recovering[key], prior[key] = nil, nil
@@ -63,8 +87,15 @@ function cars.new(roster, messages, traffic)
   end
 
   function c:vehicleGone(pid, vid)
-    local records = liveParkingRecord(pid, vid)
-    if records then parkVehicle(records, vid) end
+    local records, parkedVehicle = liveParkingRecord(pid, vid)
+    if parkedVehicle then
+      if parkedVehicle.present then
+        parkVehicle(records, vid)
+      else
+        records.live[vid] = nil
+        records.count = records.count - 1
+      end
+    end
     for _, history in pairs(parked[pid] or {}) do
       for _, claimed in pairs(history.claims) do
         if claimed.restoredVid == vid then claimed.restoredVid = nil end
@@ -154,8 +185,8 @@ function cars.new(roster, messages, traffic)
         oldRecords.count = oldRecords.count - 1
       end
     end
-    -- Admission provides candidate data. The native delete callback will
-    -- establish that a late spawn was actually owned before it was parked.
+    -- Admission records a candidate. Only committed inventory establishes
+    -- that the car was owned before a deletion can archive it.
     return recordPersonal(records, vid, data, false)
   end
 
@@ -331,6 +362,10 @@ function cars.new(roster, messages, traffic)
     end
   end
 
+  function c:wasPreRound(pid, vid)
+    return prior[vehicleKey(pid, vid)] ~= nil
+  end
+
   function c:isPreRound(pid, vid)
     local preRound = entries[pid] and entries[pid].preRound
     return preRound ~= nil and preRound[vid] == true
@@ -390,7 +425,7 @@ function cars.new(roster, messages, traffic)
     return self:confirmed(pid) and entries[pid].vid == nil
   end
 
-  function c:claim(pid, vid)
+  function c:claim(pid, vid, verified)
     local right
     if self:permitted(pid) then
       right = "permit"
@@ -399,20 +434,34 @@ function cars.new(roster, messages, traffic)
     else
       return nil
     end
+    local previous = self:confirmation(pid)
     local replaced = self:setActive(pid, vid)
+    if replaced and previous then previous.report = nil end
+    if verified then entries[pid].cleanup = self:registerCleanup(pid, vid) end
     entries[pid].permitted = nil
     entries[pid].placementPending = true
     if self:confirmed(pid) then self:publish() end
     return right, replaced
   end
 
-  function c:confirm(pid, vid)
+  function c:confirmation(pid)
+    local entry = entries[pid]
+    local record = entry and entry.vid and self:reportRegistration(pid, entry.vid)
+    if record and record == entry.cleanup then return record end
+  end
+
+  function c:confirm(pid, vid, controller, operation, replace)
+    local previous = self:confirmation(pid)
     local replaced = self:setActive(pid, vid)
     local entry = entries[pid]
     local key = vehicleKey(pid, vid)
-    if entry.cleanup ~= roundOwned[key] or not entry.cleanup or entry.rebuild ~= nil then
+    if entry.cleanup ~= roundOwned[key] or not entry.cleanup or entry.rebuild ~= nil or replace
+      or (previous and operation ~= previous.report.operation) then
+      if previous then previous.report = nil end
       entry.cleanup = self:registerCleanup(pid, vid)
     end
+    if not entry.cleanup.report then self:registerVehicleReport(entry.cleanup, nil, controller, operation) end
+    prior[key] = nil
     entry.confirmed = true
     entry.placementPending = nil
     entry.permitted = nil

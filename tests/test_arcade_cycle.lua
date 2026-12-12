@@ -325,11 +325,10 @@ test("deleting a confirmed car allows one immediate replacement above the traffi
   assertEq(f.published[3], "7-4")
   assertEq(f.cycle:onVehicleSpawn(7, 5, vehiclePacket), 1)
   assertEq(f.cycle:onVehicleReset(7, 4), nil)
-  assertEq(f.events[5].kind, "reset")
-  assertEq(f.events[5].facts.activeVid, 4)
+  assertEq(#f.events, 4)
 end)
 
-test("only a notifying edit delivers its once-decoded packet to the game", function()
+test("native edit admission decodes policy data without invoking game effects", function()
   local verdict = { allow = true, notify = false }
   local f = vehicleFixture(verdict)
   assertEq(f.cycle:onVehicleEdited(7, 4, vehiclePacket), 0)
@@ -339,13 +338,7 @@ test("only a notifying edit delivers its once-decoded packet to the game", funct
   assertEq(f.decodes, 2)
   assertEq(f.checked.kind, "edit")
   assertEq(f.checked.decoded.vcf.parts.engine, "stock")
-  local edit = f.events[1]
-  assertEq(edit.kind, "edit")
-  assertEq(edit.pid, 7)
-  assertEq(edit.vid, 4)
-  assertEq(edit.decoded, f.checked.decoded)
-  assertEq(edit.facts, f.checked.facts)
-  assertEq(edit.now, 20)
+  assertEq(#f.events, 0)
 end)
 
 MP, Util = savedMP, savedUtil
