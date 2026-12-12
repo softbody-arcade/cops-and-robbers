@@ -20,7 +20,7 @@ function cars.new(roster, messages, traffic)
     return type(vehicles) == "table" and vehicles or {}
   end
 
-  local function vehicleKey(pid, vid) return pid .. "-" .. vid end
+  local function vehicleKey(pid, vid) return string.format("%d-%d", pid, vid) end
 
   function c:registerCleanup(pid, vid)
     local key = vehicleKey(pid, vid)

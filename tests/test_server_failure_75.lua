@@ -68,10 +68,10 @@ local function recovery(f)
   assertEq(f.ctx.settings:get("autoNextDelaySeconds"), 5)
 end
 
-local function run(f, placeTraffic)
+local function run(f, placeTraffic, runnerAck)
   local env = f.env
   env.startRound()
-  env.call("cnr_myVehicle", 1, '{"vid":0}')
+  env.call("cnr_myVehicle", 1, runnerAck or '{"vid":0}')
   env.call("cnr_myVehicle", 2, '{"vid":0}')
   if placeTraffic then
     assertEq(f.ctx.traffic:openCount(1), 1)
@@ -239,9 +239,9 @@ failureTest("practice cleanup removes registered AI and releases parked bystande
   recovery(f)
 end)
 
-failureTest("a failed release cannot remove a new lobby car using the same vehicle ID", function(f)
+failureTest("a failed release cannot remove a new lobby car with the integer form of the same vehicle ID", function(f)
   local env = f.env
-  run(f)
+  run(f, false, '{"vid":0.0}')
   local remove = MP.RemoveVehicle
   MP.RemoveVehicle = function(pid, vid)
     if pid == 1 then error("release fixture", 0) end
@@ -337,9 +337,10 @@ for _, seam in ipairs({ "roundFinished", "boardView", "cleanup", "roundEnd send"
   end)
 end
 
-for _, deliver in ipairs({ false, true }) do
-  failureTest("recovery restores connected controls when the result send throws " ..
-    (deliver and "after" or "before") .. " delivery", function(f)
+for _, failure in ipairs({ "before delivery", "after delivery", "before delivery and the first lobby send fails" }) do
+  local deliver = failure == "after delivery"
+  local missLobby = failure == "before delivery and the first lobby send fails"
+  failureTest("recovery restores connected controls when the result send throws " .. failure, function(f)
     local env = f.env
     local client = bootWireClient()
     local wire = env.connectClient(client, 1)
@@ -362,7 +363,12 @@ for _, deliver in ipairs({ false, true }) do
     wire:down()
     local send = MP.TriggerClientEvent
     local resultAttempts = 0
+    local failedLobby = false
     MP.TriggerClientEvent = function(pid, event, data)
+      if missLobby and not failedLobby and event == "cnr_lobby" and decodeJson(data).recovering then
+        failedLobby = true
+        error("first recovery view not delivered", 0)
+      end
       if event ~= "cnr_roundEnd" then return send(pid, event, data) end
       resultAttempts = resultAttempts + 1
       if deliver then send(pid, event, data) end
@@ -370,6 +376,11 @@ for _, deliver in ipairs({ false, true }) do
     end
     wire:send("cnr_panel", { action = "command", text = "end" })
     wire:down()
+    if missLobby then
+      assertEq(failedLobby, true)
+      env.call("cnr_tick")
+      wire:down()
+    end
     client.run(client.tick, 0.25)
     assertEq(resultAttempts, 1)
     assertEq(client.actionFilter.cnr_locked, false)
