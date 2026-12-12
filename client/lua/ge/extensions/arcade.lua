@@ -404,6 +404,10 @@ function M.onVehicleResetted(id)
   runEngine("nativeReset", cars.nativeReset, id)
 end
 
+function M.onSetClusterPosRelRot(id)
+  runEngine("clusterMoved", cars.clusterMoved, id)
+end
+
 local function vehicleCycleSwitch(dir, player, vehId)
   if (player or 0) ~= 0 then return end
   local spectatingOK, spectating = game.call("spectating")

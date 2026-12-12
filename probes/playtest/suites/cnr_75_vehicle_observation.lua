@@ -132,10 +132,11 @@ local function install(ctx)
       noteFailure(ctx, "requestReset", id, owned(id), tostring(kind))
     end
   end)
-  wrap(arcade.cars, "teleport", function(veh)
+  wrap(arcade.cars, "teleport", function(veh, _, _, reason)
     if s.action then
       local id = veh:getID()
-      local event = s.dispatchReset == id and "corrective teleport" or "cars.teleport"
+      local correction = reason == "correction" or s.dispatchReset == id
+      local event = correction and "corrective teleport" or "cars.teleport"
       noteFailure(ctx, event, id, owned(id))
     end
   end)
@@ -147,6 +148,14 @@ local function install(ctx)
     end
   end)
   s.scopedVehicleReports = arcade.net and type(arcade.net.observeVehicle) == "function"
+  if s.scopedVehicleReports then
+    s.vehicleRegistrations = {}
+    wrap(arcade.cars, "vehicleRegistrations", function(packet)
+      local current = {}
+      for _, row in ipairs(packet.vehicles) do current[row.vid] = row end
+      s.vehicleRegistrations = current
+    end)
+  end
   wrap(_G, "TriggerServerEvent", function(event, payload)
     if event ~= "cnr_aiVehicles" and event ~= "cnr_vehicleReport" then return end
     local data = jsonDecode(payload)
@@ -157,9 +166,21 @@ local function install(ctx)
       assert(type(meta.session) == "number" and type(meta.seq) == "number" and type(meta.attachment) == "string",
         "vehicle report scope was incomplete")
       assert(type(data.instance) == "number" and type(data.vid) == "number", "vehicle report had no registration")
+      if s.scopedVehicleReports then
+        local current = assert(s.vehicleRegistrations[data.vid], "vehicle report had no current registration")
+        assert(current.instance == data.instance and current.slot == data.slot, "vehicle report used a superseded registration")
+      end
       local key = MPConfig.getPlayerServerID() .. "-" .. data.vid
       local entry = MPVehicleGE.getVehicles()[key]
       local id = entry and tonumber(entry.gameVehicleID)
+      if s.scopedVehicleReports and key == s.action.key and data.kind == "reset" then
+        if s.action.name == NAMES.ai then
+          local current = s.vehicleRegistrations[data.vid]
+          assert(data.slot == -10 and current.controller == s.action.instance, "reset report used a different Practice AI slot")
+        elseif s.action.name == NAMES.native or s.action.name == NAMES.repair then
+          assert(data.slot == nil, "driver reset report used an AI slot")
+        end
+      end
       noteFailure(ctx, "report " .. data.kind, id or (key == s.action.key and s.action.id or nil), key,
         string.format("registration=%d slot=%s session=%d seq=%d", data.instance, tostring(data.slot), meta.session, meta.seq))
     end
@@ -183,7 +204,15 @@ local function finish(ctx, id, key, extra)
     local expected = ({ [NAMES.placement] = 0, [NAMES.denied] = 0, [NAMES.repair] = 1,
       [NAMES.native] = 1, [NAMES.ai] = 1, [NAMES.rebuild] = 0 })[a.name]
     local reports = count(a, "report reset", nil, key)
-    if expected then assert(reports == expected, string.format("expected %d scoped reset reports, observed %d", expected, reports)) end
+    if expected then
+      assert(reports == expected, string.format("expected %d scoped reset reports, observed %d", expected, reports))
+      local expectedNative = ({ [NAMES.placement] = 2, [NAMES.denied] = 0, [NAMES.repair] = 1,
+        [NAMES.native] = 2, [NAMES.ai] = 1, [NAMES.rebuild] = 2 })[a.name]
+      local resets = count(a, "onVehicleResetted", id)
+      local packets = count(a, "Or", nil, key)
+      assert(resets == expectedNative and packets == expectedNative,
+        string.format("expected %d native reset callbacks and packets, observed callbacks=%d packets=%d", expectedNative, resets, packets))
+    end
     extra = (extra and extra .. "; " or "") .. "scopedResetReports=" .. reports
   end
   record(ctx, "end", id, key)
@@ -240,7 +269,11 @@ local function selectAI(s)
       local id = slot.obj:getID()
       local key = owned(id)
       local report = s.aiReports[slot.id]
-      if key and report and report.instance == slot.instance and tonumber(report.vid) == tonumber(key:match("%-(%d+)$")) then
+      local vid = key and tonumber(key:match("%-(%d+)$"))
+      local registration = s.scopedVehicleReports and s.vehicleRegistrations[vid]
+      if vid and report and report.instance == slot.instance and tonumber(report.vid) == vid
+        and (not s.scopedVehicleReports or registration and registration.slot == slot.id
+          and registration.controller == slot.instance) then
         return slot.obj, key, id, slot.instance
       end
     end
@@ -507,7 +540,11 @@ return function(h)
       end
       local detail = string.format("%s correctiveCalls=%d laterClusterCallbacks=%d laterResetCallbacks=%d",
         target(a.id, key), corrections, laterClusters, laterResets)
-      ctx.check(NAMES.correction, corrections > 0, detail)
+      local completed = corrections > 0
+      if ctx.state.scopedVehicleReports then
+        completed = corrections == 1 and laterClusters == 1 and laterResets == 1
+      end
+      ctx.check(NAMES.correction, completed, detail)
       return true
     end
   end)

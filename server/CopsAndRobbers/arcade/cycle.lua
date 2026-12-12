@@ -60,6 +60,7 @@ function M.new(services, manifest)
   local replacements = ctx.roster:perPlayer("vehicleReplacements", "late")
   local reconcileDeletedVehicles
   local diagnosticSession, diagnostics
+  local resetHeadstartSession, resetHeadstartRev
   local refusalLoggedAt = ctx.roster:perPlayer("refusalLoggedAt", "early")
   ctx.round, ctx.panel = {}, {}
   ctx.version = manifest.version
@@ -199,7 +200,12 @@ function M.new(services, manifest)
       end
       return { operation = pending or false, phase = pending and pending.continuous == true }
     end
-    if event == "cnr_vehicleReport" then return { phase = packet.kind == "reset" } end
+    if event == "cnr_vehicleReport" then
+      local meta = packet._cnr
+      local fromHeadstart = session.phaseName == "running" and session.session == resetHeadstartSession
+        and type(meta) == "table" and meta.phaseRev == resetHeadstartRev
+      return { phase = packet.kind == "reset" and not fromHeadstart }
+    end
     if event == "cnr_clientFault" or event == "cnr_restorePersonal" then return {} end
     if event == "cnr_panel" or event == "cnr_board" then
       local action = packet.action
@@ -289,6 +295,35 @@ function M.new(services, manifest)
     if type(owned) == "table" then return owned end
   end
 
+  local function currentAdmissions(pid)
+    local slots = admissions[pid] or {}
+    for vid, candidates in pairs(slots) do
+      for data, record in pairs(candidates) do
+        if not sameScope(pid, record)
+          or (record.operationKind and session:pending(record.operationKind, pid) ~= record.operation) then
+          candidates[data] = nil
+        end
+      end
+      if not next(candidates) then slots[vid] = nil end
+    end
+    return slots
+  end
+
+  local function pendingAISpawns(slots, vid)
+    local count = 0
+    for nativeId, candidates in pairs(slots) do
+      if nativeId ~= vid then
+        for _, record in pairs(candidates) do
+          if record.operationKind == "ai" then
+            count = count + 1
+            break
+          end
+        end
+      end
+    end
+    return count
+  end
+
   local function checkVehicle(kind, pid, vid, data)
     local decoded = M.parseVehicleData(data)
     local spawn = kind == "spawn"
@@ -298,6 +333,8 @@ function M.new(services, manifest)
     end
     if spawn and session then reconcileDeletedVehicles(pid, inventory(pid)) end
     local facts, at = vehicleFacts(pid, vid), now()
+    local slots = spawn and session and currentAdmissions(pid)
+    if slots then facts.pendingAISpawns = pendingAISpawns(slots, vid) end
     local verdict = { allow = true }
     if game then verdict = y:dispatch("checkVehicle", kind, pid, vid, decoded, facts) end
     if not verdict.allow then
@@ -321,18 +358,21 @@ function M.new(services, manifest)
       if ctx.cars:vehicles(pid)[vid] and (state == "round" or ctx.cars:cleanupRegistration(pid, vid)) then
         return refuseVehicle(kind, pid, vid, decoded and decoded.jbm, verdict.reason, at)
       end
+      local player = session.players[pid]
+      local candidates = slots[vid] or {}
+      if candidates[data] then return 0 end
       if parked and not ctx.cars:recordBystanderVehicle(pid, session.session, vid, kind, decoded) then
         return refuseVehicle(kind, pid, vid, decoded and decoded.jbm, "Too many parked vehicles", at)
       end
-      local player = session.players[pid]
-      if player then
-        local slots = admissions[pid] or {}
-        slots[vid] = {
-          session = session.session, attachment = player.attachment, data = decoded,
-          operation = session:pending("car", pid), roundCar = verdict.roundCar, notify = verdict.notify,
-          parked = parked, previous = ctx.cars:cleanupRegistration(pid, vid),
+      if player and type(data) == "string" then
+        local operationKind = verdict.aiSpawn and "ai" or (verdict.roundCar and "car" or nil)
+        candidates[data] = {
+          session = session.session, attachment = player.attachment,
+          operationKind = operationKind, operation = operationKind and session:pending(operationKind, pid),
+          roundCar = verdict.roundCar, notify = verdict.notify, parked = parked,
+          previous = ctx.cars:cleanupRegistration(pid, vid),
         }
-        admissions[pid] = slots
+        slots[vid], admissions[pid] = candidates, slots
       end
     elseif parked then
       local observed = M.parseVehicleData(ctx.cars:vehicles(pid)[vid])
@@ -350,22 +390,22 @@ function M.new(services, manifest)
 
   function y:postVehicleSpawn(allowed, pid, vid, data)
     self:run("verify vehicle spawn", function()
-      local slots = admissions[pid]
-      local record = slots and slots[vid]
-      if not record or not sameScope(pid, record) then return end
-      local decoded = M.parseVehicleData(data)
-      local observed = M.parseVehicleData(ctx.cars:vehicles(pid)[vid])
-      if not sameVehicleData(record.data, decoded) or record.data.vid ~= decoded.vid then return end
+      local slots = currentAdmissions(pid)
+      local candidates = slots[vid]
+      local record = candidates and candidates[data]
+      if not record then return end
       if not allowed then
-        slots[vid] = nil
+        candidates[data] = nil
+        if not next(candidates) then slots[vid] = nil end
         return
       end
+      local decoded = M.parseVehicleData(data)
+      local observed = M.parseVehicleData(ctx.cars:vehicles(pid)[vid])
       if not sameVehicleData(decoded, observed) or decoded.vid ~= observed.vid then return end
-      slots[vid] = nil
       if record.previous ~= ctx.cars:cleanupRegistration(pid, vid) then return end
+      slots[vid] = nil
       local facts, at = vehicleFacts(pid, vid), now()
       if record.roundCar then
-        if record.operation ~= session:pending("car", pid) then return end
         local right, replaced = ctx.cars:claim(pid, vid, true)
         if not right then return end
         if replaced then
@@ -501,6 +541,8 @@ function M.new(services, manifest)
     local owned = inventory(pid)
     if not owned or not owned[vid] then return end
     if kind == "reset" then
+      local phase = session.phaseName
+      if phase ~= "running" and phase ~= "headstart" then return end
       diagnostic(pid, vid, "report")
       self:dispatch("onVehicleReport", kind, pid, packet.slot, nil, now())
     elseif kind == "edit" and type(packet.data) == "table" and type(packet.data.jbm) == "string"
@@ -616,6 +658,11 @@ function M.new(services, manifest)
   function ctx.round:phase(name)
     if not session then return end
     session:phase(name)
+    if name == "headstart" then
+      resetHeadstartSession, resetHeadstartRev = session.session, session.phaseRev
+    elseif name ~= "running" then
+      resetHeadstartSession, resetHeadstartRev = nil, nil
+    end
     for pid, slots in pairs(session.operations) do
       for kind, record in pairs(slots) do
         if phaseBound[kind] or (kind == "car" and (name == "picking" or record.event == "cnr_rebuild")) then

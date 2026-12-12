@@ -30,9 +30,10 @@ local function withRound(name, check, options)
     end
     local env
     local ok, err = xpcall(function()
-      env = serverBoot.boot({ config = '{"headStartSeconds":0,"runnerCountdownSeconds":0,"trafficPerPlayer":0}',
-        vehicles = { [1] = { [0] = encode(base) }, [2] = { [0] = encode(base) } }, rawVehicleEvents = true })
       options = options or {}
+      env = serverBoot.boot({ config = encode({ headStartSeconds = options.headstart or 0, runnerCountdownSeconds = 0,
+        trafficPerPlayer = 0 }), vehicles = { [1] = { [0] = encode(base) }, [2] = { [0] = encode(base) } },
+        rawVehicleEvents = true })
       if options.client then
         local client = bootWireClient({ pid = 1, engineFakes = true })
         local wire = env.connectClient(client, 1)
@@ -98,7 +99,7 @@ local function withRound(name, check, options)
       env.positions[2] = 300
       env.clock = 10
       env.call("cnr_tick")
-      assertEq(instance.current.state, "running")
+      assertEq(instance.current.state, options.headstart and "headstart" or "running")
       check(env, instance)
     end, debug.traceback)
     game.new = original
@@ -298,22 +299,29 @@ withRound("client repair waits for completion and only the native reset before c
     client.run(function()
       local state = arcade.net.scope()
       state.seq = state.seq + 1
-      client.rawFire("cnr_state", { resetAllowed = on, _cnr = state })
+      client.rawFire("cnr_state", encode({ resetAllowed = on, _cnr = state }))
     end)
   end
   allowed(false)
   client.run(client.pressReset, "place")
   assertEq(reports(), 0, "denied reset input")
   allowed(true)
+  local teleports = client.teleported or 0
   client.run(client.pressReset, "place")
+  assertEq(client.teleported, teleports + 1, "the allowed input started a repair")
   assertEq(reports(), 0, "repair started with no reset callback")
   client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  assertEq(reports(), 0, "repair reset before the cluster callback")
+  client.run(client.engineHook, "onSetClusterPosRelRot", client.veh.id, 0)
   assertEq(reports(), 1, "completed repair")
   bridge:up()
   assertEq(notes(game, "illegalReset"), 0)
   game.current.resetTrackers[1]:block(env.clock + 10)
   client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.tick, 0.1)
   client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.engineHook, "onSetClusterPosRelRot", client.veh.id, 0)
+  client.run(client.tick, 0.1)
   assertEq(reports(), 2, "one native reset with its manager correction")
   bridge:up()
   assertEq(notes(game, "illegalReset"), 1)
@@ -370,4 +378,171 @@ withRound("edit observes committed inventory and snapshot preserves the current 
   env.rawCall("cnr_vehicleReport", 1, pending)
   assertEq(notes(game, "partsChanged"), 1)
   assertEq(registration(env, 1).instance, current.instance)
+end)
+
+local function resetReports(client)
+  local reports = {}
+  for _, message in ipairs(client.wire) do
+    if message.ev == "cnr_vehicleReport" then
+      local packet = decodeJson(message.data)
+      if packet.kind == "reset" then reports[#reports + 1] = packet end
+    end
+  end
+  return reports
+end
+
+local function allowRepair(env, game)
+  local tracker = game.current.resetTrackers[1]
+  tracker:grant(env.clock, 60)
+  env.client.run(function()
+    local state = arcade.net.scope()
+    state.seq = state.seq + 1
+    env.client.rawFire("cnr_state", encode({ resetAllowed = true, _cnr = state }))
+  end)
+end
+
+withRound("an absent corrective echo cannot swallow a later independent reset", function(env, game)
+  local client = env.client
+  env.bridge:down()
+  game.current.resetTrackers[1]:block(env.clock + 60)
+  client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.tick, 8)
+  assertEq(#resetReports(client), 1)
+  client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.tick, 0.1)
+  assertEq(#resetReports(client), 2)
+  env.bridge:up()
+  assertEq(notes(game, "illegalReset"), 2)
+end, { client = true })
+
+withRound("an observed headstart repair keeps its origin across release", function(env, game)
+  local client = env.client
+  env.bridge:down()
+  allowRepair(env, game)
+  local origin = client.manager.net.scope()
+  local tracker = game.current.resetTrackers[1]
+  local consume, calls = tracker.consume, 0
+  function tracker:consume(at)
+    calls = calls + 1
+    return consume(self, at)
+  end
+  local teleports = client.teleported or 0
+  client.run(client.pressReset, "place")
+  assertEq(client.teleported, teleports + 1, "repair started during headstart")
+  assertEq(#resetReports(client), 0)
+  client.run(client.tick, 0.1)
+  env.clock = 30
+  env.call("cnr_tick")
+  env.bridge:down()
+  assertEq(game.current.state, "running")
+  client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.engineHook, "onSetClusterPosRelRot", client.veh.id, 0)
+  local repairs = resetReports(client)
+  assertEq(#repairs, 1)
+  assertEq(repairs[1]._cnr.phaseRev, origin.phaseRev)
+  env.bridge:up()
+  assertEq(notes(game, "illegalReset"), 0)
+  assertEq(calls, 1, "the server consumed the allowance")
+
+  local oldPhase = decodeJson(env.packet(1, encode({ kind = "reset", vid = repairs[1].vid,
+    instance = repairs[1].instance }), "cnr_vehicleReport"))
+  oldPhase._cnr.phaseRev = origin.phaseRev - 1
+  oldPhase._cnr.attachment = repairs[1]._cnr.attachment
+  oldPhase._cnr.seq = repairs[1]._cnr.seq + 1
+  env.rawCall("cnr_vehicleReport", 1, encode(oldPhase))
+  assertEq(calls, 1, "a countdown report cannot score in the chase")
+end, { client = true, headstart = 20 })
+
+withRound("late placement echoes with a reset and cluster in the same frame do not score", function(env, game)
+  local client = env.client
+  env.bridge:down()
+  game.current.resetTrackers[1]:block(env.clock + 60)
+  client.run(function()
+    for _ = 1, 2 do client.engineHook("onVehicleResetted", client.veh.id) end
+    for _ = 1, 2 do client.engineHook("onSetClusterPosRelRot", client.veh.id, 0) end
+    client.tick(0.1)
+  end)
+  assertEq(#resetReports(client), 0)
+  client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.tick, 0.1)
+  assertEq(#resetReports(client), 1)
+  env.bridge:up()
+  assertEq(notes(game, "illegalReset"), 1)
+end, { client = true })
+
+withRound("the first reset takes its cluster when a direct reset follows in the same frame", function(env, game)
+  local client = env.client
+  env.bridge:down()
+  allowRepair(env, game)
+  client.run(client.pressReset, "place")
+  client.run(function()
+    client.engineHook("onVehicleResetted", client.veh.id)
+    client.veh.pos = client.veh.pos + vec3(3, 0, 0)
+    local independentPosition = client.veh.pos
+    arcade.cars.ownCarStep()
+    client.engineHook("onVehicleResetted", client.veh.id)
+    client.engineHook("onSetClusterPosRelRot", client.veh.id, 0)
+    client.veh.pos = vec3(500, 500, 0)
+    client.tick(0.1)
+    assertEq(client.veh.pos, independentPosition, "the correction uses the independently reset car's sampled pose")
+  end)
+  assertEq(#resetReports(client), 2)
+  env.bridge:up()
+  assertEq(notes(game, "illegalReset"), 0)
+end, { client = true })
+
+withRound("an unrelated clustered reset cannot complete a dropped repair", function(env, game)
+  local client = env.client
+  env.bridge:down()
+  allowRepair(env, game)
+  local teleports = client.teleported or 0
+  client.run(client.pressReset, "place")
+  assertEq(client.teleported, teleports + 1)
+  client.run(client.tick, 8)
+  client.run(client.engineHook, "onVehicleResetted", client.veh.id)
+  client.run(client.engineHook, "onSetClusterPosRelRot", client.veh.id, 0)
+  client.run(client.tick, 0.1)
+  assertEq(#resetReports(client), 0)
+end, { client = true })
+
+withRound("an unrelated pre-spawn callback cannot replace the matching reservation", function(env)
+  local old = registration(env, 1)
+  env.vehicles[1][0] = nil
+  env.rawCall("onVehicleDeleted", 1, 0)
+  local currentPacket, stalePacket = encode(tuned), encode(base)
+  assertEq(env.rawCall("onVehicleSpawn", 1, 0, currentPacket), 0)
+  assertEq(env.rawCall("onVehicleSpawn", 1, 0, stalePacket), 0)
+  env.rawCall("postVehicleSpawn", false, 1, 0, stalePacket)
+  env.vehicles[1][0] = currentPacket
+  env.rawCall("postVehicleSpawn", true, 1, 0, currentPacket)
+  assert(registration(env, 1).instance ~= old.instance)
+end)
+
+test("AI-only admission reserves at most three pending native spawns", function()
+  local env = serverBoot.boot({ maxCars = 7, rawVehicleEvents = true })
+  local ok, err = xpcall(function()
+    env.call("cnr_sitOut", 1, '{"on":true}')
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, encode({ model = model, config = config }))
+    assertEq(decodeJson(assert(env.lastSent("cnr_setupAI")).data).aiOnly, true)
+    local packet = encode(base)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 1, packet), 0)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 1, packet), 0)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 2, packet), 0)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 3, packet), 0)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 4, packet), 1)
+    env.rawCall("postVehicleSpawn", false, 1, 2, encode(tuned))
+    assertEq(env.rawCall("onVehicleSpawn", 1, 4, packet), 1)
+    env.rawCall("postVehicleSpawn", false, 1, 2, packet)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 4, packet), 0)
+    env.vehicles[1][1] = packet
+    env.rawCall("postVehicleSpawn", true, 1, 1, packet)
+    assertEq(env.rawCall("onVehicleSpawn", 1, 5, packet), 1)
+    env.panel(1, "stop")
+    env.panel(1, "test runner")
+    env.call("cnr_vehiclePicked", 1, encode({ model = model, config = config }))
+    assertEq(env.rawCall("onVehicleSpawn", 1, 5, packet), 0, "expired Practice admissions do not use a new allowance")
+  end, debug.traceback)
+  env.cleanup()
+  assert(ok, err)
 end)

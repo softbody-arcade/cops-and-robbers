@@ -21,6 +21,7 @@ local boot, ack, resync, resyncId, blockedAt, failedRound
 local elapsed, alternate, outgoing = 0, false, 0
 local version, onVersion, onSnapshot
 local started = false
+local resetHeadstart
 
 local function transmit(event, packet)
   if not TriggerServerEvent then return false end
@@ -127,7 +128,11 @@ function M.report(event, payload, scope)
 end
 
 function M.observeVehicle(payload, scope)
-  if not M.matches(scope, payload.kind == "reset") or M.recovering(scope) then return false end
+  if not M.matches(scope) or M.recovering(scope) then return false end
+  if payload.kind == "reset" then
+    local fromHeadstart = state.phase == "running" and resetHeadstart and scope.phaseRev == resetHeadstart.phaseRev
+    if not M.vehicleResetPhase() or (not M.matches(scope, true) and not fromHeadstart) then return false end
+  end
   return sendScoped("cnr_vehicleReport", payload, scope, M.scope())
 end
 
@@ -192,6 +197,11 @@ local function reconcile(pending, view)
 end
 
 local function advance(previous, scope, phase)
+  if phase == "headstart" then
+    resetHeadstart = scope
+  elseif phase ~= "running" or not M.matches(resetHeadstart) then
+    resetHeadstart = nil
+  end
   if not previous or previous.attachment ~= scope.attachment or previous.session ~= scope.session then
     operations, receipts = {}, {}
   elseif previous.phaseRev ~= scope.phaseRev then
@@ -344,7 +354,7 @@ end
 function M.leave()
   state:leave()
   boot, ack, resync, resyncId, blockedAt = nil, nil, nil, nil, nil
-  outgoing, failedRound = 0, nil
+  outgoing, failedRound, resetHeadstart = 0, nil, nil
   operations, receipts = {}, {}
   if started then restartBootstrap() end
 end

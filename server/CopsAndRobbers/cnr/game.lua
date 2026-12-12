@@ -557,10 +557,12 @@ function M.new(ctx, checkpoint)
       local watching = spawn and "You can't spawn a car while watching the AI" or nil
       if current.state == "picking" then return vehicleVerdict(not spawn, watching) end
       local model = current.vehicle and current.vehicle.model
-      if not model or not decoded or decoded.jbm ~= model or (spawn and self.aiSpawnsLeft <= 0) then
+      if not model or not decoded or decoded.jbm ~= model or (spawn and self.aiSpawnsLeft <= (facts.pendingAISpawns or 0)) then
         return vehicleVerdict(false, watching)
       end
-      return vehicleVerdict(true)
+      local verdict = vehicleVerdict(true)
+      verdict.aiSpawn = spawn
+      return verdict
     end
     local roundPlayer = self:roundCarActive() and current.players[pid] ~= nil
     local roundSpawn = spawn and roundPlayer and not current.test

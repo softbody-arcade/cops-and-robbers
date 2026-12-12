@@ -19,7 +19,9 @@ local PENDING_DESTROYS = "arcade/pendingCarDestroyNotices"
 local round, placement, retired, lastPose, roundModel
 local frozen = false
 local lastFreezeAssert, modesHoldUntil, lastModesCapture = 0, 0, 0
-local registrations, resetOperations, retirements = {}, {}, {}
+local registrations, retirements = {}, {}
+local resetMoves, resetFrame = {}, {}
+local frame = 0
 local placingRound
 local modesState = carModes.new()
 local modesFile = carModes.FILE
@@ -139,11 +141,8 @@ end
 
 function M.teleport(veh, pos, rot, reason)
   if not placingRound and not placement then
-    local id = veh:getID()
-    local pending = resetOperations[id] or {}
-    pending[#pending + 1] = { vehicle = veh, round = round,
-      observed = reason == "repair" and observation("reset", veh) or nil }
-    resetOperations[id] = pending
+    resetMoves[veh:getID()] = { vehicle = veh, lifetime = round, frame = frame,
+      repair = reason == "repair" and net.vehicleResetPhase() and observation("reset", veh) or nil }
   end
   lastPose = { pos = pos, rot = rot }
   spawn.safeTeleport(veh, pos, rot)
@@ -230,7 +229,7 @@ function M.vehicleReplaced(id)
     end
     round.replacing = true
   end
-  resetOperations[id] = nil
+  resetMoves[id] = nil
   disposable[id] = nil
 end
 
@@ -257,8 +256,7 @@ function M.vehicleSpawned(id)
         local data = vehicleData(veh)
         net.send("cnr_myVehicle", { vid = replacement.record.vid, instance = replacement.record.instance,
           data = data }, replacement.scope, round.placement)
-        -- The replacement can emit a reset before the server publishes its new registration.
-        resetOperations[id] = { { vehicle = veh, round = round } }
+        resetMoves[id] = { vehicle = veh, lifetime = round, frame = frame }
       end
     elseif veh then
       local data = vehicleData(veh)
@@ -301,7 +299,7 @@ function M.forget(id)
       retirements[record] = net.scope()
     end
   end
-  resetOperations[id] = nil
+  resetMoves[id] = nil
   disposable[id] = nil
   return false
 end
@@ -336,7 +334,7 @@ function M.placeRound(name, opt, pos, rot, initialGrid, current, opts)
   M.cancelCleanup()
   local id = veh:getID()
   newRound(id, opts and opts.practice)
-  resetOperations[id] = nil
+  resetMoves[id] = nil
   retired = nil
   if initialGrid then pos, rot = nil, nil end
   placement = { at = clock.now() + SETUP_DELAY, pos = pos, rot = rot, id = id, model = name,
@@ -456,7 +454,8 @@ function M.endRound()
   if frozen then sendFreeze(false) end
   frozen = false
   round, placement, lastPose, retired, roundModel = nil, nil, nil, nil, nil
-  placingRound, registrations, resetOperations, retirements = nil, {}, {}, {}
+  placingRound, registrations, retirements = nil, {}, {}
+  resetMoves, resetFrame, frame = {}, {}, 0
 end
 
 function M.ownCarStep()
@@ -473,7 +472,28 @@ function M.ownCarStep()
   end
 end
 
+local function finishNativeReset(reset)
+  if getObjectByID(reset.id) ~= reset.vehicle then return end
+  sendObservation(reset.report)
+  if reset.pose and reset.lifetime == round and carUtil.ownVehicle() == reset.vehicle then
+    M.teleport(reset.vehicle, reset.pose.pos, reset.pose.rot, "correction")
+  end
+end
+
 function M.vehicleReportStep()
+  local callbacks = resetFrame
+  resetFrame = {}
+  for _, reset in ipairs(callbacks) do
+    if not reset.moved then
+      if resetMoves[reset.id] == reset.move then resetMoves[reset.id] = nil end
+      finishNativeReset(reset)
+    end
+  end
+  frame = frame + 1
+  for id, move in pairs(resetMoves) do
+    -- Safe teleport queues its callback for the next engine frame.
+    if frame > move.frame + 1 then resetMoves[id] = nil end
+  end
   for vid, record in pairs(registrations) do
     if not net.matches(record.scope) then
       registrations[vid] = nil
@@ -498,20 +518,33 @@ end
 
 function M.nativeReset(id)
   local veh = getObjectByID(id)
-  if not veh then return end
-  local pending = resetOperations[id]
-  if pending then
-    local operation = table.remove(pending, 1)
-    if #pending == 0 then resetOperations[id] = nil end
-    if operation.vehicle == veh and operation.round == round then
-      sendObservation(operation.observed)
+  if not veh or placingRound or (round and round.id == id and (placement or round.replacing)) then return end
+  local move = resetMoves[id]
+  if move and (move.vehicle ~= veh or move.lifetime ~= round) then move = nil end
+  local report = net.vehicleResetPhase() and observation("reset", veh)
+  local pose = active() and carUtil.ownVehicle() == veh and lastPose
+  local reset = { id = id, vehicle = veh, lifetime = round, report = report, pose = pose, move = move }
+  if move or report then
+    resetFrame[#resetFrame + 1] = reset
+  else
+    finishNativeReset(reset)
+  end
+end
+
+function M.clusterMoved(id)
+  -- A movement reset is followed by the cluster callback in the same engine frame.
+  -- Unpaired callbacks are independent native resets, even after an incomplete teleport.
+  for _, reset in ipairs(resetFrame) do
+    if reset.id == id and not reset.moved and getObjectByID(id) == reset.vehicle then
+      reset.moved = true
+      local move = reset.move
+      if move and resetMoves[id] == move then
+        resetMoves[id] = nil
+        sendObservation(move.repair)
+      end
       return
     end
   end
-  if placingRound or (round and round.id == id and (placement or round.replacing)) then return end
-  if net.vehicleResetPhase() then sendObservation(observation("reset", veh)) end
-  if not active() or not lastPose or carUtil.ownVehicle() ~= veh then return end
-  M.teleport(veh, lastPose.pos, lastPose.rot)
 end
 
 function M.modesStep()

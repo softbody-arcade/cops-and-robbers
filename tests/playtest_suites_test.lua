@@ -313,12 +313,14 @@ do
   local function carByID(id) if id == 12 then return car end end
   local game = {call=function() end}
   local picker = {pick=function() return "covet", "vehicles/covet/DXi_M.pc" end}
-  local function setup(hasPriorVehicle)
+  local function setup(hasPriorVehicle, scoped)
     calls, installed, refuseRestore = {}, dispatcher, false
     local spawned = false
     local env = setmetatable({
       extensions=dispatcherProxy,
       MPNetworkHelpers={generatePacketBuffer=function(kind, key) return kind, key end},
+      MPConfig={getPlayerServerID=function() return 7 end},
+      jsonDecode=function(data) return data end,
       TriggerServerEvent=function() end,
       MPCoreNetwork={getCurrentServer=function() return {ip="127.0.0.1"} end},
       MPVehicleGE={
@@ -344,6 +346,10 @@ do
       end,
     }, {__index=_G})
     env._G = env
+    if scoped then
+      env.arcade.net = {observeVehicle=function() end, scope=function() return {} end}
+      env.arcade.cars.vehicleRegistrations = function() end
+    end
     local suite = loadSuite("cnr_75_vehicle_observation", env)
     local steps = {}
     local notes, passes, listeners = {}, {}, {}
@@ -356,6 +362,7 @@ do
         if event == "cnr_panel" and payload.action == "open" then panelOpens = panelOpens + 1 end
       end,
     }
+    if scoped then env.arcade.net.send = ctx.send end
     for _, step in ipairs(suite) do steps[step.name] = step end
     local preflight = assert(steps["Private West Coast fixture"])
     preflight.enter(ctx)
@@ -385,6 +392,13 @@ do
     panel.phase = "prep"
     ctx.t = 1
     assert(not placement.poll(ctx), "a confirmed setup still needs to settle before the observation ends")
+    if scoped then
+      env.arcade.cars.vehicleRegistrations({vehicles={{vid=2, instance=17}}})
+      for _ = 1, 2 do
+        env.extensions.hook("onVehicleResetted", 12)
+        env.MPNetworkHelpers.generatePacketBuffer("Or", "7-2")
+      end
+    end
     ctx.t = 4
     assert(placement.poll(ctx))
     return env, ctx, suite, steps, notes, passes
@@ -446,6 +460,34 @@ do
     "leaving the dispatcher hooked must fail cleanup")
   refuseRestore = false
   suite.cleanup(ctx)
+  for _, case in ipairs({
+    {instance=17, packet=true},
+    {instance=17, message="expected 1 native reset callbacks and packets"},
+    {instance=16, packet=true, message="superseded registration"},
+  }) do
+    env, ctx, suite, steps = setup(false, true)
+    ctx.state.resetAllowed = true
+    env.arcade.cars.frozen = function() return false end
+    ctx.input = function()
+      env.extensions.hook("trackVehReset")
+      game.call("requestReset", "place")
+      env.arcade.cars.teleport(car)
+    end
+    local repair = steps["allowed repair"]
+    repair.enter(ctx)
+    env.extensions.hook("onVehicleResetted", 12)
+    if case.packet then env.MPNetworkHelpers.generatePacketBuffer("Or", "7-2") end
+    env.TriggerServerEvent("cnr_vehicleReport", {kind="reset", vid=2, instance=case.instance,
+      _cnr={session=1, seq=1, attachment="observer"}})
+    ctx.t = 8
+    ok, err = pcall(repair.poll, ctx)
+    if case.message then
+      assert(not ok and tostring(err):find(case.message, 1, true))
+    else
+      assert(ok and err, "observer accepts a native repair and its current scoped reset report")
+    end
+    suite.cleanup(ctx)
+  end
 end
 
 local suiteNames = {"cnr_all", "cnr_71", "cnr_74_settings", "cnr_74_settings_paging", "cnr_110_gaps", "cnr_147_takeover", "cnr_110_identity", "cnr_vehicle_modes", "cnr_83_latejoin", "cnr_night_regression", "cnr_177_displays", "cnr_204_presentation", "cnr_178_practice_crash", "cnr_chase_names", "cnr_playtest_smoke", "cnr_75_vehicle_observation", "cnr_75_scope"}

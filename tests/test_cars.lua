@@ -291,6 +291,7 @@ test("a teleport accounts for its own callback and corrects the next native rese
   env.veh.pos = vec3(500, 500, 0)
   cars.ownCarStep()
   env.engineHook("onVehicleResetted", env.veh.id)
+  env.engineHook("onSetClusterPosRelRot", env.veh.id, 0)
   assertEq(env.teleported, 1)
   env.engineHook("onVehicleResetted", env.veh.id)
   assertEq(env.teleported, 2)
